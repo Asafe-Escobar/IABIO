@@ -114,6 +114,22 @@ describe('onboarding_submissions and tenants.ai_enabled', () => {
     await t.db.update(tenants).set({ name: 'Empresa Demo 2' }).where(eq(tenants.id, A));
   });
 
+  it('a submitted form cannot be deleted while the tenant exists; drafts can; tenant delete still cascades', async () => {
+    expect(
+      await pgError(t.db.delete(onboardingSubmissions).where(and(eq(onboardingSubmissions.tenantId, A), eq(onboardingSubmissions.status, 'submitted')))),
+    ).toMatch(/cannot be deleted/);
+    await t.db.delete(onboardingSubmissions).where(and(eq(onboardingSubmissions.tenantId, A), eq(onboardingSubmissions.status, 'draft')));
+
+    const [c] = await t.db.insert(tenants).values({ name: 'Temp', slug: 'temp' }).returning();
+    const [u] = await t.db.insert(users).values({ tenantId: c!.id, name: 'u', email: 'temp@example.com', passwordHash: 'x', role: 'admin' }).returning();
+    await t.db.insert(onboardingSubmissions).values({
+      tenantId: c!.id, formVersion: 1, status: 'submitted', version: 1, segment: 'generic', submittedBy: u!.id, submittedAt: new Date(),
+    });
+    await t.db.update(tenants).set({ aiEnabled: true }).where(eq(tenants.id, c!.id));
+    await t.db.delete(tenants).where(eq(tenants.id, c!.id));
+    expect(await t.db.select().from(onboardingSubmissions).where(eq(onboardingSubmissions.tenantId, c!.id))).toEqual([]);
+  });
+
   it('submitted_by and profile version stay in the tenant', async () => {
     expect(
       await pgError(
@@ -173,6 +189,17 @@ describe('tenant_integrations', () => {
     expect(await pgError(t.db.insert(tenantIntegrations).values({ tenantId: A, provider: 'voyage', lastTestStatus: 'ok' }))).toMatch(
       /tenant_integrations_test_fields/,
     );
+    const env = encryptSecrets({ apiKey: 'pa-0123456789abcdef' }, integrationAad(A, 'voyage'), keys);
+    for (const secretHints of [
+      { apiKey: { last4: 'pa-0123456789abcdef', updatedAt: 'x' } },
+      { apiKey: { last4: 12345, updatedAt: 'x' } },
+      { apiKey: { updatedAt: 'x' } },
+    ]) {
+      expect(
+        await pgError(t.db.insert(tenantIntegrations).values({ tenantId: A, provider: 'voyage', secretsCiphertext: env, secretHints: secretHints as never })),
+        JSON.stringify(secretHints),
+      ).toMatch(/tenant_integrations_hints_last4_only/);
+    }
     expect(await pgError(t.db.insert(tenantIntegrations).values({ tenantId: A, provider: 'voyage', updatedBy: adminB }))).toMatch(
       /tenant_integrations_updated_by_fk/,
     );

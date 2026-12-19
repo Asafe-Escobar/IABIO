@@ -92,6 +92,13 @@
       "when": 1797646829231,
       "tag": "0012_onboarding_connectors_mcp",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797676121004,
+      "tag": "0013_onboarding_review_fixes",
+      "breakpoints": true
     }
   ]
 }

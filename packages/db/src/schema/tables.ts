@@ -914,6 +914,9 @@ export const contactMemories = pgTable('contact_memories', {
  * immutable (trigger `onboarding_submissions_immutable`) except for the
  * processing columns the profile job fills (`processed_at`, `processing_error`,
  * `agent_profile_version`). `form_version` = `ONBOARDING_FORM_VERSION` used.
+ * A submitted row cannot be deleted while its tenant exists
+ * (`onboarding_submissions_keep_submitted`), so `tenants.ai_enabled` never
+ * outlives the form that allowed it; the tenant cascade still removes it.
  */
 export const onboardingSubmissions = pgTable('onboarding_submissions', {
   id: id(),
@@ -990,6 +993,11 @@ export const tenantIntegrations = pgTable('tenant_integrations', {
   }),
   check('tenant_integrations_ciphertext_format', sql`${t.secretsCiphertext} is null or ${t.secretsCiphertext} ~ '^v1\\.[0-9a-f]{8}\\.'`),
   check('tenant_integrations_hints_need_secret', sql`${t.secretsCiphertext} is not null or ${t.secretHints} = '{}'::jsonb`),
+  // A hint is at most 4 chars (or null): a bug can never store a whole secret here.
+  check(
+    'tenant_integrations_hints_last4_only',
+    sql`jsonb_typeof(${t.secretHints}) = 'object' and not jsonb_path_exists(${t.secretHints}, '$.* ? (!(@.last4.type() == "string" || @.last4.type() == "null") || @.last4 like_regex "^.{5,}$")')`,
+  ),
   check(
     'tenant_integrations_test_fields',
     sql`${t.lastTestStatus} = 'untested' or (${t.lastTestedAt} is not null and (${t.lastTestStatus} = 'ok' or ${t.lastTestError} is not null))`,
