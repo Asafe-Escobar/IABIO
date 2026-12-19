@@ -9,7 +9,9 @@ import {
   sendMessageAcceptedSchema,
   sendMessageRejectedSchema,
   type HealthEvent,
+  pairingPayloadSchema,
   type Instance,
+  type PairingPayload,
   type SendMessageRequest,
   type SendRejectReason,
 } from './contract/index.js';
@@ -23,10 +25,15 @@ export interface GatewayClient {
   pause(tenantId: string, instanceId: string): Promise<void>;
   resume(tenantId: string, instanceId: string): Promise<void>;
   optOut(tenantId: string, phone: string): Promise<void>;
+  createInstance(req: { tenantId: string; label?: string | undefined; timezone?: string | undefined }): Promise<Instance>;
+  /** Starts pairing; resolves with the QR or the pairing code (shown once, admin only). */
+  pair(req: { tenantId: string; instanceId: string; method: 'qr' | 'code'; phone?: string | undefined }): Promise<PairingPayload>;
 }
 
 /** Network/5xx/429: the caller retries (outbox) or serves its cache. */
 export class GatewayUnavailableError extends Error {}
+/** 409 from the gateway (e.g. pairing an instance that is already connected). */
+export class GatewayConflictError extends Error {}
 /** 404 from the gateway (unknown instance in this tenant). */
 export class GatewayNotFoundError extends Error {}
 
@@ -34,14 +41,14 @@ export function createGatewayClient(opts: { baseUrl: string; token: string; time
   const f = opts.fetch ?? fetch;
   const base = opts.baseUrl.replace(/\/+$/, '');
 
-  async function call(method: string, path: string, body?: unknown): Promise<{ status: number; json: unknown }> {
+  async function call(method: string, path: string, body?: unknown, timeoutMs = opts.timeoutMs ?? 10_000): Promise<{ status: number; json: unknown }> {
     let res: Response;
     try {
       res = await f(`${base}${path}`, {
         method,
         headers: { authorization: `Bearer ${opts.token}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
+        signal: AbortSignal.timeout(timeoutMs),
         redirect: 'error',
       });
     } catch (err) {
@@ -85,6 +92,18 @@ export function createGatewayClient(opts: { baseUrl: string; token: string; time
     },
     async optOut(tenantId, phone) {
       expectOk(await call('POST', '/v1/contacts/opt-out', { tenantId, phone }), 'opt-out');
+    },
+    async createInstance(req) {
+      const r = await call('POST', '/v1/instances', req);
+      expectOk(r, 'create instance');
+      return instanceSchema.parse(r.json);
+    },
+    async pair({ instanceId, ...body }) {
+      // The gateway waits for the first QR/code from WhatsApp: allow more time.
+      const r = await call('POST', `/v1/instances/${id(instanceId)}/pair`, body, 45_000);
+      if (r.status === 409) throw new GatewayConflictError('pair');
+      expectOk(r, 'pair');
+      return pairingPayloadSchema.parse(r.json);
     },
   };
 }

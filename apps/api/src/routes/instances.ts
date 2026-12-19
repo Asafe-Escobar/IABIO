@@ -1,8 +1,8 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { HEALTH_ACTIONS, HEALTH_SIGNALS, INSTANCE_STATUSES } from '../gateway/contract/index.js';
+import { E164, HEALTH_ACTIONS, HEALTH_SIGNALS, INSTANCE_STATUSES, pairingPayloadSchema } from '../gateway/contract/index.js';
 import type { ServiceCtx } from '../services/context.js';
-import { listHealthEvents, listInstances, setInstancePaused } from '../services/instances.js';
+import { createInstance, listHealthEvents, listInstances, pairInstance, setInstancePaused } from '../services/instances.js';
 import { authErrors, bearer } from './common.js';
 
 const instanceHealthDto = z
@@ -97,6 +97,44 @@ export const instanceRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async 
       },
     },
     async (req) => ({ items: await listHealthEvents(ctx.db, gw, req.user.tenantId, req.query) }),
+  );
+
+  app.post(
+    '/instances',
+    {
+      preHandler: admin,
+      schema: {
+        ...meta,
+        description: 'Conectar número, passo 1: cria o número no gateway (status DISCONNECTED). Depois chame /instances/{id}/pair.',
+        body: z.object({ label: z.string().trim().min(1).max(100).optional() }).default({}),
+        response: { 201: z.object({ id: z.uuid(), label: z.string().nullable(), status: z.enum(INSTANCE_STATUSES) }), ...authErrors },
+      },
+    },
+    async (req, reply) => {
+      const inst = await createInstance(ctx.db, gw, req.user.tenantId, req.body.label);
+      return reply.status(201).send({ id: inst.id, label: inst.label, status: inst.status });
+    },
+  );
+
+  app.post(
+    '/instances/:id/pair',
+    {
+      preHandler: admin,
+      schema: {
+        ...meta,
+        description:
+          'Conectar número, passo 2: inicia o pareamento e devolve o QR (method qr) ou o código de 8 caracteres (method code, exige phone E.164), com validade em expiresAt. Exibido uma vez, só a quem pediu; o andamento (PAIRING → CONNECTED) chega por instance.updated. Para um QR novo, chame de novo. Pode levar até ~40 s.',
+        params: instanceParam,
+        body: z
+          .object({ method: z.enum(['qr', 'code']).default('qr'), phone: z.string().regex(E164, 'telefone em E.164').optional() })
+          .refine((b) => b.method !== 'code' || !!b.phone, { message: 'phone é obrigatório para method code', path: ['phone'] }),
+        response: { 200: pairingPayloadSchema, ...authErrors },
+      },
+    },
+    async (req, reply) => {
+      const payload = await pairInstance(gw, req.user.tenantId, req.params.id, req.body.method, req.body.phone);
+      return reply.header('cache-control', 'no-store').send(payload);
+    },
   );
 
   for (const [action, paused] of [['pause', true], ['resume', false]] as const) {

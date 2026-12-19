@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { GatewayClient, SendResult } from '../../src/gateway/client.js';
 import type { HealthEvent, Instance, SendMessageRequest } from '../../src/gateway/contract/index.js';
 
@@ -49,6 +50,27 @@ export function createFakeGateway(): FakeGateway {
     },
     async optOut(tenantId, phone) {
       g.optOuts.push({ tenantId, phone });
+    },
+    async createInstance(req) {
+      const inst: Instance = {
+        id: randomUUID(), tenantId: req.tenantId, label: req.label ?? null, phone: null, status: 'DISCONNECTED', healthStatus: 'ok', connectedSince: null,
+        ramp: { tier: 0, daysConnected: 0, maxNewConversationsPerDay: 0, maxMessagesPerMinute: 0, newConversationsToday: 0, routingThreshold: 0.6 },
+        counters24h: { sent: 0, failed: 0, blocked: 0, inbound: 0 },
+        signals: { throttleFactor: 1, followupsPaused: false, sendingPausedUntil: null },
+        updatedAt: new Date().toISOString(),
+      };
+      g.instances.push(inst);
+      return inst;
+    },
+    async pair(req) {
+      const inst = g.instances.find((i) => i.id === req.instanceId && i.tenantId === req.tenantId);
+      if (!inst) {
+        const { GatewayNotFoundError } = await import('../../src/gateway/client.js');
+        throw new GatewayNotFoundError('not found');
+      }
+      inst.status = 'PAIRING';
+      const expiresAt = new Date(Date.now() + 60_000).toISOString();
+      return req.method === 'qr' ? { method: 'qr', qr: 'qr-data-fake', expiresAt } : { method: 'code', code: 'ABCD1234', expiresAt };
     },
   };
   return g;

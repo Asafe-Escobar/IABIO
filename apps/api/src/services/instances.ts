@@ -4,10 +4,10 @@
  * knows (24 h unanswered / opt-out rates, messages sent today) and proxies pause/resume.
  * `whatsapp_instances` is a light cache fed by `instance.updated` webhooks.
  */
-import { sql, whatsappInstances, type DbOrTx } from '@crm/db';
+import { eq, sql, tenants, whatsappInstances, type DbOrTx } from '@crm/db';
 import { DEFAULT_RAMP } from '@crm/shared';
 import { AppError, notFound } from '../errors.js';
-import { GatewayNotFoundError, GatewayUnavailableError, type GatewayClient } from '../gateway/client.js';
+import { GatewayConflictError, GatewayNotFoundError, GatewayUnavailableError, type GatewayClient } from '../gateway/client.js';
 import type { HealthEvent, Instance, WebhookData } from '../gateway/contract/index.js';
 
 const TTL_MS = 15_000;
@@ -28,6 +28,7 @@ async function gatewayCall<T>(fn: () => Promise<T>): Promise<T> {
     return await fn();
   } catch (err) {
     if (err instanceof GatewayNotFoundError) throw notFound('Número');
+    if (err instanceof GatewayConflictError) throw new AppError('CONFLICT', 'Este número não pode ser pareado agora (já conectado ou pareamento em andamento)');
     if (err instanceof GatewayUnavailableError) throw new AppError('SERVICE_UNAVAILABLE', 'Gateway do WhatsApp indisponível; tente de novo em instantes');
     throw err;
   }
@@ -166,4 +167,19 @@ export async function upsertInstanceCache(db: DbOrTx, tenantId: string, d: Webho
       set: { ...values, lastEventAt: sql`now()`, updatedAt: sql`now()` },
       setWhere: sql`${whatsappInstances.tenantId} = ${tenantId}`,
     });
+}
+
+/** "Conectar número": creates the instance in the gateway (tenant time zone for the sending window). */
+export async function createInstance(db: DbOrTx, gateway: GatewayClient, tenantId: string, label?: string) {
+  const [t] = await db.select({ tz: tenants.timezone }).from(tenants).where(eq(tenants.id, tenantId));
+  const inst = await gatewayCall(() => gateway.createInstance({ tenantId, label, timezone: t?.tz }));
+  await upsertInstanceCache(db, tenantId, { instanceId: inst.id, status: inst.status, healthStatus: inst.healthStatus, label: inst.label, phone: inst.phone });
+  return inst;
+}
+
+/** Starts pairing; the QR/code goes only to the admin who asked. Progress arrives by `instance.updated`. */
+export async function pairInstance(gateway: GatewayClient, tenantId: string, instanceId: string, method: 'qr' | 'code', phone?: string) {
+  const payload = await gatewayCall(() => gateway.pair({ tenantId, instanceId, method, phone }));
+  invalidateInstances(tenantId);
+  return payload;
 }

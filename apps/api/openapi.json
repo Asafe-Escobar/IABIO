@@ -2547,6 +2547,30 @@
         ],
         "additionalProperties": false
       },
+      "HandoffTriggers": {
+        "type": "object",
+        "properties": {
+          "lead_requested_human": {
+            "type": "boolean"
+          },
+          "out_of_policy_negotiation": {
+            "type": "boolean"
+          },
+          "complaint_or_sensitive": {
+            "type": "boolean"
+          },
+          "knowledge_gap": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "lead_requested_human",
+          "out_of_policy_negotiation",
+          "complaint_or_sensitive",
+          "knowledge_gap"
+        ],
+        "additionalProperties": false
+      },
       "AiSettings": {
         "type": "object",
         "properties": {
@@ -2558,6 +2582,9 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "handoffTriggers": {
+            "$ref": "#/components/schemas/HandoffTriggers"
+          },
           "onboardingSubmitted": {
             "type": "boolean"
           },
@@ -2568,6 +2595,7 @@
         "required": [
           "enabled",
           "handoffThreshold",
+          "handoffTriggers",
           "onboardingSubmitted",
           "canEnable"
         ],
@@ -7577,6 +7605,91 @@
         }
       }
     },
+    "/v1/knowledge-docs/upload": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "description": "Envia um arquivo (campo `file`; PDF com texto, TXT, MD ou CSV; até 10 MB) e cria um documento da base com o texto extraído. Campo opcional `title` (padrão: nome do arquivo). 422 se o formato não for suportado ou não houver texto.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeDoc"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/integrations/google-lead-form": {
       "get": {
         "tags": [
@@ -9521,7 +9634,7 @@
         "tags": [
           "settings"
         ],
-        "description": "Se a IA responde os leads.",
+        "description": "Se a IA responde os leads, score mínimo e gatilhos de transferência (leitura para qualquer usuário; alterar só admin).",
         "security": [
           {
             "bearerAuth": []
@@ -9604,7 +9717,7 @@
         "tags": [
           "settings"
         ],
-        "description": "Liga/desliga a IA e define o score mínimo para transferir ao atendente (admin). Ligar exige o formulário do cérebro enviado: 409 sem ele.",
+        "description": "Liga/desliga a IA, define o score mínimo e os gatilhos de transferência ao atendente (admin; gatilhos parciais são mesclados). Ligar exige o formulário do cérebro enviado: 409 sem ele.",
         "requestBody": {
           "required": true,
           "content": {
@@ -9619,6 +9732,23 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 100
+                  },
+                  "handoffTriggers": {
+                    "type": "object",
+                    "properties": {
+                      "lead_requested_human": {
+                        "type": "boolean"
+                      },
+                      "out_of_policy_negotiation": {
+                        "type": "boolean"
+                      },
+                      "complaint_or_sensitive": {
+                        "type": "boolean"
+                      },
+                      "knowledge_gap": {
+                        "type": "boolean"
+                      }
+                    }
                   }
                 }
               }
@@ -9862,6 +9992,136 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "instances"
+        ],
+        "description": "Conectar número, passo 1: cria o número no gateway (status DISCONNECTED). Depois chame /instances/{id}/pair.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "default": {},
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "label": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "DISCONNECTED",
+                        "PAIRING",
+                        "CONNECTED",
+                        "PAUSED",
+                        "BLOCKED_OR_LOGGED_OUT"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label",
+                    "status"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/instances/events": {
@@ -9928,6 +10188,178 @@
                     "items"
                   ],
                   "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/instances/{id}/pair": {
+      "post": {
+        "tags": [
+          "instances"
+        ],
+        "description": "Conectar número, passo 2: inicia o pareamento e devolve o QR (method qr) ou o código de 8 caracteres (method code, exige phone E.164), com validade em expiresAt. Exibido uma vez, só a quem pediu; o andamento (PAIRING → CONNECTED) chega por instance.updated. Para um QR novo, chame de novo. Pode levar até ~40 s.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "method": {
+                    "default": "qr",
+                    "type": "string",
+                    "enum": [
+                      "qr",
+                      "code"
+                    ]
+                  },
+                  "phone": {
+                    "type": "string",
+                    "pattern": "^\\+[1-9]\\d{7,14}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "method": {
+                          "type": "string",
+                          "enum": [
+                            "qr"
+                          ]
+                        },
+                        "qr": {
+                          "type": "string"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        }
+                      },
+                      "required": [
+                        "method",
+                        "qr",
+                        "expiresAt"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "method": {
+                          "type": "string",
+                          "enum": [
+                            "code"
+                          ]
+                        },
+                        "code": {
+                          "type": "string"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        }
+                      },
+                      "required": [
+                        "method",
+                        "code",
+                        "expiresAt"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
                 }
               }
             }

@@ -406,8 +406,24 @@ export const onboardingStateDto = z
   })
   .meta({ id: 'OnboardingState' });
 
+export const handoffTriggersDto = z
+  .object({
+    lead_requested_human: z.boolean(),
+    out_of_policy_negotiation: z.boolean(),
+    complaint_or_sensitive: z.boolean(),
+    knowledge_gap: z.boolean(),
+  })
+  .meta({ id: 'HandoffTriggers' });
+
 export const aiSettingsDto = z
-  .object({ enabled: z.boolean(), handoffThreshold: z.number().int(), onboardingSubmitted: z.boolean(), canEnable: z.boolean() })
+  .object({
+    enabled: z.boolean(),
+    handoffThreshold: z.number().int(),
+    /** The 4 checkboxes of "Quando passar para o atendente" (besides the score). */
+    handoffTriggers: handoffTriggersDto,
+    onboardingSubmitted: z.boolean(),
+    canEnable: z.boolean(),
+  })
   .meta({ id: 'AiSettings' });
 
 // ---------------------------------------------------------------------------
