@@ -193,7 +193,17 @@ export type ConsentSource = (typeof CONSENT_SOURCES)[number];
 export const ACCESS_LOG_ACTIONS = ['view', 'list', 'export', 'takeover', 'send_message', 'update', 'delete'] as const;
 export type AccessLogAction = (typeof ACCESS_LOG_ACTIONS)[number];
 
-export const ACCESS_LOG_RESOURCE_TYPES = ['conversation', 'contact', 'opportunity', 'message', 'knowledge_doc', 'user'] as const;
+export const ACCESS_LOG_RESOURCE_TYPES = [
+  'conversation',
+  'contact',
+  'opportunity',
+  'message',
+  'knowledge_doc',
+  'user',
+  'integration',
+  'mcp_server',
+  'onboarding_submission',
+] as const;
 export type AccessLogResourceType = (typeof ACCESS_LOG_RESOURCE_TYPES)[number];
 
 /** LGPD data subject requests (section 11). */

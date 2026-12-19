@@ -8,3 +8,6 @@ export * from './optout.js';
 export * from './rules/index.js';
 export * from './hash.js';
 export * from './brain.js';
+export * from './crypto.js';
+export * from './connectors.js';
+export * from './onboarding.js';
