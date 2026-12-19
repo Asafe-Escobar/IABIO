@@ -13,3 +13,4 @@ export * from './tools.js';
 export * from './turn.js';
 export * from './settings.js';
 export * from './onboarding.js';
+export * from './learning.js';
