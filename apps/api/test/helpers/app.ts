@@ -7,6 +7,7 @@ import { REALTIME_PAYLOADS, type RealtimeEvent } from '../../src/plugins/realtim
 import type { ServiceCtx } from '../../src/services/context.js';
 import { testConfig } from './config.js';
 import { createFakeGateway, type FakeGateway } from './gateway.js';
+import { createPgTestDb } from './pg.js';
 
 export interface TestUser {
   id: string;
@@ -35,7 +36,11 @@ export interface TestEnv {
 let seq = 0;
 
 export async function createTestEnv(configOverrides: Record<string, string> = {}): Promise<TestEnv> {
-  const tdb = await createSeededTestDb({ adminPassword: 'admin-password-123' });
+  // DATABASE_URL_TEST set: real Postgres via postgres-js (catches driver differences PGlite hides)
+  const pgUrl = process.env.DATABASE_URL_TEST;
+  const tdb = pgUrl
+    ? await createPgTestDb(pgUrl, { adminPassword: 'admin-password-123' })
+    : await createSeededTestDb({ adminPassword: 'admin-password-123' });
   const publisher = createMemoryPublisher();
   const gateway = createFakeGateway();
   const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, healthChecks: { db: async () => true } });

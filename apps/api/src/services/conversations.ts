@@ -384,7 +384,7 @@ export async function recordInbound(
       [conversation] = await tx
         .update(conversations)
         .set({
-          lastInboundAt: sql`greatest(coalesce(${conversations.lastInboundAt}, ${at}), ${at})`,
+          lastInboundAt: sql`greatest(coalesce(${conversations.lastInboundAt}, ${at.toISOString()}::timestamptz), ${at.toISOString()}::timestamptz)`,
           ...(instanceId && !conversation.instanceId ? { instanceId } : {}),
           updatedAt: sql`now()`,
         })

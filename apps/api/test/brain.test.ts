@@ -6,6 +6,7 @@ import { bucketOf } from '../src/services/brain.js';
 import { TEST_INTERNAL_TOKEN } from './helpers/config.js';
 import { createTestEnv, type TestEnv, type TestUser } from './helpers/app.js';
 import { enableAi } from './helpers/ai.js';
+import { rowsOf } from '../src/lib/db-rows.js';
 
 let env: TestEnv;
 let manager: TestUser;
@@ -207,7 +208,7 @@ describe('agent-worker internal routes', () => {
   });
 
   async function contactPhone() {
-    const [row] = await env.db.execute<{ phone_e164: string }>(sql`select phone_e164 from contacts where id = ${conv.contactId}`).then((r) => (r as unknown as { rows: { phone_e164: string }[] }).rows);
+    const [row] = await env.db.execute<{ phone_e164: string }>(sql`select phone_e164 from contacts where id = ${conv.contactId}`).then((r) => rowsOf<{ phone_e164: string }>(r));
     return row!.phone_e164;
   }
 

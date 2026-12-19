@@ -10,6 +10,7 @@ import type { ServiceCtx } from '../src/services/context.js';
 import { deleteContact } from '../src/services/contacts.js';
 import { recordInbound, sendHumanMessage } from '../src/services/conversations.js';
 import { createTestEnv, type TestEnv, type TestUser } from './helpers/app.js';
+import { rowsOf } from '../src/lib/db-rows.js';
 
 let env: TestEnv;
 let agent: TestUser;
@@ -71,6 +72,6 @@ describe('LGPD erasure', () => {
 
     await deleteContact(env.ctx, env.tenantId, r.contactId, { userId: admin.id });
     const rows = await env.db.execute(sql`select count(*)::int as n from outbox_events where payload::text like ${'%' + phone + '%'}`);
-    expect((rows as unknown as { rows: { n: number }[] }).rows[0]!.n).toBe(0);
+    expect(rowsOf<{ n: number }>(rows)[0]!.n).toBe(0);
   });
 });

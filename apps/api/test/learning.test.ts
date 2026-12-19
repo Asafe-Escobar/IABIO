@@ -4,6 +4,7 @@ import { recordInbound } from '../src/services/conversations.js';
 import { enableAi } from './helpers/ai.js';
 import { createTestEnv, type TestEnv } from './helpers/app.js';
 import { TEST_INTERNAL_TOKEN } from './helpers/config.js';
+import { rowsOf } from '../src/lib/db-rows.js';
 
 let env: TestEnv;
 const instanceId = '00000000-0000-4000-8000-0000000000e7';
@@ -40,7 +41,7 @@ describe('learning (mining) internal routes', () => {
     await env.db.update(conversations).set({ status: 'closed' }).where(eq(conversations.id, convId));
     await env.db.update(opportunities).set({ stage: 'WON', stageChangedAt: sql`now()` }).where(eq(opportunities.contactId, r.contactId));
     const dayRes = await env.db.execute(sql`select to_char((now() at time zone ${'America/Sao_Paulo'})::date, 'YYYY-MM-DD') as day`);
-    const day = ((dayRes as { rows: { day: string }[] }).rows[0] as { day: string }).day;
+    const day = rowsOf<{ day: string }>(dayRes)[0]!.day;
     await env.db.update(tenants).set({ timezone: 'America/Sao_Paulo' }).where(eq(tenants.id, env.tenantId));
 
     const res = await call('GET', `/learning/conversations?tenantId=${env.tenantId}&day=${day}`);
