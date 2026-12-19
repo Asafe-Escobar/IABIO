@@ -239,34 +239,38 @@ describe('opt-out permanence', () => {
   });
 });
 
-describe('conversation_access_logs', () => {
-  it('records access and rejects cross-tenant users', async () => {
-    const { conversationAccessLogs } = await import('../src/schema/tables.js');
+describe('access_logs', () => {
+  it('records access, is append-only and rejects cross-tenant users', async () => {
+    const { accessLogs } = await import('../src/schema/tables.js');
     const [admin] = await t.db.select().from(users).where(eq(users.email, DEFAULT_SEED.adminEmail));
     const [c] = await t.db.insert(contacts).values({ tenantId: tenantA, phoneE164: '+5598991234567' }).returning();
     const [conv] = await t.db.insert(conversations).values({ tenantId: tenantA, contactId: c!.id }).returning();
     const [log] = await t.db
-      .insert(conversationAccessLogs)
-      .values({ tenantId: tenantA, userId: admin!.id, conversationId: conv!.id, action: 'view', ip: '10.0.0.1' })
+      .insert(accessLogs)
+      .values({ tenantId: tenantA, userId: admin!.id, action: 'view', resourceType: 'conversation', resourceId: conv!.id, ip: '10.0.0.1' })
       .returning();
     expect(log!.action).toBe('view');
+    expect(await pgError(t.db.update(accessLogs).set({ action: 'export' }).where(eq(accessLogs.id, log!.id)))).toMatch(
+      /access_logs is append-only/,
+    );
     expect(
-      await pgError(
-        t.db.insert(conversationAccessLogs).values({ tenantId: tenantB, userId: admin!.id, conversationId: conv!.id, action: 'view' }),
-      ),
-    ).toMatch(/conversation_access_logs_(user|conversation)_fk/);
+      await pgError(t.db.insert(accessLogs).values({ tenantId: tenantB, userId: admin!.id, action: 'view', resourceType: 'contact' })),
+    ).toMatch(/access_logs_user_fk/);
+    expect(
+      await pgError(t.db.insert(accessLogs).values({ tenantId: tenantA, userId: admin!.id, action: '', resourceType: 'contact' })),
+    ).toMatch(/access_logs_action_not_empty/);
   });
 });
 
 describe('data_subject_requests', () => {
   it('survives the erasure of the contact it refers to', async () => {
     const { dataSubjectRequests } = await import('../src/schema/tables.js');
-    const { hashPhoneE164 } = await import('@crm/shared');
+    const { hashPhoneForAudit } = await import('@crm/shared');
     const phone = '+5511912340000';
     const [c] = await t.db.insert(contacts).values({ tenantId: tenantA, phoneE164: phone }).returning();
     const [req] = await t.db
       .insert(dataSubjectRequests)
-      .values({ tenantId: tenantA, contactId: c!.id, phoneHash: hashPhoneE164(phone), requestType: 'erasure' })
+      .values({ tenantId: tenantA, contactId: c!.id, phoneHash: hashPhoneForAudit(phone, 'x'.repeat(32)), requestType: 'erasure' })
       .returning();
     expect(
       await pgError(t.db.update(dataSubjectRequests).set({ status: 'completed' }).where(eq(dataSubjectRequests.id, req!.id))),
@@ -279,5 +283,75 @@ describe('data_subject_requests', () => {
     const [row] = await t.db.select().from(dataSubjectRequests).where(eq(dataSubjectRequests.id, req!.id));
     expect(row!.status).toBe('completed');
     expect(row!.contactId).toBe(c!.id);
+  });
+});
+
+describe('lead_touches', () => {
+  it('is append-only, dedupes external_lead_id and keeps the attribution untouched', async () => {
+    const { leadTouches } = await import('../src/schema/tables.js');
+    const [c] = await t.db.insert(contacts).values({ tenantId: tenantA, phoneE164: '+5511912341111' }).returning();
+    const [o] = await t.db.insert(opportunities).values({ tenantId: tenantA, contactId: c!.id }).returning();
+    await t.db.insert(attributions).values({ tenantId: tenantA, opportunityId: o!.id, source: 'meta_ctwa', ctwaClid: 'first' });
+    const [touch] = await t.db
+      .insert(leadTouches)
+      .values({ tenantId: tenantA, opportunityId: o!.id, contactId: c!.id, source: 'meta_leadform', externalLeadId: 'LG1', raw: {} })
+      .returning();
+    expect(
+      await pgError(
+        t.db.insert(leadTouches).values({ tenantId: tenantA, opportunityId: o!.id, contactId: c!.id, source: 'meta_leadform', externalLeadId: 'LG1' }),
+      ),
+    ).toMatch(/lead_touches_tenant_source_external_lead_key/);
+    expect(await pgError(t.db.update(leadTouches).set({ raw: { x: 1 } }).where(eq(leadTouches.id, touch!.id)))).toMatch(
+      /lead_touches is append-only/,
+    );
+    expect(
+      await pgError(t.db.insert(leadTouches).values({ tenantId: tenantB, opportunityId: o!.id, contactId: c!.id, source: 'organic' })),
+    ).toMatch(/lead_touches_(opportunity|contact)_fk/);
+    const [a] = await t.db.select().from(attributions).where(eq(attributions.opportunityId, o!.id));
+    expect(a!.ctwaClid).toBe('first');
+  });
+});
+
+describe('outbox_events', () => {
+  it('stores pending events, dedupes job_id per tenant and can be marked published', async () => {
+    const { outboxEvents } = await import('../src/schema/tables.js');
+    const { isNull, asc } = await import('../src/orm.js');
+    await t.db.transaction(async (tx) => {
+      await tx.insert(outboxEvents).values({ tenantId: tenantA, queue: 'handoffs', name: 'handoff.created', jobId: 'h-1', payload: { a: 1 } });
+    });
+    expect(
+      await pgError(t.db.insert(outboxEvents).values({ tenantId: tenantA, queue: 'handoffs', name: 'handoff.created', jobId: 'h-1', payload: {} })),
+    ).toMatch(/outbox_events_tenant_job_id_key/);
+    await t.db.insert(outboxEvents).values({ tenantId: tenantB, queue: 'handoffs', name: 'handoff.created', jobId: 'h-1', payload: {} });
+    const pending = await t.db.select().from(outboxEvents).where(isNull(outboxEvents.publishedAt)).orderBy(asc(outboxEvents.createdAt));
+    expect(pending.length).toBeGreaterThanOrEqual(2);
+    const [pub] = await t.db
+      .update(outboxEvents)
+      .set({ publishedAt: new Date(), attempts: 1 })
+      .where(eq(outboxEvents.id, pending[0]!.id))
+      .returning();
+    expect(pub!.publishedAt).not.toBeNull();
+  });
+});
+
+describe('messages inbound dedupe across conversations', () => {
+  it('rejects the same inbound wa_message_id twice in a tenant, allows outbound and other tenants', async () => {
+    const mk = async (tenantId: string, phone: string) => {
+      const [c] = await t.db.insert(contacts).values({ tenantId, phoneE164: phone }).returning();
+      const [cv] = await t.db.insert(conversations).values({ tenantId, contactId: c!.id }).returning();
+      return cv!.id;
+    };
+    const c1 = await mk(tenantA, '+5511912342221');
+    const c2 = await mk(tenantA, '+5511912342222');
+    const cB = await mk(tenantB, '+5511912342223');
+    const inbound = { direction: 'inbound' as const, author: 'lead' as const, deliveryStatus: 'received' as const, waMessageId: 'DUP' };
+    await t.db.insert(messages).values({ tenantId: tenantA, conversationId: c1, ...inbound });
+    expect(await pgError(t.db.insert(messages).values({ tenantId: tenantA, conversationId: c2, ...inbound }))).toMatch(
+      /messages_tenant_inbound_wa_id_key/,
+    );
+    await t.db.insert(messages).values({ tenantId: tenantB, conversationId: cB, ...inbound });
+    await t.db
+      .insert(messages)
+      .values({ tenantId: tenantA, conversationId: c2, direction: 'outbound', author: 'ai', deliveryStatus: 'sent', waMessageId: 'DUP' });
   });
 });

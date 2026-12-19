@@ -57,6 +57,13 @@
       "when": 1797643491049,
       "tag": "0007_access_log_audit_and_dsr",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797643578181,
+      "tag": "0008_outbox_lead_touches_access_logs",
+      "breakpoints": true
     }
   ]
 }

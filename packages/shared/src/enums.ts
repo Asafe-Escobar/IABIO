@@ -186,15 +186,15 @@ export type ConversionStatus = (typeof CONVERSION_STATUSES)[number];
 export const CONSENT_SOURCES = ['inbound_message', 'meta_leadform', 'google_leadform', 'manual'] as const;
 export type ConsentSource = (typeof CONSENT_SOURCES)[number];
 
-/** Actions recorded in `conversation_access_logs` (LGPD access log, section 11). */
-export const CONVERSATION_ACCESS_ACTIONS = [
-  'view',
-  'export',
-  'takeover',
-  'send_message',
-  'delete',
-] as const;
-export type ConversationAccessAction = (typeof CONVERSATION_ACCESS_ACTIONS)[number];
+/**
+ * Suggested values for `access_logs` (LGPD access audit, section 11). Columns
+ * are text so new actions/resources need no migration.
+ */
+export const ACCESS_LOG_ACTIONS = ['view', 'list', 'export', 'takeover', 'send_message', 'update', 'delete'] as const;
+export type AccessLogAction = (typeof ACCESS_LOG_ACTIONS)[number];
+
+export const ACCESS_LOG_RESOURCE_TYPES = ['conversation', 'contact', 'opportunity', 'message', 'knowledge_doc', 'user'] as const;
+export type AccessLogResourceType = (typeof ACCESS_LOG_RESOURCE_TYPES)[number];
 
 /** LGPD data subject requests (section 11). */
 export const DATA_SUBJECT_REQUEST_TYPES = ['erasure', 'access', 'rectification', 'opt_out'] as const;

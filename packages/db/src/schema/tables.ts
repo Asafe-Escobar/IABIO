@@ -27,13 +27,12 @@ import {
   uuid,
   vector,
 } from 'drizzle-orm/pg-core';
-import type { AgentConfig } from '@crm/shared';
+import type { AccessLogAction, AccessLogResourceType, AgentConfig } from '@crm/shared';
 import { DEFAULT_HANDOFF_THRESHOLD, DEFAULT_TIMEZONE } from '@crm/shared';
 import { id, timestamps, tstz } from './columns.js';
 import {
   attributionSourceEnum,
   consentSourceEnum,
-  conversationAccessActionEnum,
   dataSubjectRequestStatusEnum,
   dataSubjectRequestTypeEnum,
   conversationStatusEnum,
@@ -297,6 +296,37 @@ export const trackingCodes = pgTable('tracking_codes', {
   uniqueIndex('tracking_codes_tenant_code_key').on(t.tenantId, t.code),
 ]);
 
+/**
+ * Every later lead entry (form / ad click) that lands on an already-open
+ * opportunity, without touching its immutable attribution. Append-only
+ * (trigger `lead_touches_append_only`). `external_lead_id` dedupes webhooks.
+ */
+export const leadTouches = pgTable('lead_touches', {
+  id: id(),
+  tenantId: tenantId(),
+  opportunityId: uuid('opportunity_id').notNull(),
+  contactId: uuid('contact_id').notNull(),
+  source: attributionSourceEnum('source').notNull(),
+  externalLeadId: text('external_lead_id'),
+  raw: jsonb('raw').$type<unknown>(),
+  ...timestamps(),
+}, (t) => [
+  foreignKey({
+    name: 'lead_touches_opportunity_fk',
+    columns: [t.tenantId, t.opportunityId],
+    foreignColumns: [opportunities.tenantId, opportunities.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'lead_touches_contact_fk',
+    columns: [t.tenantId, t.contactId],
+    foreignColumns: [contacts.tenantId, contacts.id],
+  }).onDelete('cascade'),
+  uniqueIndex('lead_touches_tenant_source_external_lead_key')
+    .on(t.tenantId, t.source, t.externalLeadId)
+    .where(sql`${t.externalLeadId} is not null`),
+  index('lead_touches_tenant_opportunity_idx').on(t.tenantId, t.opportunityId, t.createdAt),
+]);
+
 export const conversations = pgTable('conversations', {
   id: id(),
   tenantId: tenantId(),
@@ -355,6 +385,11 @@ export const messages = pgTable('messages', {
   }),
   index('messages_tenant_conversation_idx').on(t.tenantId, t.conversationId, t.createdAt),
   uniqueIndex('messages_conversation_wa_id_key').on(t.conversationId, t.waMessageId),
+  // Inbound dedupe across conversations (gateway redelivery). WhatsApp ids are random
+  // per message, so a collision between two leads of one tenant is not a real concern.
+  uniqueIndex('messages_tenant_inbound_wa_id_key')
+    .on(t.tenantId, t.waMessageId)
+    .where(sql`${t.direction} = 'inbound' and ${t.waMessageId} is not null`),
   check(
     'messages_author_direction',
     sql`(${t.direction} = 'inbound' and ${t.author} = 'lead') or (${t.direction} = 'outbound' and ${t.author} in ('ai', 'human'))`,
@@ -380,36 +415,39 @@ export const qualifications = pgTable('qualifications', {
 ]);
 
 /**
- * LGPD access log (section 11): who opened/exported/took over/deleted a conversation.
- * Append-only: UPDATE is rejected by trigger `conversation_access_logs_append_only`.
- * `conversation_id` deliberately has no foreign key, so the trail (including the
- * 'delete' row) survives the erasure of the conversation/contact. Write it with the
- * tenant from the authenticated context only.
+ * LGPD access audit (section 11): who read/exported/changed which conversation,
+ * contact, etc. Append-only: UPDATE is rejected by trigger `access_logs_append_only`.
+ * `resource_id` deliberately has no foreign key, so the trail (including 'delete'
+ * rows) survives the erasure of the resource. Write it with the tenant from the
+ * authenticated context only.
  * `user_id` → users has no ON DELETE: users are deactivated (`active = false`), not deleted.
  */
-export const conversationAccessLogs = pgTable('conversation_access_logs', {
+export const accessLogs = pgTable('access_logs', {
   id: id(),
   tenantId: tenantId(),
   userId: uuid('user_id').notNull(),
-  conversationId: uuid('conversation_id').notNull(),
-  action: conversationAccessActionEnum('action').notNull(),
+  action: text('action').$type<AccessLogAction | (string & {})>().notNull(),
+  resourceType: text('resource_type').$type<AccessLogResourceType | (string & {})>().notNull(),
+  resourceId: uuid('resource_id'),
   ip: text('ip'),
   userAgent: text('user_agent'),
   ...timestamps(),
 }, (t) => [
   foreignKey({
-    name: 'conversation_access_logs_user_fk',
+    name: 'access_logs_user_fk',
     columns: [t.tenantId, t.userId],
     foreignColumns: [users.tenantId, users.id],
   }),
-  index('conversation_access_logs_conversation_idx').on(t.tenantId, t.conversationId, t.createdAt),
-  index('conversation_access_logs_user_idx').on(t.tenantId, t.userId, t.createdAt),
+  index('access_logs_resource_idx').on(t.tenantId, t.resourceType, t.resourceId, t.createdAt),
+  index('access_logs_user_idx').on(t.tenantId, t.userId, t.createdAt),
+  check('access_logs_action_not_empty', sql`length(${t.action}) > 0`),
+  check('access_logs_resource_type_not_empty', sql`length(${t.resourceType}) > 0`),
 ]);
 
 /**
  * LGPD data subject requests (erasure, access…). Survives the erasure it records:
  * `contact_id` has no foreign key and the phone is kept only as a SHA-256 hash
- * (`hashPhoneE164` from @crm/shared).
+ * (`hashPhoneForAudit` from @crm/shared: HMAC with the PII_HASH_PEPPER secret).
  */
 export const dataSubjectRequests = pgTable('data_subject_requests', {
   id: id(),
@@ -587,4 +625,28 @@ export const conversionEvents = pgTable('conversion_events', {
   }).onDelete('cascade'),
   uniqueIndex('conversion_events_opportunity_event_platform_key').on(t.opportunityId, t.eventName, t.platform),
   index('conversion_events_status_idx').on(t.status, t.createdAt),
+]);
+
+// ---------------------------------------------------------------------------
+// Transactional outbox
+// ---------------------------------------------------------------------------
+/**
+ * Events written in the same transaction as the state change (stage change,
+ * handoff…) and published to BullMQ by a relay. `job_id` is the BullMQ jobId
+ * (idempotent publish); unique per tenant when present.
+ */
+export const outboxEvents = pgTable('outbox_events', {
+  id: id(),
+  tenantId: tenantId(),
+  queue: text('queue').notNull(),
+  name: text('name').notNull(),
+  jobId: text('job_id'),
+  payload: jsonb('payload').$type<unknown>().notNull(),
+  publishedAt: tstz('published_at'),
+  attempts: integer('attempts').notNull().default(0),
+  lastError: text('last_error'),
+  ...timestamps(),
+}, (t) => [
+  index('outbox_events_pending_idx').on(t.publishedAt.asc().nullsFirst(), t.createdAt),
+  uniqueIndex('outbox_events_tenant_job_id_key').on(t.tenantId, t.jobId).where(sql`${t.jobId} is not null`),
 ]);

@@ -24,7 +24,9 @@ const SECTION_8_TABLES = [
   'knowledge_docs',
   'knowledge_chunks',
   'conversion_events',
-  'conversation_access_logs',
+  'access_logs',
+  'lead_touches',
+  'outbox_events',
   'data_subject_requests',
 ];
 

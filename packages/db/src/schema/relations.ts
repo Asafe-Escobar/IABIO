@@ -3,7 +3,8 @@ import {
   agentRuns,
   attributions,
   contacts,
-  conversationAccessLogs,
+  accessLogs,
+  leadTouches,
   conversations,
   conversionEvents,
   followups,
@@ -58,6 +59,7 @@ export const opportunitiesRelations = relations(opportunities, ({ one, many }) =
   contact: one(contacts, { fields: [opportunities.contactId], references: [contacts.id] }),
   owner: one(users, { fields: [opportunities.ownerUserId], references: [users.id] }),
   attribution: one(attributions),
+  leadTouches: many(leadTouches),
   qualifications: many(qualifications),
   handoffs: many(handoffs),
   followups: many(followups),
@@ -111,8 +113,11 @@ export const conversionEventsRelations = relations(conversionEvents, ({ one }) =
   opportunity: one(opportunities, { fields: [conversionEvents.opportunityId], references: [opportunities.id] }),
 }));
 
-export const conversationAccessLogsRelations = relations(conversationAccessLogs, ({ one }) => ({
-  // No FK on conversation_id (the audit outlives erasure): the conversation may be gone.
-  conversation: one(conversations, { fields: [conversationAccessLogs.conversationId], references: [conversations.id] }),
-  user: one(users, { fields: [conversationAccessLogs.userId], references: [users.id] }),
+export const accessLogsRelations = relations(accessLogs, ({ one }) => ({
+  user: one(users, { fields: [accessLogs.userId], references: [users.id] }),
+}));
+
+export const leadTouchesRelations = relations(leadTouches, ({ one }) => ({
+  opportunity: one(opportunities, { fields: [leadTouches.opportunityId], references: [opportunities.id] }),
+  contact: one(contacts, { fields: [leadTouches.contactId], references: [contacts.id] }),
 }));
