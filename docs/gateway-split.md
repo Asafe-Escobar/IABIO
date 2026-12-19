@@ -2,7 +2,7 @@
 
 Decisão do dono do produto (2026-12-19): o gateway WhatsApp sai do repositório do CRM.
 
-| | CRM (repo IABIO) | Gateway (repo IABIO-WHATSAPP) |
+| | CRM (repo IABIO) | Gateway (repo api-wpp (github.com/Asafe-Escobar/api-wpp)) |
 |---|---|---|
 | Conteúdo | api, agent-core, agent-worker, db, shared | gateway + whatsapp-provider (Baileys) |
 | Banco | Postgres do CRM | Postgres **próprio** |
