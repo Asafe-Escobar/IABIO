@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createLogger, EVENTS, QUEUES } from '@crm/shared';
-import { approve, FakeAgentApi, FakeAnthropic, FakeEmbedder, finalResponse, jsonResponse, makeContext, msg, toolUseResponse } from '@crm/agent-core/testing';
+import { AnthropicProvider, OpenAIProvider } from '@crm/agent-core';
+import { approve, FakeAgentApi, FakeAnthropic, FakeOpenAI, FakeEmbedder, finalResponse, jsonResponse, makeContext, msg, toolUseResponse } from '@crm/agent-core/testing';
 import {
   AGENT_TURN_JOB,
   agentTurnJobId,
@@ -60,7 +61,7 @@ function setup() {
     },
   };
   const embedder = new FakeEmbedder(8);
-  const runtimes = new CachedTenantRuntimes({ api, makeClient: () => client, makeEmbedder: () => embedder, platformVoyageKey: 'k' });
+  const runtimes = new CachedTenantRuntimes({ api, defaultProvider: 'anthropic', makeClient: () => new AnthropicProvider(client), makeEmbedder: () => embedder });
   const deps: JobDeps = {
     api,
     runtimes,
@@ -210,5 +211,21 @@ describe('agent-worker jobs (message.received -> turn -> replies enqueued)', () 
     );
     expect(await handleLearningMine(deps, job.data)).toMatchObject({ created: 1 });
     expect(api.created).toHaveLength(1);
+  });
+
+  it('a tenant on OpenAI gets the OpenAI provider and its models', async () => {
+    const { api } = setup();
+    api.settings = { aiEnabled: true, provider: 'openai', openai: { keySource: 'own', apiKey: 'sk-test', effort: 'medium' }, mcpServers: [] };
+    const made: string[] = [];
+    const runtimes = new CachedTenantRuntimes({
+      api,
+      defaultProvider: 'anthropic',
+      makeClient: (p, key) => (made.push(`${p}:${key}`), new OpenAIProvider(new FakeOpenAI())),
+      makeEmbedder: () => new FakeEmbedder(8),
+    });
+    const rt = await runtimes.get(TENANT);
+    expect(rt.provider).toBe('openai');
+    expect(rt.modelSettings).toMatchObject({ turnModel: 'gpt-5.5', fastModel: 'gpt-5.4-mini', turnEffort: 'medium' });
+    expect(made).toEqual(['openai:sk-test']);
   });
 });

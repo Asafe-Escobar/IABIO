@@ -69,7 +69,11 @@ async function main() {
   const api = new HttpAgentApi({ baseUrl: config.API_URL, token: config.INTERNAL_API_TOKEN });
   const deps: JobDeps = {
     api,
-    runtimes: new CachedTenantRuntimes({ api, ...(config.VOYAGE_API_KEY ? { platformVoyageKey: config.VOYAGE_API_KEY } : {}) }),
+    runtimes: new CachedTenantRuntimes({
+      api,
+      defaultProvider: config.AI_PROVIDER,
+      ...(config.OPENAI_API_KEY ? { platformOpenAIKey: config.OPENAI_API_KEY } : {}),
+    }),
     scheduler,
     lock: redisLock(connection),
     log,

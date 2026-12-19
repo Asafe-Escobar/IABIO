@@ -6,8 +6,10 @@ const schema = z.object({
   /** Base URL of apps/api (the worker only talks to /internal). */
   API_URL: z.url().default('http://127.0.0.1:3000'),
   INTERNAL_API_TOKEN: z.string().min(16),
-  /** Platform Voyage key (voyage-3, 1024 dims); a tenant connector key takes precedence. */
-  VOYAGE_API_KEY: z.string().min(1).optional(),
+  /** Default provider when the tenant has not chosen one. */
+  AI_PROVIDER: z.enum(['openai', 'anthropic']).default('openai'),
+  /** Platform OpenAI key (dev fallback); also used for embeddings (text-embedding-3-small, 1024 dims). */
+  OPENAI_API_KEY: z.string().min(1).optional(),
   /** Wait for the lead to finish typing before answering (ms). */
   AGENT_DEBOUNCE_MS: z.coerce.number().int().min(0).max(60_000).optional(),
   AGENT_CONCURRENCY: z.coerce.number().int().min(1).max(64).default(4),

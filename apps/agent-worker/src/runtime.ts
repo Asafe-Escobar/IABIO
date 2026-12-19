@@ -1,24 +1,30 @@
 /**
- * Per-tenant AI runtime: settings from GET /internal/tenants/:id/agent-settings (AI on/off, own or
- * platform Anthropic key, models, effort, spend cap, Voyage key, MCP servers), cached briefly.
+ * Per-tenant AI runtime: settings from GET /internal/tenants/:id/agent-settings (AI on/off, provider
+ * OpenAI or Anthropic with own or platform key, models, effort, spend cap, Voyage key, MCP servers), cached briefly.
  * Keys never reach logs: clients are cached by a hash of the key.
  */
 import Anthropic from '@anthropic-ai/sdk';
 import {
   agentSettingsSchema,
+  AnthropicProvider,
   modelSettingsFrom,
-  VoyageEmbedder,
+  OpenAIEmbedder,
+  OpenAIProvider,
+  resolveProvider,
   type AgentApi,
   type AgentModelSettings,
   type AgentSettings,
-  type ClaudeClient,
+  type AiProvider,
+  type AiProviderName,
   type Embedder,
 } from '@crm/agent-core';
+import OpenAI from 'openai';
 import { createHash } from 'node:crypto';
 
 export interface TenantRuntime {
   settings: AgentSettings;
-  client: ClaudeClient;
+  provider: AiProviderName;
+  client: AiProvider;
   embedder: Embedder;
   modelSettings: Partial<AgentModelSettings>;
 }
@@ -31,18 +37,20 @@ const keyHash = (key: string) => createHash('sha256').update(key).digest('hex').
 
 export class CachedTenantRuntimes implements TenantRuntimes {
   private readonly cache = new Map<string, { at: number; runtime: TenantRuntime }>();
-  private readonly clients = new Map<string, ClaudeClient>();
+  private readonly clients = new Map<string, AiProvider>();
   private readonly embedders = new Map<string, Embedder>();
 
   constructor(
     private readonly opts: {
       api: AgentApi;
-      /** Platform Voyage key (env), used when the tenant has none. */
-      platformVoyageKey?: string;
+      /** Provider when the tenant has none (env AI_PROVIDER). */
+      defaultProvider?: AiProviderName;
+      /** Platform OpenAI key (env), used when the tenant has none; also for embeddings. */
+      platformOpenAIKey?: string;
       ttlMs?: number;
       now?: () => number;
-      makeClient?: (apiKey: string | null) => ClaudeClient;
-      makeEmbedder?: (apiKey: string, model: string) => Embedder;
+      makeClient?: (provider: AiProviderName, apiKey: string | null) => AiProvider;
+      makeEmbedder?: (apiKey: string | null) => Embedder;
     },
   ) {}
 
@@ -51,39 +59,48 @@ export class CachedTenantRuntimes implements TenantRuntimes {
     const hit = this.cache.get(tenantId);
     if (hit && now - hit.at < (this.opts.ttlMs ?? 60_000)) return hit.runtime;
     const settings = agentSettingsSchema.parse(await this.opts.api.getAgentSettings(tenantId));
+    const provider = resolveProvider(settings, this.opts.defaultProvider ?? 'openai');
     const runtime: TenantRuntime = {
       settings,
-      client: this.client(settings),
+      provider,
+      client: this.client(provider, settings),
       embedder: this.embedder(settings),
-      modelSettings: modelSettingsFrom(settings),
+      modelSettings: modelSettingsFrom(settings, provider),
     };
     this.cache.set(tenantId, { at: now, runtime });
     return runtime;
   }
 
-  private client(s: AgentSettings): ClaudeClient {
-    const own = s.anthropic.keySource === 'own' ? (s.anthropic.apiKey ?? null) : null;
-    if (s.anthropic.keySource === 'own' && !own) throw new Error('tenant uses its own Anthropic key but none is configured');
-    const id = own ? keyHash(own) : 'platform';
+  private client(provider: AiProviderName, s: AgentSettings): AiProvider {
+    const cfg = provider === 'openai' ? s.openai : s.anthropic;
+    const own = cfg.keySource === 'own' ? (cfg.apiKey ?? null) : null;
+    if (cfg.keySource === 'own' && !own) throw new Error(`tenant uses its own ${provider} key but none is configured`);
+    const key = own ?? (provider === 'openai' ? (this.opts.platformOpenAIKey ?? null) : null);
+    const id = `${provider}:${key ? keyHash(key) : 'platform'}`;
     let c = this.clients.get(id);
     if (!c) {
-      c = this.opts.makeClient ? this.opts.makeClient(own) : own ? new Anthropic({ apiKey: own }) : new Anthropic();
+      c = this.opts.makeClient
+        ? this.opts.makeClient(provider, key)
+        : provider === 'openai'
+          ? new OpenAIProvider(new OpenAI(key ? { apiKey: key } : {}))
+          : new AnthropicProvider(key ? new Anthropic({ apiKey: key }) : new Anthropic());
       this.clients.set(id, c);
     }
     return c;
   }
 
+  /** Embeddings must match the stored vectors: always OpenAI text-embedding-3-small (1024). */
   private embedder(s: AgentSettings): Embedder {
-    const key = s.voyage?.apiKey || this.opts.platformVoyageKey;
-    if (!key) {
-      // Turns degrade (no RAG, so no prices), onboarding fails and retries; never crash on startup.
-      return { embed: async () => Promise.reject(new Error('no Voyage key: configure the tenant connector or VOYAGE_API_KEY')) };
-    }
-    const model = s.voyage?.model ?? 'voyage-3';
-    const id = `${keyHash(key)}:${model}`;
+    const key = (s.openai.keySource === 'own' ? s.openai.apiKey : null) ?? this.opts.platformOpenAIKey ?? null;
+    const id = key ? keyHash(key) : 'none';
     let e = this.embedders.get(id);
     if (!e) {
-      e = this.opts.makeEmbedder ? this.opts.makeEmbedder(key, model) : new VoyageEmbedder({ apiKey: key, model });
+      e = this.opts.makeEmbedder
+        ? this.opts.makeEmbedder(key)
+        : key
+          ? new OpenAIEmbedder({ apiKey: key })
+          : // Turns degrade (no RAG, so no prices), onboarding/mining fail and retry; never crash.
+            { embed: async () => Promise.reject(new Error('no OpenAI key for embeddings: set OPENAI_API_KEY or the tenant key')) };
       this.embedders.set(id, e);
     }
     return e;
