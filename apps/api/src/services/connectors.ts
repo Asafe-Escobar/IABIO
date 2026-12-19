@@ -559,7 +559,7 @@ export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, ten
       fastModel: anthropic.fastModel,
       effort: anthropic.effort,
       monthlySpendLimitUsd: anthropic.monthlySpendLimitUsd,
-      monthSpendUsd: Number(spend?.usd ?? 0),
+      monthSpendUsd: Number(spend?.usd ?? 0) + (await sandboxSpendThisMonth(ctx.db, tenantId)),
     },
     voyage: voyage ? { apiKey: readSecrets(voyageRow, deps.keys).apiKey ?? null, model: voyage.model } : null,
     mcpServers: servers.map((s) => ({
@@ -574,4 +574,29 @@ export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, ten
         .map((t) => ({ name: t.name, mode: t.mode })),
     })),
   };
+}
+
+/**
+ * Spend of "Testar o agente" / "Sugestão da IA" (no agent_run: there is no real turn), kept in
+ * tenants.agent_config.sandboxSpend = { month: 'YYYY-MM' (tenant time zone), usd } so it counts
+ * toward the monthly cap.
+ */
+const sandboxMonth = sql`to_char(now() at time zone tenants.timezone, 'YYYY-MM')`;
+
+export async function sandboxSpendThisMonth(db: DbOrTx, tenantId: string): Promise<number> {
+  const res = await db.execute(sql`
+    select case when agent_config->'sandboxSpend'->>'month' = ${sandboxMonth}
+                then (agent_config->'sandboxSpend'->>'usd')::numeric else 0 end as usd
+    from tenants where id = ${tenantId}`);
+  return Number((res as unknown as { rows: { usd: string | number }[] }).rows[0]?.usd ?? 0);
+}
+
+export async function addSandboxSpend(db: DbOrTx, tenantId: string, usd: number) {
+  if (!(usd > 0)) return;
+  await db.execute(sql`
+    update tenants set agent_config = jsonb_set(agent_config, '{sandboxSpend}', jsonb_build_object(
+      'month', ${sandboxMonth},
+      'usd', case when agent_config->'sandboxSpend'->>'month' = ${sandboxMonth}
+                  then (agent_config->'sandboxSpend'->>'usd')::numeric else 0 end + ${usd}))
+    where id = ${tenantId}`);
 }

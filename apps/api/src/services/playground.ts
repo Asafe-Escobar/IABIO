@@ -9,7 +9,7 @@ import { agentProfiles, and, desc, eq, messages, searchKnowledge, similarBrainEx
 import { AppError, notFound } from '../errors.js';
 import { brainVersionFor, getActiveProfile, playbookOf, profileFor } from './brain.js';
 import { getConversation } from './conversations.js';
-import { getAgentSettings, type ConnectorDeps } from './connectors.js';
+import { addSandboxSpend, getAgentSettings, type ConnectorDeps } from './connectors.js';
 import type { ServiceCtx } from './context.js';
 
 export type SandboxRunner = typeof runSandboxTurn;
@@ -83,7 +83,7 @@ async function sandboxTurn(
   const playbook = brain ? await playbookOf(ctx.db, tenantId, brain.version) : [];
 
   const run = deps.runner ?? runSandboxTurn;
-  return run(
+  const result = await run(
     {
       client: new Anthropic({ apiKey, maxRetries: 0 }) as unknown as ClaudeClient,
       embedder,
@@ -103,4 +103,6 @@ async function sandboxTurn(
       history,
     },
   );
+  await addSandboxSpend(ctx.db, tenantId, result.costUsd);
+  return result;
 }

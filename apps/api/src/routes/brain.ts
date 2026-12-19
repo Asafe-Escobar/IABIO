@@ -42,6 +42,7 @@ import {
 import { getContact } from '../services/contacts.js';
 import type { ServiceCtx } from '../services/context.js';
 import { runPlayground, type PlaygroundDeps } from '../services/playground.js';
+import { SANDBOX_LIMIT } from './conversations.js';
 import { authErrors, bearer } from './common.js';
 
 const versionParam = z.object({ version: z.coerce.number().int().min(1) });
@@ -83,7 +84,7 @@ export const brainRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; playground: P
   app.post(
     '/brain/playground',
     {
-      preHandler: managers,
+      preHandler: [managers, app.rateLimit({ ...SANDBOX_LIMIT, keyGenerator: (req) => `sandbox:${req.user.id}` })],
       schema: {
         ...meta,
         description:

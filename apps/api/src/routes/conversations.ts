@@ -9,6 +9,9 @@ import { conversationCounts, getConversation, listConversations, listMessages, s
 import { logAccess } from '../services/access-logs.js';
 import { accessClient, authErrors, bearer } from './common.js';
 
+/** Each sandbox turn calls Claude: per user, shared with the playground. */
+export const SANDBOX_LIMIT = { max: 10, timeWindow: 60_000 };
+
 export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; playground: PlaygroundDeps }> = async (app, { ctx, playground }) => {
   app.post(
     '/conversations/:id/handoff',
@@ -29,7 +32,7 @@ export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; playgr
   app.post(
     '/conversations/:id/suggestion',
     {
-      preHandler: app.authenticate,
+      preHandler: [app.authenticate, app.rateLimit({ ...SANDBOX_LIMIT, keyGenerator: (req) => `sandbox:${req.user.id}` })],
       schema: {
         tags: ['conversations'],
         security: bearer,

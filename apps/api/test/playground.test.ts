@@ -75,3 +75,20 @@ describe('inbox: manual handoff and copilot suggestion', () => {
     expect(conv.status).toBe('human');
   });
 });
+
+describe('sandbox spend and rate limit', () => {
+  it('sandbox cost counts toward the monthly cap; 10 turns/min per user', async () => {
+    const { sandboxSpendThisMonth } = await import('../src/services/connectors.js');
+    const before = await sandboxSpendThisMonth(env.db, env.tenantId);
+    expect(before).toBeGreaterThan(0); // earlier tests ran 2 turns at 0.001
+    const manager = await env.user('manager');
+    const codes: number[] = [];
+    for (let i = 0; i < 11; i++) {
+      const r = await env.app.inject({ method: 'POST', url: '/v1/brain/playground', headers: manager.auth, payload: { history: [{ role: 'lead', text: 'oi' }] } });
+      codes.push(r.statusCode);
+    }
+    expect(codes.slice(0, 10).every((c) => c === 200)).toBe(true);
+    expect(codes[10]).toBe(429);
+    expect(await sandboxSpendThisMonth(env.db, env.tenantId)).toBeCloseTo(before + 0.01, 6);
+  });
+});
