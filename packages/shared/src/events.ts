@@ -28,6 +28,8 @@ export const QUEUES = {
   learning: 'learning',
   /** Lead memory extraction at the end of each AI turn. */
   memory: 'memory',
+  /** Onboarding form submitted: build the agent profile + approved facts. */
+  onboarding: 'onboarding',
 } as const;
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES];
 
@@ -42,6 +44,7 @@ export const EVENTS = {
   leadFormReceived: 'lead_form.received',
   learningMine: 'learning.mine',
   memoryExtract: 'memory.extract',
+  onboardingSubmitted: 'onboarding.submitted',
 } as const;
 export type EventName = (typeof EVENTS)[keyof typeof EVENTS];
 
@@ -168,6 +171,21 @@ export type MemoryExtractEvent = z.infer<typeof memoryExtractEventSchema>;
 export const memoryExtractJobId = (tenantId: string, upToMessageId: string): string =>
   `memory-extract__${tenantId}__${upToMessageId}`;
 
+/**
+ * Onboarding form submitted (published through the outbox in the same tx as the
+ * submit). The worker turns the answers into a new agent profile version and
+ * approved facts. Use `onboardingSubmittedJobId` as the BullMQ jobId.
+ */
+export const onboardingSubmittedEventSchema = z.object({
+  ...envelope,
+  type: z.literal(EVENTS.onboardingSubmitted),
+  submissionId: uuid,
+  version: z.number().int().min(1),
+});
+export type OnboardingSubmittedEvent = z.infer<typeof onboardingSubmittedEventSchema>;
+export const onboardingSubmittedJobId = (tenantId: string, submissionId: string): string =>
+  `onboarding-submitted__${tenantId}__${submissionId}`;
+
 export const domainEventSchema = z.discriminatedUnion('type', [
   messageReceivedEventSchema,
   handoffCreatedEventSchema,
@@ -177,6 +195,7 @@ export const domainEventSchema = z.discriminatedUnion('type', [
   leadFormReceivedEventSchema,
   learningMineEventSchema,
   memoryExtractEventSchema,
+  onboardingSubmittedEventSchema,
 ]);
 export type DomainEvent = z.infer<typeof domainEventSchema>;
 
@@ -190,4 +209,5 @@ export const EVENT_QUEUE: Record<EventName, QueueName> = {
   'lead_form.received': QUEUES.webhooks,
   'learning.mine': QUEUES.learning,
   'memory.extract': QUEUES.memory,
+  'onboarding.submitted': QUEUES.onboarding,
 };

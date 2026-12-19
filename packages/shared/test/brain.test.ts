@@ -20,6 +20,7 @@ import {
   learningMineJobId,
   learningSettingsSchema,
   memoryExtractJobId,
+  onboardingSubmittedJobId,
 } from '../src/index.js';
 
 const T = '0b1f7f0e-6f5f-4a1e-9a59-0a3f8f6f1a10';
@@ -111,6 +112,9 @@ describe('learning / memory events', () => {
     expect(domainEventSchema.safeParse({ ...base, type: 'memory.extract', conversationId: C, contactId: C }).success).toBe(false);
     expect(EVENT_QUEUE['learning.mine']).toBe(QUEUES.learning);
     expect(EVENT_QUEUE['memory.extract']).toBe(QUEUES.memory);
+    expect(domainEventSchema.safeParse({ ...base, type: 'onboarding.submitted', submissionId: M, version: 2 }).success).toBe(true);
+    expect(domainEventSchema.safeParse({ ...base, type: 'onboarding.submitted', submissionId: M, version: 0 }).success).toBe(false);
+    expect(EVENT_QUEUE['onboarding.submitted']).toBe(QUEUES.onboarding);
   });
 
   it('job ids are deterministic and BullMQ-safe (no ":")', () => {
@@ -118,6 +122,7 @@ describe('learning / memory events', () => {
     expect(a).toBe(learningMineJobId(T, '2026-12-17'));
     expect(a).not.toContain(':');
     expect(memoryExtractJobId(T, M)).not.toContain(':');
+    expect(onboardingSubmittedJobId(T, M)).not.toContain(':');
     expect(memoryExtractJobId(T, M)).not.toBe(memoryExtractJobId(T, C));
   });
 });
