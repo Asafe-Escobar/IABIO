@@ -67,7 +67,7 @@ describe('schema conventions', () => {
         const ref = fk.reference();
         if (getTableConfig(ref.foreignTable).name === 'tenants') continue;
         expect(ref.columns.map((c) => c.name)[0], `${cfg.name} → ${getTableConfig(ref.foreignTable).name}`).toBe('tenant_id');
-        expect(ref.foreignColumns.map((c) => c.name)).toEqual(['tenant_id', 'id']);
+        expect(ref.foreignColumns.map((c) => c.name).slice(0, 2)).toEqual(['tenant_id', 'id']);
       }
     }
   });

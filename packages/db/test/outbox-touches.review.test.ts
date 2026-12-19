@@ -48,7 +48,7 @@ describe('outbox_events', () => {
   });
 
   // [m] Nothing stops attempts < 0 or empty queue/name (the relay would publish to queue '').
-  it.fails('rejects empty queue/name and negative attempts', async () => {
+  it('rejects empty queue/name and negative attempts', async () => {
     expect(await pgError(t.db.insert(outboxEvents).values({ tenantId: A, queue: '', name: 'n', payload: {} }))).toMatch(/check/i);
     expect(await pgError(t.db.insert(outboxEvents).values({ tenantId: A, queue: 'q', name: 'n', payload: {}, attempts: -1 }))).toMatch(/check/i);
   });
@@ -60,7 +60,7 @@ describe('lead_touches', () => {
     const b = await opp(B);
     expect(
       await pgError(t.db.insert(leadTouches).values({ tenantId: A, opportunityId: b.opportunityId, contactId: a.contactId, source: 'meta_leadform' })),
-    ).toMatch(/lead_touches_opportunity_fk/);
+    ).toMatch(/lead_touches_opportunity_contact_fk/);
   });
 
   it('dedupes by (tenant, source, external_lead_id)', async () => {
@@ -74,7 +74,7 @@ describe('lead_touches', () => {
   // "contact X touched opportunity of contact Y" in the same tenant. Suggested fix:
   // unique (tenant_id, id, contact_id) on opportunities + composite FK
   // (tenant_id, opportunity_id, contact_id) → opportunities(tenant_id, id, contact_id), or drop contact_id.
-  it.fails('contact_id must be the contact of the opportunity', async () => {
+  it('contact_id must be the contact of the opportunity', async () => {
     const a1 = await opp(A);
     const a2 = await opp(A);
     expect(

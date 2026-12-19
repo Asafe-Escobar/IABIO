@@ -207,6 +207,8 @@ export const opportunities = pgTable('opportunities', {
   ...timestamps(),
 }, (t) => [
   unique('opportunities_tenant_id_id_key').on(t.tenantId, t.id),
+  // Target of lead_touches' FK: a touch's contact must be its opportunity's contact.
+  unique('opportunities_tenant_id_id_contact_key').on(t.tenantId, t.id, t.contactId),
   foreignKey({
     name: 'opportunities_contact_fk',
     columns: [t.tenantId, t.contactId],
@@ -299,7 +301,11 @@ export const trackingCodes = pgTable('tracking_codes', {
 /**
  * Every later lead entry (form / ad click) that lands on an already-open
  * opportunity, without touching its immutable attribution. Append-only
- * (trigger `lead_touches_append_only`). `external_lead_id` dedupes webhooks.
+ * (trigger `lead_touches_append_only` blocks UPDATE; DELETE stays allowed on
+ * purpose so tenant/contact cascades and LGPD erasure can remove rows).
+ * `updated_at` exists only for schema uniformity and never changes.
+ * `external_lead_id` dedupes webhooks. `contact_id` is pinned to the
+ * opportunity's contact by the composite FK `lead_touches_opportunity_contact_fk`.
  */
 export const leadTouches = pgTable('lead_touches', {
   id: id(),
@@ -312,9 +318,9 @@ export const leadTouches = pgTable('lead_touches', {
   ...timestamps(),
 }, (t) => [
   foreignKey({
-    name: 'lead_touches_opportunity_fk',
-    columns: [t.tenantId, t.opportunityId],
-    foreignColumns: [opportunities.tenantId, opportunities.id],
+    name: 'lead_touches_opportunity_contact_fk',
+    columns: [t.tenantId, t.opportunityId, t.contactId],
+    foreignColumns: [opportunities.tenantId, opportunities.id, opportunities.contactId],
   }).onDelete('cascade'),
   foreignKey({
     name: 'lead_touches_contact_fk',
@@ -417,6 +423,7 @@ export const qualifications = pgTable('qualifications', {
 /**
  * LGPD access audit (section 11): who read/exported/changed which conversation,
  * contact, etc. Append-only: UPDATE is rejected by trigger `access_logs_append_only`.
+ * DELETE is deliberately not blocked: the tenant cascade must still work.
  * `resource_id` deliberately has no foreign key, so the trail (including 'delete'
  * rows) survives the erasure of the resource. Write it with the tenant from the
  * authenticated context only.
@@ -446,8 +453,8 @@ export const accessLogs = pgTable('access_logs', {
 
 /**
  * LGPD data subject requests (erasure, access…). Survives the erasure it records:
- * `contact_id` has no foreign key and the phone is kept only as a SHA-256 hash
- * (`hashPhoneForAudit` from @crm/shared: HMAC with the PII_HASH_PEPPER secret).
+ * `contact_id` has no foreign key and the phone is kept only as an HMAC-SHA256
+ * (`hashPhoneForAudit` from @crm/shared, keyed with the PII_HASH_PEPPER secret).
  */
 export const dataSubjectRequests = pgTable('data_subject_requests', {
   id: id(),
@@ -647,6 +654,10 @@ export const outboxEvents = pgTable('outbox_events', {
   lastError: text('last_error'),
   ...timestamps(),
 }, (t) => [
-  index('outbox_events_pending_idx').on(t.publishedAt.asc().nullsFirst(), t.createdAt),
+  // Partial: published rows (which grow forever) stay out of the relay's index.
+  index('outbox_events_pending_idx').on(t.createdAt).where(sql`${t.publishedAt} is null`),
+  check('outbox_events_queue_not_empty', sql`length(${t.queue}) > 0`),
+  check('outbox_events_name_not_empty', sql`length(${t.name}) > 0`),
+  check('outbox_events_attempts_non_negative', sql`${t.attempts} >= 0`),
   uniqueIndex('outbox_events_tenant_job_id_key').on(t.tenantId, t.jobId).where(sql`${t.jobId} is not null`),
 ]);

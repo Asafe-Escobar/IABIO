@@ -64,6 +64,13 @@
       "when": 1797643578181,
       "tag": "0008_outbox_lead_touches_access_logs",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797644116829,
+      "tag": "0009_lead_touches_contact_fk_outbox_checks",
+      "breakpoints": true
     }
   ]
 }
