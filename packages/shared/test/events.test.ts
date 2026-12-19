@@ -60,4 +60,10 @@ describe('events', () => {
     }
     expect(outboundQueueName('abc')).toBe('outbound-abc');
   });
+
+  it('queue names are unique and include knowledge', () => {
+    const names = Object.values(QUEUES);
+    expect(new Set(names).size).toBe(names.length);
+    expect(QUEUES.knowledge).toBe('knowledge');
+  });
 });

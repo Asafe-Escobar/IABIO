@@ -22,6 +22,8 @@ export const QUEUES = {
   followups: 'followups',
   webhooks: 'webhooks',
   numberGuard: 'number-guard',
+  /** Knowledge base ingestion (chunking + embeddings). */
+  knowledge: 'knowledge',
 } as const;
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES];
 
