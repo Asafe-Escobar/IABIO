@@ -76,3 +76,23 @@ describe('brain versions', () => {
     expect((await playbookOf(env.db, env.tenantId, act!.v)).map((p) => p.id)).not.toContain(e.id);
   });
 });
+
+describe('brain versions: discard vs facts', () => {
+  // [m] a13c860: discard retires every approved entry that is in the canary and not in the active
+  // version. Facts go live when approved (contracts.md) and every approval cuts a canary, so a
+  // fact a manager approved after the active version is retired when the canary is discarded for
+  // a bad playbook. Suggested fix: retire only type = 'playbook' (the only type gated by canary).
+  it.fails('discarding a canary keeps facts a human approved meanwhile', async () => {
+    const base = await entry('playbook', 'Base para fato');
+    await approve(base.id);
+    const active = await lastVersion();
+    await env.app.inject({ method: 'POST', url: `/v1/brain/versions/${active}/promote`, headers: manager.auth });
+    const fact = await entry('fact', 'Estacionamento gratuito no local');
+    await approve(fact.id);
+    const bad = await entry('playbook', 'Playbook ruim');
+    await approve(bad.id);
+    await env.app.inject({ method: 'POST', url: `/v1/brain/versions/${await lastVersion()}/discard`, headers: manager.auth });
+    const [row] = await env.db.select({ status: brainEntries.status }).from(brainEntries).where(eq(brainEntries.id, fact.id));
+    expect(row!.status).toBe('approved');
+  });
+});
