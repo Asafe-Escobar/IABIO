@@ -2,7 +2,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
-import type { ClaudeClient } from './client.js';
+import { asProvider, type AiClient } from './ai/provider.js';
 import { usageFrom, type TokenUsage } from './models.js';
 import type { KnowledgeHit } from './ports.js';
 import type { PromptSet } from './prompts/index.js';
@@ -44,7 +44,7 @@ export interface ReviewResult extends Review {
   model: string;
 }
 
-export async function reviewDraft(client: ClaudeClient, prompts: PromptSet, input: ReviewInput): Promise<ReviewResult> {
+export async function reviewDraft(client: AiClient, prompts: PromptSet, input: ReviewInput): Promise<ReviewResult> {
   const knowledge = input.knowledge.length
     ? input.knowledge.map((k, i) => `[${i + 1}] ${k.title ? `${k.title}: ` : ''}${k.content}`).join('\n')
     : '(nenhum trecho consultado neste turno)';
@@ -63,18 +63,20 @@ export async function reviewDraft(client: ClaudeClient, prompts: PromptSet, inpu
     `<resposta_a_revisar>\n${input.draft.messages.join('\n---\n')}\n</resposta_a_revisar>`,
   ].join('\n\n');
 
-  const res: Anthropic.Message = await client.messages.create({
+  const res = await asProvider(client).structured({
     model: input.model,
-    max_tokens: 2000,
+    maxTokens: 2000,
     system: prompts.REVIEWER_SYSTEM,
-    output_config: { effort: 'low', format: { type: 'json_schema', schema: reviewFormat.schema } },
-    messages: [{ role: 'user', content: body }],
+    effort: 'low',
+    name: 'review',
+    schema: reviewFormat.schema,
+    user: body,
   });
-  const usage = usageFrom(res.usage);
-  if (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens') {
-    return { approved: false, category: 'none', reason: `revisor não concluiu (${res.stop_reason})`, usage, model: res.model };
+  const usage = res.usage;
+  if (res.stop !== 'ok') {
+    return { approved: false, category: 'none', reason: `revisor não concluiu (${res.stop})`, usage, model: res.model };
   }
-  const text = res.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text ?? '';
+  const text = res.text ?? '';
   try {
     return { ...reviewFormat.parse(text), usage, model: res.model };
   } catch {

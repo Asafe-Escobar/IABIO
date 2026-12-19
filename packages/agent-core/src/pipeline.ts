@@ -3,7 +3,7 @@
  * handoff -> agent_run. And the post-turn `memory.extract` job: lead memory + summary.
  * Pure orchestration over ports, so the agent-worker stays thin and this is testable with fakes.
  */
-import type { ClaudeClient } from './client.js';
+import { asProvider, type AiClient } from './ai/provider.js';
 import type { Embedder } from './embedder.js';
 import { costUsd } from './models.js';
 import {
@@ -122,7 +122,7 @@ export async function processTurn(deps: TurnDeps, input: ProcessTurnInput): Prom
 }
 
 export interface MemoryDeps {
-  client: ClaudeClient;
+  client: AiClient;
   api: AgentApi;
   settings?: Partial<AgentModelSettings>;
 }
@@ -188,7 +188,7 @@ export async function processMemory(
 }
 
 export interface OnboardingDeps {
-  client: ClaudeClient;
+  client: AiClient;
   api: AgentApi;
   embedder: Embedder;
   settings?: Partial<AgentModelSettings>;

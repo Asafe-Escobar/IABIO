@@ -5,7 +5,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
-import type { ClaudeClient } from './client.js';
+import { asProvider, type AiClient } from './ai/provider.js';
 import { usageFrom, type TokenUsage } from './models.js';
 import { messageText, type ContextMessage, type MemoryFact } from './ports.js';
 import type { AgentProfile } from './profile.js';
@@ -42,10 +42,6 @@ export function transcript(messages: readonly ContextMessage[]): string {
     .join('\n');
 }
 
-function textOf(res: Anthropic.Message): string | null {
-  if (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens') return null;
-  return res.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text ?? null;
-}
 
 export interface ExtractInput {
   model: string;
@@ -61,23 +57,20 @@ export interface ExtractResult {
 }
 
 /** Runs at the end of each turn; returns only facts that are new or changed, already sanitized. */
-export async function extractLeadMemory(client: ClaudeClient, prompts: PromptSet, input: ExtractInput): Promise<ExtractResult> {
+export async function extractLeadMemory(client: AiClient, prompts: PromptSet, input: ExtractInput): Promise<ExtractResult> {
   const criteria = input.profile.qualificationCriteria.map((c) => `${c.field}: ${c.label}`).join('\n');
   const known = input.existingMemories.map((m) => `${m.key}: ${m.value}`).join('\n') || '(nenhuma)';
-  const res = await client.messages.create({
+  const res = await asProvider(client).structured({
     model: input.model,
-    max_tokens: 4000,
+    maxTokens: 4000,
     system: prompts.EXTRACTOR_SYSTEM,
-    output_config: { effort: 'low', format: { type: 'json_schema', schema: extractionFormat.schema } },
-    messages: [
-      {
-        role: 'user',
-        content: `<criterios>\n${criteria}\n</criterios>\n\n<memorias_atuais>\n${known}\n</memorias_atuais>\n\n<conversa>\n${transcript(input.messages)}\n</conversa>`,
-      },
-    ],
+    effort: 'low',
+    name: 'lead_memory',
+    schema: extractionFormat.schema,
+    user: `<criterios>\n${criteria}\n</criterios>\n\n<memorias_atuais>\n${known}\n</memorias_atuais>\n\n<conversa>\n${transcript(input.messages)}\n</conversa>`,
   });
-  const usage = usageFrom(res.usage);
-  const text = textOf(res);
+  const usage = res.usage;
+  const text = res.text;
   if (!text) return { memories: [], qualifications: [], usage };
   const parsed = extractionFormat.parse(text);
 
@@ -105,24 +98,21 @@ export interface SummarizeInput {
 }
 
 export async function summarizeConversation(
-  client: ClaudeClient,
+  client: AiClient,
   prompts: PromptSet,
   input: SummarizeInput,
 ): Promise<{ summary: string | null; usage: TokenUsage }> {
-  const res = await client.messages.create({
+  const res = await asProvider(client).structured({
     model: input.model,
-    max_tokens: 4000,
+    maxTokens: 4000,
     system: prompts.SUMMARIZER_SYSTEM,
-    output_config: { effort: 'low', format: { type: 'json_schema', schema: summaryFormat.schema } },
-    messages: [
-      {
-        role: 'user',
-        content: `<resumo_anterior>\n${input.previousSummary?.trim() || '(nenhum)'}\n</resumo_anterior>\n\n<mensagens_novas>\n${transcript(input.messages)}\n</mensagens_novas>`,
-      },
-    ],
+    effort: 'low',
+    name: 'conversation_summary',
+    schema: summaryFormat.schema,
+    user: `<resumo_anterior>\n${input.previousSummary?.trim() || '(nenhum)'}\n</resumo_anterior>\n\n<mensagens_novas>\n${transcript(input.messages)}\n</mensagens_novas>`,
   });
-  const usage = usageFrom(res.usage);
-  const text = textOf(res);
+  const usage = res.usage;
+  const text = res.text;
   if (!text) return { summary: null, usage };
   const summary = summaryFormat.parse(text).summary.trim();
   return { summary: summary || null, usage };

@@ -7,6 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { DEFAULT_FAST_MODEL, DEFAULT_MAIN_MODEL, EFFORT_LEVELS, MCP_TOOL_MODES, MCP_TOOL_NAME_PATTERN } from '@crm/shared';
 import type { HandoffReason } from '@crm/shared';
 import { z } from 'zod';
+import { OPENAI_FAST_MODEL, OPENAI_TURN_MODEL } from './ai/constants.js';
 import type { ClaudeClient } from './client.js';
 import type { AgentModelSettings } from './turn.js';
 
@@ -22,18 +23,38 @@ export const mcpServerSettingSchema = z.object({
 });
 export type McpServerSetting = z.infer<typeof mcpServerSettingSchema>;
 
+export const AI_PROVIDERS = ['openai', 'anthropic'] as const;
+export type AiProviderName = (typeof AI_PROVIDERS)[number];
+
+const anthropicSettingsSchema = z.object({
+  keySource: z.enum(['platform', 'own']).default('platform'),
+  /** Decrypted only when keySource = own. Never log it. */
+  apiKey: z.string().nullish(),
+  mainModel: z.string().regex(/^claude-/).default(DEFAULT_MAIN_MODEL),
+  fastModel: z.string().regex(/^claude-/).default(DEFAULT_FAST_MODEL),
+  effort: z.enum(EFFORT_LEVELS).default('low'),
+  monthlySpendLimitUsd: z.number().positive().nullable().default(null),
+  monthSpendUsd: z.number().min(0).default(0),
+});
+
+const openaiSettingsSchema = z.object({
+  keySource: z.enum(['platform', 'own']).default('platform'),
+  /** Decrypted only when keySource = own. Never log it. */
+  apiKey: z.string().nullish(),
+  mainModel: z.string().min(1).default(OPENAI_TURN_MODEL),
+  fastModel: z.string().min(1).default(OPENAI_FAST_MODEL),
+  effort: z.enum(EFFORT_LEVELS).default('low'),
+});
+
 export const agentSettingsSchema = z.object({
   aiEnabled: z.boolean(),
-  anthropic: z.object({
-    keySource: z.enum(['platform', 'own']).default('platform'),
-    /** Decrypted only when keySource = own. Never log it. */
-    apiKey: z.string().nullish(),
-    mainModel: z.string().regex(/^claude-/).default(DEFAULT_MAIN_MODEL),
-    fastModel: z.string().regex(/^claude-/).default(DEFAULT_FAST_MODEL),
-    effort: z.enum(EFFORT_LEVELS).default('low'),
-    monthlySpendLimitUsd: z.number().positive().nullable().default(null),
-    monthSpendUsd: z.number().min(0).default(0),
-  }),
+  /** null = the worker default (env AI_PROVIDER, openai if unset). */
+  provider: z.enum(AI_PROVIDERS).nullish(),
+  anthropic: z.preprocess((v) => v ?? {}, anthropicSettingsSchema),
+  openai: z.preprocess((v) => v ?? {}, openaiSettingsSchema),
+  /** Monthly cap for whichever provider; falls back to the anthropic fields. */
+  monthlySpendLimitUsd: z.number().positive().nullish(),
+  monthSpendUsd: z.number().min(0).nullish(),
   voyage: z.object({ apiKey: z.string().nullish(), model: z.string().default('voyage-3') }).nullish(),
   mcpServers: z.array(mcpServerSettingSchema).default([]),
   /** false = the agent must not hand off for that reason (the score threshold still applies). */
@@ -57,7 +78,14 @@ export function disabledHandoffReasons(s: AgentSettings): Set<HandoffReason> {
   return new Set(Object.entries(s.handoffTriggers ?? {}).filter(([, on]) => on === false).map(([k]) => k as HandoffReason));
 }
 
-export function modelSettingsFrom(s: AgentSettings): Partial<AgentModelSettings> {
+export function resolveProvider(s: AgentSettings, envDefault: AiProviderName = 'openai'): AiProviderName {
+  return s.provider ?? envDefault;
+}
+
+export function modelSettingsFrom(s: AgentSettings, provider: AiProviderName = 'anthropic'): Partial<AgentModelSettings> {
+  if (provider === 'openai') {
+    return { turnModel: s.openai.mainModel, fastModel: s.openai.fastModel, turnEffort: s.openai.effort, refusalFallback: false };
+  }
   return {
     turnModel: s.anthropic.mainModel,
     fastModel: s.anthropic.fastModel,
@@ -71,8 +99,9 @@ export type SpendDecision = { ok: true } | { ok: false; reason: 'ai_disabled' | 
 /** Whether the agent may run a turn for this tenant now. */
 export function canRunAgent(s: AgentSettings): SpendDecision {
   if (!s.aiEnabled) return { ok: false, reason: 'ai_disabled' };
-  const limit = s.anthropic.monthlySpendLimitUsd;
-  if (limit != null && s.anthropic.monthSpendUsd >= limit) return { ok: false, reason: 'spend_limit_reached' };
+  const limit = s.monthlySpendLimitUsd ?? s.anthropic.monthlySpendLimitUsd;
+  const spent = s.monthSpendUsd ?? s.anthropic.monthSpendUsd;
+  if (limit != null && spent >= limit) return { ok: false, reason: 'spend_limit_reached' };
   return { ok: true };
 }
 

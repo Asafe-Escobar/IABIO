@@ -4,7 +4,7 @@
  * MCP side-effect tools are not offered (read tools only).
  */
 import { randomUUID } from 'node:crypto';
-import type { ClaudeClient } from './client.js';
+import { asProvider, type AiClient } from './ai/provider.js';
 import type { Embedder } from './embedder.js';
 import { emptyUsage } from './models.js';
 import { conversationContextSchema, type AgentApi, type ExampleHit, type KnowledgeHit, type TurnContext } from './ports.js';
@@ -25,7 +25,7 @@ export interface SandboxTurnInput {
 }
 
 export interface SandboxTurnDeps {
-  client: ClaudeClient;
+  client: AiClient;
   embedder: Embedder;
   searchKnowledge(embedding: number[], limit: number): Promise<KnowledgeHit[]>;
   searchExamples?(embedding: number[], limit: number): Promise<ExampleHit[]>;

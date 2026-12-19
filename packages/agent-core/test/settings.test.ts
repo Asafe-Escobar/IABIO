@@ -5,6 +5,7 @@ import {
   buildMcpParts,
   canRunAgent,
   disabledHandoffReasons,
+  resolveProvider,
   mcpServerName,
   modelSettingsFrom,
   runTurn,
@@ -137,5 +138,16 @@ describe('tenant handoff triggers', () => {
     expect(res.status).toBe('replied');
     expect(res.handoff).toBeUndefined();
     expect(JSON.stringify(client.betaRequests[1]!.messages)).toContain('desativou a passagem');
+  });
+});
+
+describe('AI provider settings', () => {
+  it('defaults to the env provider, OpenAI models per tenant, and a provider-wide spend cap', () => {
+    const s = settings({ openai: { mainModel: 'gpt-5.5', effort: 'medium' }, monthlySpendLimitUsd: 20, monthSpendUsd: 25 });
+    expect(resolveProvider(s)).toBe('openai');
+    expect(resolveProvider(settings({ provider: 'anthropic' }))).toBe('anthropic');
+    expect(modelSettingsFrom(s, 'openai')).toEqual({ turnModel: 'gpt-5.5', fastModel: 'gpt-5.4-mini', turnEffort: 'medium', refusalFallback: false });
+    expect(canRunAgent(s)).toEqual({ ok: false, reason: 'spend_limit_reached' });
+    expect(agentSettingsSchema.parse({ aiEnabled: true, anthropic: null, openai: null }).openai.mainModel).toBe('gpt-5.5');
   });
 });

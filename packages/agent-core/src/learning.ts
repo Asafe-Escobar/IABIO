@@ -14,7 +14,7 @@ import {
   type LearningSettings,
 } from '@crm/shared';
 import { z } from 'zod';
-import type { ClaudeClient } from './client.js';
+import { asProvider, type AiClient } from './ai/provider.js';
 import type { Embedder } from './embedder.js';
 import { addUsage, costUsd, emptyUsage, FAST_MODEL, usageFrom, type TokenUsage } from './models.js';
 import { moneyAmounts } from './output.js';
@@ -125,20 +125,22 @@ function renderConversation(c: LearningConversation): string {
 }
 
 export async function mineBatch(
-  client: ClaudeClient,
+  client: AiClient,
   model: string,
   conversations: readonly LearningConversation[],
 ): Promise<{ candidates: MinedCandidate[]; usage: TokenUsage }> {
-  const res: Anthropic.Message = await client.messages.create({
+  const res = await asProvider(client).structured({
     model,
-    max_tokens: 8000,
+    maxTokens: 8000,
     system: MINER_SYSTEM,
-    output_config: { effort: 'medium', format: { type: 'json_schema', schema: minedFormat.schema } },
-    messages: [{ role: 'user', content: conversations.map(renderConversation).join('\n\n') }],
+    effort: 'medium',
+    name: 'mined_entries',
+    schema: minedFormat.schema,
+    user: conversations.map(renderConversation).join('\n\n'),
   });
-  const usage = usageFrom(res.usage);
-  if (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens') return { candidates: [], usage };
-  const text = res.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text ?? '';
+  const usage = res.usage;
+  if (res.text === null) return { candidates: [], usage };
+  const text = res.text;
   let parsed: z.infer<typeof minedSchema> | null = null;
   try {
     parsed = minedSchema.parse(JSON.parse(text));
@@ -177,7 +179,7 @@ export function shouldAutoApprove(
 }
 
 export interface LearningDeps {
-  client: ClaudeClient;
+  client: AiClient;
   api: LearningApi;
   embedder: Embedder;
   fastModel?: string;

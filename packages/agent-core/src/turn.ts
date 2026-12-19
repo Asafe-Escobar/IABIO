@@ -6,7 +6,7 @@
  */
 import type Anthropic from '@anthropic-ai/sdk';
 import type { HandoffReason } from '@crm/shared';
-import type { ClaudeClient } from './client.js';
+import { asProvider, type AiClient, type McpCallRecord } from './ai/provider.js';
 import { buildTurnRequest, MAX_AI_TURNS } from './context.js';
 import type { Embedder } from './embedder.js';
 import { addUsage, costUsd, emptyUsage, FALLBACK_BETA, FAST_MODEL, TURN_MODEL, usageFrom, type TokenUsage } from './models.js';
@@ -15,7 +15,7 @@ import { messageText, type AgentApi, type ContextMessage, type ConversationConte
 import { parseAgentProfile } from './profile.js';
 import { getPrompts, selectPromptVersion } from './prompts/index.js';
 import { reviewDraft } from './reviewer.js';
-import { buildMcpParts, MCP_BETA, type McpServerSetting } from './settings.js';
+import { buildMcpParts, type McpServerSetting } from './settings.js';
 import { executeTool, type ToolState } from './tools.js';
 
 /** AGENTS.md 7.1: at most 8 tool calls per turn. */
@@ -49,7 +49,7 @@ export const DEFAULT_MODEL_SETTINGS: AgentModelSettings = {
 };
 
 export interface TurnDeps {
-  client: ClaudeClient;
+  client: AiClient;
   api: AgentApi;
   embedder: Embedder;
   now?: () => Date;
@@ -117,35 +117,25 @@ async function findExamples(deps: TurnDeps, ctx: ConversationContext): Promise<E
 
 type Draft = { ok: true; output: TurnOutput } | { ok: false; reason: string };
 
-const resultText = (content: Anthropic.Beta.BetaMCPToolResultBlock['content']): string =>
-  typeof content === 'string' ? content : content.map((c) => (c.type === 'text' ? c.text : '[imagem]')).join('\n');
-
 /**
- * MCP calls run on Anthropic's side within the response: log them (they count toward the turn's
+ * MCP calls run on the provider side within the response: log them (they count toward the turn's
  * tool budget), make read results a source for the price guard and the reviewer, and hand
  * side-effect calls to the reviewer so the reply never confirms an action that failed.
  */
 function recordMcpCalls(
-  content: readonly Anthropic.Beta.BetaContentBlock[],
+  calls: readonly McpCallRecord[],
   modes: Map<string, Map<string, 'read' | 'action'>>,
   toolCalls: ToolCallLog[],
   state: ToolState,
   actions: { tool: string; input: unknown; result: string; isError: boolean }[],
 ) {
-  const uses = new Map<string, Anthropic.Beta.BetaMCPToolUseBlock>();
-  for (const b of content) {
-    if (b.type === 'mcp_tool_use') uses.set(b.id, b);
-    if (b.type === 'mcp_tool_result') {
-      const use = uses.get(b.tool_use_id);
-      if (!use) continue;
-      const tool = `${use.server_name}.${use.name}`;
-      const text = resultText(b.content);
-      toolCalls.push({ name: tool, ok: !b.is_error, latencyMs: 0 });
-      if (modes.get(use.server_name)?.get(use.name) === 'action') {
-        actions.push({ tool, input: use.input, result: text, isError: b.is_error });
-      } else if (!b.is_error) {
-        state.knowledgeHits.push({ id: use.id, title: tool, content: text.slice(0, 4000), similarity: 1 });
-      }
+  for (const c of calls) {
+    const tool = `${c.server}.${c.tool}`;
+    toolCalls.push({ name: tool, ok: !c.isError, latencyMs: 0 });
+    if (modes.get(c.server)?.get(c.tool) === 'action') {
+      actions.push({ tool, input: c.input, result: c.output, isError: c.isError });
+    } else if (!c.isError) {
+      state.knowledgeHits.push({ id: c.id, title: tool, content: c.output.slice(0, 4000), similarity: 1 });
     }
   }
 }
@@ -224,48 +214,42 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
     state,
     ...(deps.disabledHandoffs ? { disabledHandoffs: deps.disabledHandoffs } : {}),
   };
-  // Append-only within the turn: every response is pushed back unchanged (thinking blocks included).
-  const messages: BetaParam[] = [...request.messages];
   let modelCalls = 0;
   const actions: { tool: string; input: unknown; result: string; isError: boolean }[] = [];
-  const betas = [...(settings.refusalFallback ? [FALLBACK_BETA] : []), ...(mcp ? [MCP_BETA] : [])];
-  const tools: Anthropic.Beta.BetaToolUnion[] = mcp ? [...request.tools, ...mcp.toolsets] : request.tools;
+  const provider = asProvider(deps.client);
+  const enabledMcp = (deps.mcpServers ?? []).filter((m) => m.tools.length > 0);
+  const session = provider.startTurn({
+    model: settings.turnModel,
+    effort: settings.turnEffort,
+    maxTokens: settings.maxTokens,
+    refusalFallback: settings.refusalFallback,
+    system: request.system,
+    messages: request.messages,
+    tools: request.tools,
+    outputSchema: turnOutputFormat.schema,
+    mcpServers: enabledMcp,
+    cacheKey: `turn:${ctx.tenant.id}`,
+  });
 
   const generate = async (): Promise<Draft> => {
     for (;;) {
       if (++modelCalls > MAX_MODEL_CALLS_PER_TURN) return { ok: false, reason: 'too many model calls in one turn' };
-      const res = await deps.client.beta.messages.create({
-        model: settings.turnModel,
-        max_tokens: settings.maxTokens,
-        ...(betas.length ? { betas } : {}),
-        ...(settings.refusalFallback ? { fallbacks: 'default' as const } : {}),
-        ...(mcp ? { mcp_servers: mcp.servers } : {}),
-        thinking: { type: 'adaptive', display: 'summarized' },
-        output_config: { effort: settings.turnEffort, format: { type: 'json_schema', schema: turnOutputFormat.schema } },
-        tool_choice: { type: 'auto' },
-        tools,
-        system: request.system,
-        messages,
-      });
-      servedBy = res.model;
-      account(res.model, usageFrom(res.usage));
-      for (const b of res.content) if (b.type === 'thinking' && b.thinking) thinking.push(b.thinking);
-      if (mcp) recordMcpCalls(res.content, mcp.modes, toolCalls, state, actions);
+      const step = await session.next();
+      servedBy = step.model;
+      account(step.model, step.usage);
+      thinking.push(...step.thinking);
+      if (mcp) recordMcpCalls(step.mcpCalls, mcp.modes, toolCalls, state, actions);
 
-      if (res.stop_reason === 'refusal') return { ok: false, reason: 'model refused' };
-      if (res.stop_reason === 'max_tokens') return { ok: false, reason: 'max_tokens reached' };
-      messages.push({ role: 'assistant', content: res.content });
-
-      const toolUses = res.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
-      if (toolUses.length > 0) {
-        // Sequential (update_lead before score_lead in the same message); all results in ONE user message.
-        const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
-        for (const use of toolUses) {
+      if (step.stop === 'refusal') return { ok: false, reason: 'model refused' };
+      if (step.stop === 'max_tokens') return { ok: false, reason: 'max_tokens reached' };
+      if (step.stop === 'tools') {
+        // Sequential (update_lead before score_lead in the same message); all results go back together.
+        const results: { id: string; content: string; isError: boolean }[] = [];
+        for (const use of step.toolCalls) {
           if (toolCalls.length >= MAX_TOOL_CALLS_PER_TURN) {
             results.push({
-              type: 'tool_result',
-              tool_use_id: use.id,
-              is_error: true,
+              id: use.id,
+              isError: true,
               content: `Limite de ${MAX_TOOL_CALLS_PER_TURN} ferramentas por turno atingido. Responda ao lead agora, sem ferramentas.`,
             });
             continue;
@@ -274,22 +258,19 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
           let outcome;
           try {
             outcome = await executeTool(runtime, use.name, use.input);
-          } catch (err) {
+          } catch {
             outcome = { content: `Falha ao executar ${use.name}. Siga sem essa informação.`, isError: true };
-            void err;
           }
           toolCalls.push({ name: use.name, ok: !outcome.isError, latencyMs: Date.now() - t0 });
-          results.push({ type: 'tool_result', tool_use_id: use.id, content: outcome.content, ...(outcome.isError ? { is_error: true } : {}) });
+          results.push({ id: use.id, content: outcome.content, isError: outcome.isError });
         }
-        messages.push({ role: 'user', content: results });
+        session.addToolResults(results);
         continue;
       }
-      if (res.stop_reason === 'pause_turn') continue;
-
-      const text = [...res.content].reverse().find((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text')?.text;
-      if (!text) return { ok: false, reason: 'no final text' };
+      if (step.stop === 'continue') continue;
+      if (!step.final) return { ok: false, reason: 'no final text' };
       try {
-        return { ok: true, output: turnOutputFormat.parse(text) };
+        return { ok: true, output: turnOutputFormat.parse(step.final) };
       } catch {
         return { ok: false, reason: 'final output did not match the schema' };
       }
@@ -357,11 +338,10 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
     lastReason = reason;
     if (attempts <= MAX_REVIEW_RETRIES) {
       // The rejected draft stays in history (append-only); the correction comes as an operator message.
-      messages.push({ role: 'user', content: [{ type: 'text', text: '(nota interna: a resposta anterior não foi enviada ao lead)' }] });
-      messages.push({
-        role: 'system',
-        content: `O revisor reprovou a resposta anterior, que não foi enviada: ${reason}. Escreva uma nova resposta ao lead corrigindo isso.`,
-      });
+      session.addNote(
+        '(nota interna: a resposta anterior não foi enviada ao lead)',
+        `O revisor reprovou a resposta anterior, que não foi enviada: ${reason}. Escreva uma nova resposta ao lead corrigindo isso.`,
+      );
     }
   }
   attempts = MAX_REVIEW_RETRIES + 1;

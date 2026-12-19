@@ -10,7 +10,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { BUSINESS_SEGMENTS, type BusinessSegment, type OnboardingAnswers } from '@crm/shared';
 import { z } from 'zod';
-import type { ClaudeClient } from './client.js';
+import { asProvider, type AiClient } from './ai/provider.js';
 import { emptyUsage, usageFrom, type TokenUsage } from './models.js';
 import { parseAgentProfile, type AgentProfile } from './profile.js';
 
@@ -292,7 +292,7 @@ Devolva:
 Use só o que está no formulário.`;
 
 export async function summarizeProfile(
-  client: ClaudeClient,
+  client: AiClient,
   model: string,
   answers: OnboardingAnswers,
 ): Promise<{ summaries: Partial<ProfileSummaries>; usage: TokenUsage }> {
@@ -305,17 +305,20 @@ export async function summarizeProfile(
     atendimento: pick('service'),
     diferenciais: pick('faq').differentiators,
   };
+  // API failures propagate (the job retries); bad output falls back to the deterministic profile.
+  const res = await asProvider(client).structured({
+    model,
+    maxTokens: 3000,
+    system: SUMMARIES_SYSTEM,
+    effort: 'low',
+    name: 'profile_summaries',
+    schema: summariesFormat.schema,
+    user: `<respostas_do_formulario>\n${JSON.stringify(input, null, 2)}\n</respostas_do_formulario>`,
+  });
+  const usage = res.usage;
+  if (res.text === null) return { summaries: {}, usage };
+  const text = res.text;
   try {
-    const res: Anthropic.Message = await client.messages.create({
-      model,
-      max_tokens: 3000,
-      system: SUMMARIES_SYSTEM,
-      output_config: { effort: 'low', format: { type: 'json_schema', schema: summariesFormat.schema } },
-      messages: [{ role: 'user', content: `<respostas_do_formulario>\n${JSON.stringify(input, null, 2)}\n</respostas_do_formulario>` }],
-    });
-    const usage = usageFrom(res.usage);
-    if (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens') return { summaries: {}, usage };
-    const text = res.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text ?? '';
     const parsed = summariesSchema.safeParse(JSON.parse(text));
     if (!parsed.success) return { summaries: {}, usage };
     const h = parsed.data.businessHours;
@@ -329,15 +332,13 @@ export async function summarizeProfile(
       },
       usage,
     };
-  } catch (err) {
-    // API failures retry the job; anything else (bad JSON) falls back to the deterministic profile.
-    if (err instanceof Anthropic.APIError) throw err;
-    return { summaries: {}, usage: emptyUsage() };
+  } catch {
+    return { summaries: {}, usage };
   }
 }
 
 export async function buildBrainFromOnboarding(
-  client: ClaudeClient,
+  client: AiClient,
   model: string,
   answers: OnboardingAnswers,
 ): Promise<{ brain: OnboardingBrain; usage: TokenUsage }> {
