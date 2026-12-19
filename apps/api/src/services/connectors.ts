@@ -111,6 +111,13 @@ async function integrationRow(db: DbOrTx, tenantId: string, provider: Integratio
   return row;
 }
 
+/** OpenAI key for a tenant: its own (connector enabled, keySource own), else the platform's. */
+export async function openaiKeyFor(db: DbOrTx, keys: EncryptionKey[], tenantId: string, platformKey: string | undefined): Promise<string | undefined> {
+  const row = await integrationRow(db, tenantId, 'openai');
+  if (row?.enabled && INTEGRATION_CONFIG_SCHEMAS.openai.parse(row.config ?? {}).keySource === 'own') return readSecrets(row, keys).apiKey ?? platformKey;
+  return platformKey;
+}
+
 function readSecrets(row: IntegrationRow | undefined, keys: EncryptionKey[]): Record<string, string> {
   if (!row?.secretsCiphertext) return {};
   try {

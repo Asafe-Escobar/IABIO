@@ -4,19 +4,22 @@
  * (agent-core's sandbox simulates handoff/side effects and offers only read MCP tools).
  */
 import Anthropic from '@anthropic-ai/sdk';
-import { agentSettingsSchema, runSandboxTurn, VoyageEmbedder, type ClaudeClient, type Embedder } from '@crm/agent-core';
+import { AnthropicProvider, agentSettingsSchema, OpenAIProvider, runSandboxTurn, type AiClient, type ClaudeClient } from '@crm/agent-core';
+import OpenAI from 'openai';
 import { agentProfiles, and, desc, eq, messages, searchKnowledge, similarBrainExamples, tenants } from '@crm/db';
 import { AppError, notFound } from '../errors.js';
 import { brainVersionFor, getActiveProfile, playbookOf, profileFor } from './brain.js';
 import { getConversation } from './conversations.js';
 import { addSandboxSpend, getAgentSettings, type ConnectorDeps } from './connectors.js';
 import type { ServiceCtx } from './context.js';
+import type { EmbedderFor } from './embeddings.js';
 
 export type SandboxRunner = typeof runSandboxTurn;
 
 export interface PlaygroundDeps {
   connectors: ConnectorDeps;
-  platformVoyageKey?: string | undefined;
+  /** Same embedder as the knowledge index (queries must use the indexing model). */
+  embedderFor: EmbedderFor;
   runner?: SandboxRunner | undefined;
 }
 
@@ -71,12 +74,8 @@ async function sandboxTurn(
   if (!tenant) throw notFound('Tenant');
 
   const settings = agentSettingsSchema.parse(raw);
-  const apiKey = settings.anthropic.keySource === 'own' ? settings.anthropic.apiKey : deps.connectors.platform.anthropicApiKey;
-  if (!apiKey) throw new AppError('UNPROCESSABLE', 'Sem chave da Anthropic: configure o conector ou a chave da plataforma');
-  const voyageKey = raw.voyage?.apiKey ?? deps.platformVoyageKey;
-  const embedder: Embedder = voyageKey
-    ? new VoyageEmbedder({ apiKey: voyageKey, model: raw.voyage?.model ?? 'voyage-3' })
-    : { embed: () => Promise.reject(new Error('no Voyage key: configure the tenant connector or VOYAGE_API_KEY')) };
+  const client = aiClientFor(raw.provider, settings, deps.connectors.platform);
+  const embedder = await deps.embedderFor(tenantId);
 
   // Playbook of the active brain version (the sandbox has no conversation for the canary bucket).
   const brain = await brainVersionFor(ctx.db, tenantId, '00000000-0000-4000-8000-000000000000');
@@ -85,7 +84,7 @@ async function sandboxTurn(
   const run = deps.runner ?? runSandboxTurn;
   const result = await run(
     {
-      client: new Anthropic({ apiKey, maxRetries: 0 }) as unknown as ClaudeClient,
+      client,
       embedder,
       searchKnowledge: async (embedding, limit) =>
         (await searchKnowledge(ctx.db, { tenantId, embedding, limit })).map((h) => ({ id: h.id, title: h.title, content: h.content, similarity: h.similarity })),
@@ -105,4 +104,20 @@ async function sandboxTurn(
   );
   await addSandboxSpend(ctx.db, tenantId, result.costUsd);
   return result;
+}
+
+/** Turn client of the tenant's provider: its own key (keySource own) or the platform's. */
+function aiClientFor(
+  provider: 'openai' | 'anthropic',
+  s: ReturnType<typeof agentSettingsSchema.parse>,
+  platform: ConnectorDeps['platform'],
+): AiClient {
+  if (provider === 'openai') {
+    const apiKey = s.openai.keySource === 'own' ? s.openai.apiKey : platform.openaiApiKey;
+    if (!apiKey) throw new AppError('UNPROCESSABLE', 'Sem chave da OpenAI: configure o conector ou a chave da plataforma');
+    return new OpenAIProvider(new OpenAI({ apiKey, maxRetries: 0 }));
+  }
+  const apiKey = s.anthropic.keySource === 'own' ? s.anthropic.apiKey : platform.anthropicApiKey;
+  if (!apiKey) throw new AppError('UNPROCESSABLE', 'Sem chave da Anthropic: configure o conector ou a chave da plataforma');
+  return new AnthropicProvider(new Anthropic({ apiKey, maxRetries: 0 }) as unknown as ClaudeClient);
 }

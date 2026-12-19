@@ -1,4 +1,4 @@
-import { attributions, contacts, eq, opportunities, sql } from '@crm/db';
+import { attributions, contacts, eq, knowledgeChunks, opportunities, sql } from '@crm/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createHandoff } from '../src/services/handoffs.js';
 import { recordInbound } from '../src/services/conversations.js';
@@ -356,10 +356,12 @@ describe('knowledge docs', () => {
     const created = await env.app.inject({ method: 'POST', url: '/v1/knowledge-docs', headers: manager.auth, payload: body });
     expect(created.statusCode).toBe(201);
     const id = created.json().id;
-    expect(env.jobs.some((j) => j.queue === 'knowledge' && (j.data as { docId: string }).docId === id)).toBe(true);
+    const chunks = () => env.db.select().from(knowledgeChunks).where(eq(knowledgeChunks.docId, id));
+    expect((await chunks()).map((c) => c.chunk)).toEqual(['Tabela de preços\n\nPlano básico: R$ 99/mês']);
 
     const upd = await env.app.inject({ method: 'PATCH', url: `/v1/knowledge-docs/${id}`, headers: manager.auth, payload: { active: false } });
     expect(upd.json().active).toBe(false);
+    expect(await chunks()).toHaveLength(0);
     const list = await env.app.inject({ url: '/v1/knowledge-docs?active=false', headers: agent.auth });
     expect(list.json().items.map((d: { id: string }) => d.id)).toContain(id);
     expect((await env.app.inject({ url: `/v1/knowledge-docs/${id}`, headers: otherTenantAdmin.auth })).statusCode).toBe(404);

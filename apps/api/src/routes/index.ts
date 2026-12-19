@@ -36,7 +36,7 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
     defaultAiProvider: deps.config.AI_PROVIDER,
   };
 
-  const playground = { connectors, platformVoyageKey: deps.config.VOYAGE_API_KEY, runner: deps.sandboxRunner };
+  const playground = { connectors, embedderFor: app.embedderFor, runner: deps.sandboxRunner };
 
   await app.register(
     async (v1) => {

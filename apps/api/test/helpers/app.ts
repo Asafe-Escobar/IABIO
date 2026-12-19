@@ -1,6 +1,7 @@
 import { hashPassword, tenants, users } from '@crm/db';
 import { createSeededTestDb, type TestDb } from '@crm/db/testing';
 import type { UserRole } from '@crm/shared';
+import { FakeEmbedder } from '@crm/agent-core';
 import { buildApp, type App } from '../../src/app.js';
 import { createMemoryPublisher, type RecordedJob } from '../../src/lib/queue.js';
 import { REALTIME_PAYLOADS, type RealtimeEvent } from '../../src/plugins/realtime.js';
@@ -43,7 +44,8 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
     : await createSeededTestDb({ adminPassword: 'admin-password-123' });
   const publisher = createMemoryPublisher();
   const gateway = createFakeGateway();
-  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, healthChecks: { db: async () => true } });
+  const embedder = new FakeEmbedder();
+  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, embedderFor: async () => embedder, healthChecks: { db: async () => true } });
   await app.ready();
 
   // record realtime emissions without needing a socket client

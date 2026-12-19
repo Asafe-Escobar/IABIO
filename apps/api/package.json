@@ -10,7 +10,8 @@
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "openapi:export": "tsx src/scripts/openapi-export.ts"
+    "openapi:export": "tsx src/scripts/openapi-export.ts",
+    "embeddings:reindex": "tsx src/scripts/reindex-embeddings.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",
@@ -29,6 +30,7 @@
     "fastify-plugin": "^6.0.1",
     "fastify-type-provider-zod": "^7.0.0",
     "ioredis": "^6.2.0",
+    "openai": "^7.79.0",
     "openapi-types": "^12.1.3",
     "socket.io": "^4.8.4",
     "unpdf": "^3.1.0",

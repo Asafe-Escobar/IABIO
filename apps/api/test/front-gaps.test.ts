@@ -1,3 +1,4 @@
+import { eq, knowledgeChunks } from '@crm/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestEnv, type TestEnv } from './helpers/app.js';
 import { TEST_INTERNAL_TOKEN } from './helpers/config.js';
@@ -60,7 +61,7 @@ describe('front gaps', () => {
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({ title: 'Tabela de kits', active: true });
     expect(res.json().content).toContain('Kit 3 kWp por R$ 15.900');
-    expect(env.jobs.some((j) => j.name === 'knowledge.doc_changed' && (j.data as { docId: string }).docId === res.json().id)).toBe(true);
+    expect((await env.db.select().from(knowledgeChunks).where(eq(knowledgeChunks.docId, res.json().id)))[0]?.chunk).toContain('Kit 3 kWp');
 
     const txt = multipart({ name: 'faq.txt', type: 'text/plain', data: Buffer.from('Instalação em 30 dias.') }, { title: 'Perguntas frequentes' });
     const t = await env.app.inject({ method: 'POST', url: '/v1/knowledge-docs/upload', headers: { ...env.admin.auth, ...txt.headers }, payload: txt.payload });

@@ -1,3 +1,4 @@
+import { FakeEmbedder } from '@crm/agent-core';
 import { messages, tenantIntegrations } from '@crm/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
@@ -11,7 +12,8 @@ const calls: Parameters<SandboxRunner>[] = [];
 beforeAll(async () => {
   env = await createTestEnv();
   const app = await buildApp({
-    config: testConfig({ ANTHROPIC_API_KEY: 'sk-ant-platform-key-0000' }),
+    config: testConfig({ ANTHROPIC_API_KEY: 'sk-ant-platform-key-0000', OPENAI_API_KEY: 'sk-openai-platform-key-0000' }),
+    embedderFor: async () => new FakeEmbedder(),
     db: env.db,
     publisher: env.ctx.publisher,
     healthChecks: { db: async () => true },
@@ -38,7 +40,8 @@ describe('POST /v1/brain/playground (Testar o agente)', () => {
     expect(res.json()).toMatchObject({ status: 'replied', replies: ['Oi! Em que posso ajudar?'], model: 'claude-sonnet-5-5' });
     const [, input] = calls[0]!;
     expect(input).toMatchObject({ tenantId: env.tenantId, profileVersion: 1, history: [{ role: 'lead', text: 'Vocês fazem em apartamento?' }] });
-    expect(input.settings.anthropic.keySource).toBe('platform');
+    expect(input.settings).toMatchObject({ provider: 'openai', openai: { keySource: 'platform' } });
+    expect(calls[0]![0].client.constructor.name).toBe('OpenAIProvider');
     expect(await env.db.select().from(messages)).toHaveLength(0);
     expect(await env.db.select().from(tenantIntegrations)).toHaveLength(0);
   });
