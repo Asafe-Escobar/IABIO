@@ -14,6 +14,29 @@ import { anonymize, hasPii, type LearningConversation } from './learning.js';
 import { emptyUsage, type TokenUsage } from './models.js';
 import { moneyAmounts } from './output.js';
 
+/** Patient/health content never goes into the style (it describes how the team writes, not who it treats). */
+const HEALTH = /(?<!\p{L})(diagn[oó]stic\p{L}*|exames?|doen[cç]\p{L}*|sintomas?|rem[eé]dios?|medica\p{L}*|cirurgi\p{L}*|tratamentos?|gr[aá]vid\p{L}*|gesta\p{L}*|alergi\p{L}*|prontu[aá]rio|laudos?|receitas?|cid|dor(?:es)?|infec\p{L}*|press[aã]o alta|diabet\p{L}*|c[aâ]ncer|hiv)(?!\p{L})/iu;
+
+/** Style text must carry no numbers (prices, dates, phones), amounts, contact data or patient data. */
+export function isStyleSafe(text: string): boolean {
+  return (
+    !/\d/.test(text) &&
+    moneyAmounts(text).length === 0 &&
+    !hasPii(text) &&
+    !HEALTH.test(text) &&
+    !/\[(telefone|email|documento)\]/.test(anonymize(text))
+  );
+}
+
+/** Keeps only the safe sentences of a model-written style text. */
+export function sanitizeStyleText(text: string): string {
+  return anonymize(text)
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s && isStyleSafe(s))
+    .join(' ');
+}
+
 /** Fewer new human replies than this in a day: keep the current profile. */
 export const MIN_STYLE_PAIRS = 5;
 export const MAX_STYLE_EXAMPLES = 6;
@@ -56,7 +79,8 @@ export function humanReplyPairs(conversations: readonly LearningConversation[]):
       }
       if (m.author === 'human' && lead.length) {
         const pair = { lead: anonymize(lead.join('\n')).slice(0, 600), reply: anonymize(m.text.trim()).slice(0, 600), conversationId: c.id };
-        if (!hasPii(`${pair.lead}\n${pair.reply}`)) out.push(pair);
+        // No numbers, amounts, contact or patient data reach the model: price comes only from the knowledge base.
+        if (isStyleSafe(`${pair.lead}\n${pair.reply}`)) out.push(pair);
       }
       lead = [];
     }
@@ -90,7 +114,7 @@ export async function buildStyleProfile(
   pairs: readonly StyleExample[],
   current: StoredStyle | null,
 ): Promise<{ profile: { summary: string; traits: StyleTraits; examples: StyleExample[] } | null; usage: TokenUsage }> {
-  const pool = pairs.slice(-MAX_PAIRS_IN_PROMPT);
+  const pool = pairs.filter((p) => isStyleSafe(`${p.lead}\n${p.reply}`)).slice(-MAX_PAIRS_IN_PROMPT);
   if (pool.length === 0) return { profile: null, usage: emptyUsage() };
   const res = await asProvider(client).structured({
     model,
@@ -113,18 +137,15 @@ export async function buildStyleProfile(
   } catch {
     return { profile: null, usage: res.usage };
   }
-  const summary = anonymize(parsed.summary.trim()).slice(0, 1500);
-  const traitsText = Object.values(parsed.traits).join('\n');
-  // The style must never carry prices or contact data.
-  if (!summary || moneyAmounts(`${summary}\n${traitsText}`).length || hasPii(`${summary}\n${traitsText}`)) {
-    return { profile: null, usage: res.usage };
-  }
+  // Deterministic lock: unsafe sentences are removed from what the model wrote.
+  const summary = sanitizeStyleText(parsed.summary).slice(0, 1500);
+  if (!summary) return { profile: null, usage: res.usage };
+  const traits = Object.fromEntries(Object.entries(parsed.traits).map(([k, v]) => [k, sanitizeStyleText(v).slice(0, 300)])) as StyleTraits;
   const examples = [...new Set(parsed.exampleIndexes)]
     .filter((i) => i >= 0 && i < pool.length)
     .map((i) => ({ lead: pool[i]!.lead, reply: pool[i]!.reply }))
-    .filter((e) => moneyAmounts(`${e.lead}\n${e.reply}`).length === 0)
     .slice(0, MAX_STYLE_EXAMPLES);
-  return { profile: { summary, traits: parsed.traits, examples }, usage: res.usage };
+  return { profile: { summary, traits, examples }, usage: res.usage };
 }
 
 export interface StyleOutcome {

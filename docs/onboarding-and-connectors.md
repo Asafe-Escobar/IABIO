@@ -41,8 +41,11 @@ Complementa `docs/agent-brain.md`. Pedido do dono do produto: **todo** tenant (c
 ### Conectores
 | Grupo | Conector | Campos | Observação |
 |---|---|---|---|
-| IA | Anthropic (Claude) | origem da chave (plataforma ou chave própria do cliente), chave, modelo principal (padrão `claude-sonnet-5-5`), modelo rápido (padrão `claude-haiku-5-5`), esforço (padrão `low` para conversa), limite de gasto mensal | Só modelos Claude (decisão fixa do `AGENTS.md`). Teste: chamada mínima ao modelo rápido. |
-| IA | Embeddings (Voyage) | chave, modelo (`voyage-3`, 1024 dimensões) | Trocar de modelo exige reindexar o conhecimento. |
+| IA | Provedor | `openai` (padrão) ou `anthropic` | Decisão do dono (2026-12): OpenAI padrão, Claude como opção. Sem escolha, vale o env `AI_PROVIDER`. |
+| IA | OpenAI | origem da chave (plataforma ou chave própria), chave, modelo principal (padrão `gpt-5.5`), modelo rápido (padrão `gpt-5.4-mini`), esforço (padrão `low`) | Teste: chamada mínima ao modelo rápido. |
+| IA | Anthropic (Claude) | origem da chave, chave, modelo principal (padrão `claude-sonnet-5-5`), modelo rápido (padrão `claude-haiku-5-5`), esforço | Opcional. Teste: chamada mínima ao modelo rápido. |
+| IA | Limite de gasto | limite mensal em USD (vale para o provedor escolhido) | Acima do limite a IA para e a conversa vai para humano. |
+| IA | Embeddings | OpenAI `text-embedding-3-small`, 1024 dimensões (chave OpenAI do tenant ou da plataforma) | Um único modelo para API e worker (`EMBEDDING_MODEL_ID` do `agent-core`), gravado no índice; trocar de modelo exige reindexar. A Voyage não é mais usada. |
 | IA | Transcrição de áudio | provedor (Deepgram ou Whisper), chave, idioma `pt-BR` | |
 | Canais | WhatsApp (gateway próprio) | instâncias, status, pareamento | Vem com o gateway; aqui só a tela. |
 | Anúncios | Meta | app secret, verify token, page tokens, pixel/dataset e token da Conversions API | Substitui as variáveis de ambiente por tenant. |
@@ -53,7 +56,7 @@ Complementa `docs/agent-brain.md`. Pedido do dono do produto: **todo** tenant (c
 ### Servidores MCP
 Permitem ligar o agente a sistemas do cliente (agenda da clínica, ERP, CRM próprio, catálogo) sem programar uma ferramenta nova.
 
-- Uso pelo **conector MCP da API do Claude** (o `agent-core` passa o servidor e o conjunto de ferramentas na chamada; o Sinapse confere o formato exato na skill `claude-api`). O servidor precisa ser HTTPS público, porque quem se conecta é a API da Anthropic.
+- Uso pelo **conector MCP do provedor**: ferramenta remota `mcp` da Responses API (OpenAI) ou conector MCP da API do Claude (Anthropic), sempre só com as ferramentas ligadas e sem etapa de aprovação. O servidor precisa ser HTTPS público, porque quem se conecta é a API do provedor.
 - Cadastro: nome, URL, token de acesso (criptografado), descrição de quando usar.
 - **Descobrir ferramentas**: a API lista as ferramentas do servidor; o admin liga cada uma individualmente. Todas começam **desligadas**.
 - Cada ferramenta tem um modo: `leitura` (consultar horário, preço, status) ou `ação` (agendar, cancelar, criar pedido). Ferramentas de ação ficam desligadas por padrão e, quando ligadas, o revisor confere a chamada antes de confirmar ao lead.

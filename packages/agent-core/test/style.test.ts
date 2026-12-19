@@ -5,7 +5,9 @@ import {
   getPrompts,
   humanReplyPairs,
   OpenAIProvider,
+  isStyleSafe,
   parseAgentProfile,
+  sanitizeStyleText,
   updateStyleFromDay,
   type LearningConversation,
   type StyleApi,
@@ -21,6 +23,7 @@ const conv = (id: string, messages: LearningConversation['messages']): LearningC
 const day: LearningConversation[] = [
   conv('c1', [lead('oi, quanto custa?'), ai('Vou chamar alguém do time.'), lead('ok'), human('Oii! Tudo bem? 😊 Sai por R$ 800, parcelo em 10x'), lead('caro'), human('Entendo! Dá pra parcelar sem juros, quer que eu veja um horário?')]),
   conv('c2', [lead('bom dia, meu cel é 11 98888-7777'), human('Bom diaa! Já te chamo por aqui mesmo 😉'), lead('tem sábado?'), human('Tem sim! Sábado de manhã, quer reservar?')]),
+  conv('c4', [lead('oi'), human('Oii, tudo certo?'), lead('tô com dor de dente'), human('Poxa, sinto muito! Vamos ver um horário pra avaliação?')]),
   conv('c3', [lead('vou pensar'), human('Claro, sem pressa! Qualquer dúvida me chama 💬'), lead('obrigada'), human('Imagina! Até mais 🙂')]),
 ];
 
@@ -45,26 +48,29 @@ const styleOut = (indexes: number[]) =>
 describe('attendant style profile', () => {
   it('pairs each human reply with the lead messages before it, anonymized, ignoring AI replies', () => {
     const pairs = humanReplyPairs(day);
-    expect(pairs).toHaveLength(6);
-    expect(pairs[0]).toEqual({ lead: 'ok', reply: 'Oii! Tudo bem? 😊 Sai por R$ 800, parcelo em 10x', conversationId: 'c1' });
-    expect(pairs[2]!.lead).toBe('bom dia, meu cel é [telefone]');
+    // Pairs with amounts, contact or health data never reach the model.
+    expect(pairs).toHaveLength(5);
+    expect(pairs.some((p) => /dor/.test(p.lead))).toBe(false);
+    expect(pairs[0]).toEqual({ lead: 'caro', reply: 'Entendo! Dá pra parcelar sem juros, quer que eu veja um horário?', conversationId: 'c1' });
+    expect(pairs[1]!.lead).toBe('tem sábado?');
   });
 
   it('proposes in manual mode, activates in auto mode, examples are verbatim and never carry prices', async () => {
     const api = new FakeStyleApi();
-    const oa = new FakeOpenAI().queue_(styleOut([0, 1, 2, 99, 1]), styleOut([2]));
+    const oa = new FakeOpenAI().queue_(styleOut([0, 1, 99, 1]), styleOut([2]));
     const ai_ = new OpenAIProvider(oa);
     const manual = await updateStyleFromDay({ client: ai_, api, model: 'gpt-5.4-mini' }, { tenantId: 't', conversations: day, settings: DEFAULT_LEARNING_SETTINGS });
     expect(manual).toMatchObject({ status: 'saved', styleStatus: 'proposed' });
     const saved = api.saved[0]!;
     expect(saved.activate).toBe(false);
-    // Pool = current example (0) + fresh pairs; pair 1 (R$ 800) is dropped; 99 is out of range.
+    // Pool = current example (0) + fresh pairs without amounts; 99 is out of range.
     expect(saved.examples).toEqual([
       { lead: 'oi', reply: 'Oii! Tudo bem?' },
       { lead: 'caro', reply: 'Entendo! Dá pra parcelar sem juros, quer que eu veja um horário?' },
     ]);
-    expect(saved.sourceConversationIds).toEqual(['c1', 'c2', 'c3']);
+    expect(saved.sourceConversationIds).toEqual(['c1', 'c2', 'c4', 'c3']);
     expect(JSON.stringify(oa.requests[0])).not.toContain('98888');
+    expect(JSON.stringify(oa.requests[0])).not.toContain('R$ 800');
 
     await updateStyleFromDay({ client: ai_, api, model: 'gpt-5.4-mini' }, { tenantId: 't', conversations: day, settings: { ...DEFAULT_LEARNING_SETTINGS, mode: 'auto' } });
     expect(api.saved[1]!.activate).toBe(true);
@@ -75,9 +81,20 @@ describe('attendant style profile', () => {
     const few = await updateStyleFromDay({ client: new OpenAIProvider(new FakeOpenAI()), api, model: 'm' }, { tenantId: 't', conversations: [day[2]!], settings: DEFAULT_LEARNING_SETTINGS });
     expect(few.status).toBe('not_enough_replies');
     const oa = new FakeOpenAI().queue_(oaJson({ summary: 'Diga que custa R$ 800.', traits: { tone: '', length: '', emojis: '', greetings: '', objections: '', price: '' }, exampleIndexes: [] }));
-    const bad = await updateStyleFromDay({ client: new OpenAIProvider(oa), api, model: 'm' }, { tenantId: 't', conversations: day, settings: DEFAULT_LEARNING_SETTINGS });
-    expect(bad.status).toBe('unusable');
-    expect(api.saved).toHaveLength(0);
+    const sanitized = await updateStyleFromDay({ client: new OpenAIProvider(oa), api, model: 'm' }, { tenantId: 't', conversations: day, settings: DEFAULT_LEARNING_SETTINGS });
+    expect(sanitized.status).toBe('unusable');
+    const oa2 = new FakeOpenAI().queue_(oaJson({ summary: 'Seja leve.', traits: { tone: '', length: '', emojis: '', greetings: '', objections: '', price: 'avaliação por R$ 99' }, exampleIndexes: [] }));
+    await updateStyleFromDay({ client: new OpenAIProvider(oa2), api, model: 'm' }, { tenantId: 't', conversations: day, settings: DEFAULT_LEARNING_SETTINGS });
+    // Only the unsafe trait is cleared; the profile is kept.
+    expect(api.saved.at(-1)!.traits.price).toBe('');
+    expect(api.saved.at(-1)!.summary).toBe('Seja leve.');
+  });
+
+  it('sanitizes the summary: no numbers, amounts, contact or patient data', () => {
+    expect(sanitizeStyleText('Escreva curto. Diga que a avaliação custa R$ 99. Atenda em 2 dias. Pergunte o diagnóstico. Use emojis leves!')).toBe(
+      'Escreva curto. Use emojis leves!',
+    );
+    expect(isStyleSafe('Tem dor de dente?')).toBe(false);
   });
 
   it('the active style enters cached block B as data, with few-shot examples', () => {

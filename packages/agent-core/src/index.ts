@@ -18,3 +18,4 @@ export * from './sandbox.js';
 export * from './ai/provider.js';
 export * from './ai/openai.js';
 export * from './style.js';
+export * from './ai/factory.js';
