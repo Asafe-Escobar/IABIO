@@ -32,7 +32,7 @@ describe('outbox relay', () => {
   // order by attempts/next_attempt_at (backoff) or skip the failed row and keep going when the
   // error is not a connection error; after N attempts mark it dead (published_at stays null,
   // excluded from the pending query) and log an error.
-  it.fails('one poison event does not block the following events', async () => {
+  it('one poison event does not block the following events', async () => {
     const inner = createMemoryPublisher();
     const pub: JobPublisher = {
       ...inner,
@@ -56,7 +56,7 @@ describe('LGPD erasure', () => {
   // Suggested fix: in the same tx, delete outbox_events whose payload->>'toPhone' = contact phone
   // (or payload->>'conversationId' in the contact's conversations), or store only message ids in
   // the payload and let the gateway worker load phone/text.
-  it.fails('erasing a contact removes its phone/text from outbox_events', async () => {
+  it('erasing a contact removes its phone/text from outbox_events', async () => {
     const phone = '+5531988887777';
     const r = await recordInbound(
       env.ctx,

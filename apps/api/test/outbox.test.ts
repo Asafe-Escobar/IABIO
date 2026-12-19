@@ -1,7 +1,8 @@
-import { accessLogs, and, eq, leadTouches, messages, outboxEvents, sql } from '@crm/db';
+import { hashPhoneForAudit } from '@crm/shared';
+import { accessLogs, and, dataSubjectRequests, eq, leadTouches, messages, outboxEvents, sql } from '@crm/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createMemoryPublisher, type JobPublisher } from '../src/lib/queue.js';
-import { createOutboxRelay } from '../src/lib/outbox.js';
+import { OUTBOX_MAX_ATTEMPTS, createOutboxRelay } from '../src/lib/outbox.js';
 import { recordInbound } from '../src/services/conversations.js';
 import { createHandoff, acceptHandoff } from '../src/services/handoffs.js';
 import { ingestLead } from '../src/services/leads.js';
@@ -36,7 +37,7 @@ function flakyPublisher() {
 /** Service context whose queue is down; the relay retries later. */
 function downCtx() {
   const { pub, state } = flakyPublisher();
-  const relay = createOutboxRelay({ db: env.db, publisher: pub, log: silentLog, intervalMs: 0 });
+  const relay = createOutboxRelay({ db: env.db, publisher: pub, log: silentLog, intervalMs: 0, backoffBaseSeconds: 0 });
   const ctx: ServiceCtx = { ...env.ctx, publisher: pub, outbox: relay };
   return { ctx, relay, pub, state };
 }
@@ -109,6 +110,25 @@ describe('transactional outbox', () => {
   });
 });
 
+describe('outbox backoff and dead events', () => {
+  it('a failed row waits its backoff; after max attempts it is dead and left out', async () => {
+    const { pub, state } = flakyPublisher();
+    const slow = createOutboxRelay({ db: env.db, publisher: pub, log: silentLog, intervalMs: 0, backoffBaseSeconds: 3600 });
+    const [row] = await env.db.insert(outboxEvents).values({ tenantId: env.tenantId, queue: 'q-backoff', name: 'x', payload: {} }).returning();
+    await slow.flush([row!.id]);
+    state.up = true;
+    await slow.flush([row!.id]); // still in backoff
+    expect(pub.jobs.some((j) => j.queue === 'q-backoff')).toBe(false);
+
+    const fast = createOutboxRelay({ db: env.db, publisher: pub, log: silentLog, intervalMs: 0, backoffBaseSeconds: 0 });
+    const [dead] = await env.db.insert(outboxEvents).values({ tenantId: env.tenantId, queue: 'q-dead', name: 'x', payload: {}, attempts: OUTBOX_MAX_ATTEMPTS }).returning();
+    await fast.flush([dead!.id]);
+    expect(pub.jobs.some((j) => j.queue === 'q-dead')).toBe(false);
+    await fast.flush([row!.id]);
+    expect(pub.jobs.some((j) => j.queue === 'q-backoff')).toBe(true);
+  });
+});
+
 describe('lead_touches', () => {
   const google = (leadId: string, p: string) => ({
     tenantId: env.tenantId,
@@ -173,7 +193,8 @@ describe('access_logs (LGPD §11)', () => {
     env.db.select().from(accessLogs).where(and(eq(accessLogs.tenantId, env.tenantId), eq(accessLogs.resourceId, resourceId))).orderBy(accessLogs.createdAt);
 
   it('records view, takeover, send_message and delete with user, ip and user agent', async () => {
-    const r = await recordInbound(env.ctx, env.tenantId, inbound(phone(), `a-${seq}`), instanceId);
+    const p = phone();
+    const r = await recordInbound(env.ctx, env.tenantId, inbound(p, `a-${seq}`), instanceId);
     const headers = { ...agent.auth, 'user-agent': 'painel-test' };
     await env.app.inject({ url: `/v1/conversations/${r.conversationId}`, headers });
     await env.app.inject({ url: `/v1/conversations/${r.conversationId}/messages`, headers });
@@ -192,6 +213,10 @@ describe('access_logs (LGPD §11)', () => {
       ['view', 'contact', env.admin.id],
       ['delete', 'contact', env.admin.id],
     ]);
+    // erasure recorded with the peppered phone hash only
+    const [dsr] = await env.db.select().from(dataSubjectRequests).where(eq(dataSubjectRequests.contactId, r.contactId));
+    expect(dsr).toMatchObject({ requestType: 'erasure', status: 'completed', requestedByUserId: env.admin.id, phoneHash: hashPhoneForAudit(p, env.ctx.piiHashPepper) });
+    expect(JSON.stringify(dsr)).not.toContain(p);
   });
 
   it('a 404 for another tenant writes nothing', async () => {

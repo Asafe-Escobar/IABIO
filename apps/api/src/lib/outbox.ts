@@ -6,6 +6,12 @@
  * Delivery is at-least-once: every job carries a deterministic BullMQ jobId (its own or
  * `outbox__<id>`), so a republish after a crash between "published" and "marked" is a no-op.
  * Several API replicas may run the relay: rows are claimed with FOR UPDATE SKIP LOCKED.
+ *
+ * A failing row backs off exponentially (from its `updated_at`, i.e. the last attempt), so it
+ * never sits at the head of the queue blocking others; after MAX_ATTEMPTS it is dead: left out
+ * of the pending query and logged as an error for manual handling.
+ * Locks are held while publishing (bounded by publishTimeoutMs per row; SKIP LOCKED keeps
+ * other replicas moving).
  */
 import { and, inArray, isNotNull, isNull, lt, outboxEvents, sql, type DbOrTx } from '@crm/db';
 import type { FastifyBaseLogger } from 'fastify';
@@ -58,9 +64,16 @@ export interface OutboxRelayOptions {
   intervalMs: number;
   batchSize?: number;
   publishTimeoutMs?: number;
+  /** First retry delay of a failed row, doubled per attempt. Default 2 s. */
+  backoffBaseSeconds?: number;
   /** Published rows older than this are deleted by the relay. */
   retentionDays?: number;
 }
+
+export const OUTBOX_MAX_ATTEMPTS = 20;
+/** Retry a row that failed n times after base * 2^(n-1) seconds (capped at 1 h) from its last attempt. */
+const retryDue = (baseSeconds: number) =>
+  sql`(${outboxEvents.attempts} = 0 or ${outboxEvents.updatedAt} <= now() - make_interval(secs => least(${baseSeconds}::float8 * power(2, ${outboxEvents.attempts} - 1), 3600)))`;
 
 export const outboxJobId = (row: { id: string; jobId: string | null }) => row.jobId ?? `outbox__${row.id}`;
 
@@ -68,6 +81,7 @@ export function createOutboxRelay(opts: OutboxRelayOptions): OutboxRelay {
   const batchSize = opts.batchSize ?? 100;
   const publishTimeoutMs = opts.publishTimeoutMs ?? 5_000;
   const retentionDays = opts.retentionDays ?? 7;
+  const due = retryDue(opts.backoffBaseSeconds ?? 2);
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<unknown> = Promise.resolve();
   let stopped = false;
@@ -78,7 +92,14 @@ export function createOutboxRelay(opts: OutboxRelayOptions): OutboxRelay {
       const rows = await tx
         .select()
         .from(outboxEvents)
-        .where(and(isNull(outboxEvents.publishedAt), ids ? inArray(outboxEvents.id, ids) : undefined))
+        .where(
+          and(
+            isNull(outboxEvents.publishedAt),
+            lt(outboxEvents.attempts, OUTBOX_MAX_ATTEMPTS),
+            due,
+            ids ? inArray(outboxEvents.id, ids) : undefined,
+          ),
+        )
         .orderBy(outboxEvents.createdAt)
         .limit(batchSize)
         .for('update', { skipLocked: true });
@@ -101,8 +122,14 @@ export function createOutboxRelay(opts: OutboxRelayOptions): OutboxRelay {
             .update(outboxEvents)
             .set({ attempts: sql`${outboxEvents.attempts} + 1`, lastError: message.slice(0, 500) })
             .where(inArray(outboxEvents.id, [row.id]));
-          opts.log.warn({ outboxId: row.id, queue: row.queue, name: row.name, err: message }, 'outbox publish failed; will retry');
-          break; // the queue is most likely down: do not wait a timeout per row
+          if (row.attempts + 1 >= OUTBOX_MAX_ATTEMPTS) {
+            opts.log.error({ outboxId: row.id, queue: row.queue, name: row.name, err: message }, 'outbox event dead after max attempts');
+          } else {
+            opts.log.warn({ outboxId: row.id, queue: row.queue, name: row.name, err: message }, 'outbox publish failed; will retry');
+          }
+          // The queue is most likely down: stop instead of waiting a timeout per row. This row is
+          // now in backoff, so the next round starts with the others.
+          break;
         }
       }
       return published;

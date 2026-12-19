@@ -1,4 +1,5 @@
-import { and, arrayContains, contacts, count, desc, eq, ilike, or, sql, type Contact } from '@crm/db';
+import { and, arrayContains, contacts, conversations, count, dataSubjectRequests, desc, eq, ilike, or, outboxEvents, sql, type Contact } from '@crm/db';
+import { hashPhoneForAudit } from '@crm/shared';
 import { conflict, notFound } from '../errors.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
 import { logAccess, type AccessClient } from './access-logs.js';
@@ -103,13 +104,41 @@ export async function updateContact(ctx: ServiceCtx, tenantId: string, id: strin
 export async function deleteContact(ctx: ServiceCtx, tenantId: string, id: string, client: AccessClient): Promise<void> {
   try {
     await ctx.db.transaction(async (tx) => {
-      const deleted = await tx
-        .delete(contacts)
+      const [contact] = await tx
+        .select({ id: contacts.id, phoneE164: contacts.phoneE164 })
+        .from(contacts)
         .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id)))
-        .returning({ id: contacts.id });
-      if (deleted.length === 0) throw notFound('Contato');
-      // The audit row has no FK to the contact: it survives the erasure it records.
+        .for('update');
+      if (!contact) throw notFound('Contato');
+
+      // Queued jobs carry phone and text and have no FK: erase them too (pending or kept for
+      // retention). Jobs already in Redis expire with BullMQ's removeOnComplete/removeOnFail.
+      const convIds = tx
+        .select({ id: sql`${conversations.id}::text` })
+        .from(conversations)
+        .where(and(eq(conversations.tenantId, tenantId), eq(conversations.contactId, id)));
+      await tx
+        .delete(outboxEvents)
+        .where(
+          and(
+            eq(outboxEvents.tenantId, tenantId),
+            or(sql`${outboxEvents.payload}->>'toPhone' = ${contact.phoneE164}`, sql`${outboxEvents.payload}->>'conversationId' in ${convIds}`),
+          ),
+        );
+
+      await tx.delete(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id)));
+
+      // Audit rows have no FK to the contact: they survive the erasure they record.
       await logAccess(tx, tenantId, client, 'delete', 'contact', id);
+      await tx.insert(dataSubjectRequests).values({
+        tenantId,
+        contactId: id,
+        phoneHash: hashPhoneForAudit(contact.phoneE164, ctx.piiHashPepper),
+        requestType: 'erasure',
+        status: 'completed',
+        requestedByUserId: client.userId,
+        executedAt: sql`now()`,
+      });
     });
   } catch (err) {
     if (pgErrorCode(err) === PG.foreignKeyViolation) throw conflict('Contato possui registros vinculados que impedem a exclusão');

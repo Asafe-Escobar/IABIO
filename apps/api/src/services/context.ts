@@ -10,6 +10,8 @@ export interface ServiceCtx {
   publisher: JobPublisher;
   /** Post-commit publisher of events written to outbox_events in the same transaction. */
   outbox: Outbox;
+  /** PII_HASH_PEPPER: phone hash in LGPD erasure records. */
+  piiHashPepper: string;
   realtime: RealtimeBus;
 }
 

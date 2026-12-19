@@ -1,16 +1,14 @@
 import { and, count, desc, eq, ilike, knowledgeDocs, sql, type KnowledgeDoc } from '@crm/db';
-import { notFound } from '../errors.js';
 import type { DbOrTx } from '@crm/db';
+import { QUEUES } from '@crm/shared';
+import { notFound } from '../errors.js';
 import { addOutboxEvent } from '../lib/outbox.js';
 import { safeJobId } from '../lib/queue.js';
 import { logAccess, type AccessClient } from './access-logs.js';
 import type { ServiceCtx } from './context.js';
 
-/**
- * Queue consumed by the embedding worker: (re)chunks and embeds a doc into knowledge_chunks.
- * Not in @crm/shared QUEUES yet (asked Forja); kept here until then.
- */
-export const KNOWLEDGE_QUEUE = 'knowledge';
+/** Queue consumed by the embedding worker: (re)chunks and embeds a doc into knowledge_chunks. */
+export const KNOWLEDGE_QUEUE = QUEUES.knowledge;
 export const KNOWLEDGE_JOB = 'knowledge.doc_changed';
 
 export interface KnowledgeDocChangedJob {
