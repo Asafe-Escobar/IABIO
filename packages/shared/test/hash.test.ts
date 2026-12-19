@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hashEmail, hashPhoneE164, hashPhoneForAudit, sha256Hex } from '../src/hash.js';
+import { assertPiiHashPepper, hashEmail, hashPhoneE164, hashPhoneForAudit, sha256Hex } from '../src/hash.js';
 
 const PEPPER = 'p'.repeat(32);
 
@@ -27,5 +27,11 @@ describe('hash helpers', () => {
     expect(() => hashPhoneForAudit('+5511987654321', undefined)).toThrow(/PII_HASH_PEPPER/);
     expect(() => hashPhoneForAudit('+5511987654321', 'short')).toThrow(/PII_HASH_PEPPER/);
     expect(() => hashPhoneForAudit('11987654321', PEPPER)).toThrow();
+  });
+
+  it('assertPiiHashPepper validates for startup fail-fast', () => {
+    expect(assertPiiHashPepper(PEPPER)).toBe(PEPPER);
+    expect(() => assertPiiHashPepper(undefined)).toThrow(/PII_HASH_PEPPER/);
+    expect(() => assertPiiHashPepper('x'.repeat(31))).toThrow(/PII_HASH_PEPPER/);
   });
 });

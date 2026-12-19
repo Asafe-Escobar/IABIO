@@ -31,6 +31,14 @@ export const PII_HASH_PEPPER_ENV = 'PII_HASH_PEPPER';
  */
 export function hashPhoneForAudit(e164: string, pepper: string | undefined = process.env[PII_HASH_PEPPER_ENV]): string {
   assertE164(e164);
+  return createHmac('sha256', assertPiiHashPepper(pepper)).update(e164, 'utf8').digest('hex');
+}
+
+/**
+ * Validates the pepper (>= 32 chars) and returns it. Call it at service startup
+ * (fail-fast) so a missing secret is caught before the first LGPD erasure.
+ */
+export function assertPiiHashPepper(pepper: string | undefined = process.env[PII_HASH_PEPPER_ENV]): string {
   if (!pepper || pepper.length < 32) throw new Error(`${PII_HASH_PEPPER_ENV} must be set (>= 32 chars)`);
-  return createHmac('sha256', pepper).update(e164, 'utf8').digest('hex');
+  return pepper;
 }
