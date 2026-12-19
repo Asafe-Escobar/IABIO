@@ -46,6 +46,7 @@ export async function buildOpenApiDocument(): Promise<OpenApiDoc> {
     PII_HASH_PEPPER: FAKE_SECRET,
     GOOGLE_LEADFORM_KEY: FAKE_SECRET,
     OUTBOX_RELAY_INTERVAL_MS: '0',
+    INTEGRATIONS_ENCRYPTION_KEY: 'f'.repeat(64),
   });
   const app = await buildApp({ config, db: noDb, publisher: createMemoryPublisher(), logger: false, userLookup: async () => null });
   try {

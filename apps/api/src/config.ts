@@ -1,4 +1,4 @@
-import { PII_HASH_PEPPER_ENV, assertPiiHashPepper } from '@crm/shared';
+import { PII_HASH_PEPPER_ENV, assertPiiHashPepper, parseEncryptionKey } from '@crm/shared';
 import { z } from 'zod';
 
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
@@ -74,6 +74,28 @@ export const configSchema = z
         ctx.addIssue({ code: 'custom', message: `${PII_HASH_PEPPER_ENV} must be set (>= 32 chars)` });
       }
     }),
+    /** AES-256-GCM key for connector secrets (32 bytes, base64 or hex). Required (fail-fast). */
+    INTEGRATIONS_ENCRYPTION_KEY: z.string().superRefine((v, ctx) => {
+      try {
+        parseEncryptionKey(v);
+      } catch {
+        ctx.addIssue({ code: 'custom', message: 'INTEGRATIONS_ENCRYPTION_KEY must be 32 bytes (base64 44 chars or hex 64 chars)' });
+      }
+    }),
+    /** Previous key during rotation (decrypt only). */
+    INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS: z.preprocess(
+      emptyToUndefined,
+      z
+        .string()
+        .superRefine((v, ctx) => {
+          try {
+            parseEncryptionKey(v, 'INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS');
+          } catch {
+            ctx.addIssue({ code: 'custom', message: 'INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS must be 32 bytes (base64 or hex)' });
+          }
+        })
+        .optional(),
+    ),
     /** Background outbox relay poll interval (ms); 0 = only the post-commit flush. */
     OUTBOX_RELAY_INTERVAL_MS: z.coerce.number().int().min(0).default(1_000),
 
