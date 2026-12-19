@@ -49,6 +49,7 @@ import {
   onboardingStatusEnum,
   attributionSourceEnum,
   brainEntrySourceEnum,
+  agentStyleStatusEnum,
   brainEntryStatusEnum,
   brainEntryTypeEnum,
   brainExampleOutcomeEnum,
@@ -1111,4 +1112,42 @@ export const outboxEvents = pgTable('outbox_events', {
   check('outbox_events_name_not_empty', sql`length(${t.name}) > 0`),
   check('outbox_events_attempts_non_negative', sql`${t.attempts} >= 0`),
   uniqueIndex('outbox_events_tenant_job_id_key').on(t.tenantId, t.jobId).where(sql`${t.jobId} is not null`),
+]);
+
+/** One anonymized exchange that shows the attendant's style. */
+export interface AgentStyleExample {
+  lead: string;
+  reply: string;
+}
+
+/**
+ * Style profile of the human attendant, mined from conversations; the active
+ * one goes into the agent's turn context. Versioned per tenant, at most one
+ * `active`. Examples are anonymized (same PII check as mined brain entries).
+ */
+export const agentStyleProfiles = pgTable('agent_style_profiles', {
+  id: id(),
+  tenantId: tenantId(),
+  version: integer('version').notNull(),
+  status: agentStyleStatusEnum('status').notNull().default('proposed'),
+  summary: text('summary').notNull(),
+  traits: jsonb('traits').$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+  examples: jsonb('examples').$type<AgentStyleExample[]>().notNull().default(sql`'[]'::jsonb`),
+  sourceConversationIds: uuid('source_conversation_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  approvedBy: uuid('approved_by'),
+  activatedAt: tstz('activated_at'),
+  ...timestamps(),
+}, (t) => [
+  unique('agent_style_profiles_tenant_version_key').on(t.tenantId, t.version),
+  uniqueIndex('agent_style_profiles_one_active_per_tenant').on(t.tenantId).where(sql`${t.status} = 'active'`),
+  foreignKey({
+    name: 'agent_style_profiles_approved_by_fk',
+    columns: [t.tenantId, t.approvedBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  check('agent_style_profiles_version_positive', sql`${t.version} > 0`),
+  check('agent_style_profiles_summary_not_empty', sql`length(btrim(${t.summary})) > 0`),
+  check('agent_style_profiles_examples_array', sql`jsonb_typeof(${t.examples}) = 'array'`),
+  check('agent_style_profiles_active_has_activated_at', sql`${t.status} <> 'active' or ${t.activatedAt} is not null`),
+  check('agent_style_profiles_no_pii', sql`${noPii(sql`${t.summary}`)} and ${noPii(sql`${t.examples}::text`)}`),
 ]);

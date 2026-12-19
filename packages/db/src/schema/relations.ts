@@ -6,6 +6,7 @@ import {
   onboardingSubmissions,
   tenantIntegrations,
   agentRuns,
+  agentStyleProfiles,
   brainEntries,
   brainExamples,
   brainVersionEntries,
@@ -174,4 +175,9 @@ export const mcpServersRelations = relations(mcpServers, ({ one, many }) => ({
 
 export const mcpServerToolsRelations = relations(mcpServerTools, ({ one }) => ({
   server: one(mcpServers, { fields: [mcpServerTools.serverId], references: [mcpServers.id] }),
+}));
+
+export const agentStyleProfilesRelations = relations(agentStyleProfiles, ({ one }) => ({
+  tenant: one(tenants, { fields: [agentStyleProfiles.tenantId], references: [tenants.id] }),
+  approvedByUser: one(users, { fields: [agentStyleProfiles.approvedBy], references: [users.id] }),
 }));

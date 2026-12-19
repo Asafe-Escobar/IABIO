@@ -1,6 +1,7 @@
 import { pgEnum } from 'drizzle-orm/pg-core';
 import {
   AGENT_RUN_STATUSES,
+  AGENT_STYLE_STATUSES,
   BUSINESS_SEGMENTS,
   CONNECTION_TEST_STATUSES,
   INTEGRATION_PROVIDERS,
@@ -61,6 +62,7 @@ export const dataSubjectRequestStatusEnum = pgEnum('data_subject_request_status'
 export const agentRunStatusEnum = pgEnum('agent_run_status', AGENT_RUN_STATUSES);
 export const brainEntryTypeEnum = pgEnum('brain_entry_type', BRAIN_ENTRY_TYPES);
 export const brainEntryStatusEnum = pgEnum('brain_entry_status', BRAIN_ENTRY_STATUSES);
+export const agentStyleStatusEnum = pgEnum('agent_style_status', AGENT_STYLE_STATUSES);
 export const brainEntrySourceEnum = pgEnum('brain_entry_source', BRAIN_ENTRY_SOURCES);
 export const brainVersionStatusEnum = pgEnum('brain_version_status', BRAIN_VERSION_STATUSES);
 export const brainExampleOutcomeEnum = pgEnum('brain_example_outcome', BRAIN_EXAMPLE_OUTCOMES);
