@@ -18,6 +18,7 @@ import { asProvider, type AiClient } from './ai/provider.js';
 import type { Embedder } from './embedder.js';
 import { addUsage, costUsd, emptyUsage, FAST_MODEL, usageFrom, type TokenUsage } from './models.js';
 import { moneyAmounts } from './output.js';
+import { updateStyleFromDay, type StyleApi } from './style.js';
 
 export const POSITIVE_OUTCOMES: readonly BrainExampleOutcome[] = ['qualified', 'scheduled', 'won'];
 /** Cosine similarity above which a candidate is the same entry (only evidence is added). */
@@ -53,7 +54,7 @@ export interface EntryEvidence {
   positive: number;
 }
 
-export interface LearningApi {
+export interface LearningApi extends Partial<StyleApi> {
   getLearningConversations(tenantId: string, day: string): Promise<LearningDay>;
   similarBrainEntries(tenantId: string, embedding: number[], types: BrainEntryType[]): Promise<SimilarEntry[]>;
   createBrainEntry(
@@ -190,6 +191,8 @@ export interface LearningOutcome {
   created: number;
   reinforced: number;
   autoApproved: number;
+  /** Attendant style profile update (needs human replies). */
+  style?: string;
   costUsd: number;
 }
 
@@ -245,6 +248,14 @@ export async function processLearning(
       });
       out.created++;
     }
+  }
+  if (deps.api.getStyleProfile && deps.api.saveStyleProfile) {
+    const style = await updateStyleFromDay(
+      { client: deps.client, api: deps.api as StyleApi, model },
+      { tenantId: input.tenantId, conversations: day.items, settings },
+    );
+    usage = addUsage(usage, style.usage);
+    out.style = style.styleStatus ?? style.status;
   }
   out.costUsd = costUsd(model, usage);
   return out;

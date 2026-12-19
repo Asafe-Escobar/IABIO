@@ -46,6 +46,13 @@ export const conversationContextSchema = z.object({
       playbook: z.array(z.object({ id, content: z.string() })).default([]),
     })
     .default({ playbook: [] }),
+  /** Active style profile of the human attendants (agent_style_profiles), or null. */
+  style: z
+    .object({
+      summary: z.string(),
+      examples: z.array(z.object({ lead: z.string(), reply: z.string() })).default([]),
+    })
+    .nullish(),
   contact: z.object({
     id,
     name: z.string().nullish(),
