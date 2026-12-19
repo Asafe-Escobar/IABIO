@@ -96,6 +96,7 @@ export async function activateProfileVersion(ctx: ServiceCtx, tenantId: string, 
       .from(agentProfiles)
       .where(and(eq(agentProfiles.tenantId, tenantId), eq(agentProfiles.version, version)));
     if (!target) throw notFound('Versão do perfil');
+    await writeProfileCanary(tx, tenantId, null);
     if (target.isActive) return target;
     await tx
       .update(agentProfiles)
@@ -109,6 +110,61 @@ export async function activateProfileVersion(ctx: ServiceCtx, tenantId: string, 
     if (!row) throw notFound('Versão do perfil');
     return row;
   });
+}
+
+// ---------------------------------------------------------------------------
+// profile canary ("Testar com 10%"): agent_config.profileCanary = { version, percent }
+// ---------------------------------------------------------------------------
+export interface ProfileCanary {
+  version: number;
+  percent: number;
+}
+
+export async function getProfileCanary(db: DbOrTx, tenantId: string): Promise<ProfileCanary | null> {
+  const [t] = await db.select({ cfg: tenants.agentConfig }).from(tenants).where(eq(tenants.id, tenantId));
+  const c = (t?.cfg as { profileCanary?: ProfileCanary } | undefined)?.profileCanary;
+  return c && Number.isInteger(c.version) ? c : null;
+}
+
+async function writeProfileCanary(tx: DbOrTx, tenantId: string, canary: ProfileCanary | null) {
+  await tx.execute(sql`update tenants set agent_config = ${
+    canary ? sql`jsonb_set(agent_config, '{profileCanary}', ${JSON.stringify(canary)}::jsonb)` : sql`agent_config - 'profileCanary'`
+  }, updated_at = now() where id = ${tenantId}`);
+}
+
+/** Saves profile version n+1 without activating it and serves it to `percent`% of conversations. */
+export async function saveProfileCanary(ctx: ServiceCtx, tenantId: string, userId: string, profile: AgentProfile, percent: number, note?: string) {
+  return ctx.db.transaction(async (tx) => {
+    await lockTenant(tx, tenantId);
+    const [last] = await tx.select({ v: max(agentProfiles.version) }).from(agentProfiles).where(eq(agentProfiles.tenantId, tenantId));
+    const [row] = await tx
+      .insert(agentProfiles)
+      .values({ tenantId, version: (last?.v ?? 0) + 1, profile, isActive: false, createdBy: userId, note: note ?? null })
+      .returning();
+    if (!row) throw new AppError('INTERNAL_ERROR', 'profile insert failed');
+    await writeProfileCanary(tx, tenantId, { version: row.version, percent });
+    return row;
+  });
+}
+
+export async function discardProfileCanary(ctx: ServiceCtx, tenantId: string) {
+  await ctx.db.transaction(async (tx) => {
+    await lockTenant(tx, tenantId);
+    await writeProfileCanary(tx, tenantId, null);
+  });
+}
+
+/** Profile a conversation uses: the canary for `percent`% (stable per conversation), else the active one. */
+export async function profileFor(db: DbOrTx, tenantId: string, conversationId: string) {
+  const canary = await getProfileCanary(db, tenantId);
+  if (canary && bucketOf(`p:${conversationId}`) < canary.percent) {
+    const [row] = await db
+      .select()
+      .from(agentProfiles)
+      .where(and(eq(agentProfiles.tenantId, tenantId), eq(agentProfiles.version, canary.version)));
+    if (row) return row;
+  }
+  return getActiveProfile(db, tenantId);
 }
 
 /** Serializes profile/brain version numbering per tenant. */

@@ -1,12 +1,15 @@
 import { OWNER_TYPES, PIPELINE_STAGES } from '@crm/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { idParam, opportunityDetailDto, opportunityDto, page, pagination, qualificationDto, reasonText } from '../schemas.js';
+import { idParam, opportunityDetailDto, opportunityDto,
+  opportunityListItemDto,
+  pipelineStatsDto, page, pagination, qualificationDto, reasonText } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
 import {
   changeStage,
   getOpportunityDetail,
   listOpportunities,
+  opportunityStats,
   listQualifications,
   getOpportunity,
   updateOpportunity,
@@ -33,11 +36,21 @@ export const opportunityRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = asy
           contactId: z.uuid().optional(),
           ownerUserId: z.uuid().optional(),
           ownerType: z.enum(OWNER_TYPES).optional(),
+          campaign: z.string().trim().min(1).max(200).optional(),
         }),
-        response: { 200: page(opportunityDto), ...authErrors },
+        response: { 200: page(opportunityListItemDto), ...authErrors },
       },
     },
     async (req) => listOpportunities(ctx, req.user.tenantId, req.query),
+  );
+
+  app.get(
+    '/opportunities/stats',
+    {
+      preHandler: app.authenticate,
+      schema: { ...meta, description: 'Indicadores do pipeline no dia (fuso do tenant).', response: { 200: pipelineStatsDto, ...authErrors } },
+    },
+    async (req) => opportunityStats(ctx, req.user.tenantId),
   );
 
   app.get(

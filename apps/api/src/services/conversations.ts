@@ -1,3 +1,4 @@
+import type { AttributionSource } from '@crm/shared';
 import {
   and,
   contacts,
@@ -45,8 +46,33 @@ export interface ConversationFilter {
   contactId?: string | undefined;
   /** Contact name or phone, partial. */
   q?: string | undefined;
+  /** `waiting`: pending handoff; `mine`: the contact's opportunity is owned by `userId`. */
+  view?: 'waiting' | 'mine' | undefined;
+  userId?: string | undefined;
   limit: number;
   offset: number;
+}
+
+/** Conversation has a handoff nobody accepted yet. */
+const waitingCond = sql`exists (select 1 from handoffs h where h.tenant_id = ${conversations.tenantId} and h.conversation_id = ${conversations.id} and h.accepted_at is null)`;
+const mineCond = (userId: string) =>
+  sql`exists (select 1 from opportunities o where o.tenant_id = ${conversations.tenantId} and o.contact_id = ${conversations.contactId} and o.owner_user_id = ${userId})`;
+/** Attribution source of the contact's latest opportunity (meta_lead_ad, google_lead_form, ctwa, organic...). */
+const sourceExpr = sql<AttributionSource | null>`(select a.source::text from attributions a join opportunities o on o.tenant_id = a.tenant_id and o.id = a.opportunity_id
+  where o.tenant_id = ${conversations.tenantId} and o.contact_id = ${conversations.contactId} order by o.created_at desc limit 1)`;
+
+/** Tab counters of the inbox. */
+export async function conversationCounts(ctx: Pick<ServiceCtx, 'db'>, tenantId: string, userId: string) {
+  const [row] = await ctx.db
+    .select({
+      all: count(),
+      ai: sql<number>`count(*) filter (where ${conversations.status} = 'ai')::int`,
+      waiting: sql<number>`count(*) filter (where ${waitingCond})::int`,
+      mine: sql<number>`count(*) filter (where ${mineCond(userId)} and ${conversations.status} <> 'closed')::int`,
+    })
+    .from(conversations)
+    .where(and(eq(conversations.tenantId, tenantId), sql`${conversations.status} <> 'closed'`));
+  return { all: row?.all ?? 0, ai: row?.ai ?? 0, waiting: row?.waiting ?? 0, mine: row?.mine ?? 0 };
 }
 
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
@@ -60,6 +86,8 @@ export async function listConversations(ctx: ServiceCtx, tenantId: string, f: Co
     const digits = f.q.replace(/\D/g, '');
     conds.push(or(ilike(contacts.name, term), ...(digits.length >= 3 ? [like(contacts.phoneE164, `%${digits}%`)] : []))!);
   }
+  if (f.view === 'waiting') conds.push(waitingCond);
+  if (f.view === 'mine' && f.userId) conds.push(mineCond(f.userId));
   const where = and(...conds);
   const join = and(eq(contacts.tenantId, conversations.tenantId), eq(contacts.id, conversations.contactId));
   const [rows, [total]] = await Promise.all([
@@ -67,6 +95,8 @@ export async function listConversations(ctx: ServiceCtx, tenantId: string, f: Co
       .select({
         conversation: conversations,
         contact: { id: contacts.id, name: contacts.name, phoneE164: contacts.phoneE164, optedOut: contacts.optedOut },
+        source: sourceExpr,
+        waitingHuman: sql<boolean>`${waitingCond}`,
       })
       .from(conversations)
       .innerJoin(contacts, join)
@@ -97,7 +127,7 @@ export async function listConversations(ctx: ServiceCtx, tenantId: string, f: Co
     : [];
   const byConv = new Map(last.map(({ conversationId, ...m }) => [conversationId, m]));
   return {
-    items: rows.map((r) => ({ ...r.conversation, contact: r.contact, lastMessage: byConv.get(r.conversation.id) ?? null })),
+    items: rows.map((r) => ({ ...r.conversation, contact: r.contact, source: r.source, waitingHuman: r.waitingHuman, lastMessage: byConv.get(r.conversation.id) ?? null })),
     total: total?.n ?? 0,
   };
 }

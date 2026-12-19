@@ -8,6 +8,7 @@ import { conversationRoutes } from './conversations.js';
 import { handoffRoutes } from './handoffs.js';
 import { integrationRoutes } from './integrations.js';
 import { onboardingRoutes } from './onboarding.js';
+import { instanceRoutes } from './instances.js';
 import { loadEncryptionKeys } from '@crm/shared';
 import { defaultConnectionTester } from '../lib/connection-tests.js';
 import { createMcpClient } from '../lib/mcp-client.js';
@@ -44,6 +45,7 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
       await v1.register(knowledgeRoutes, { ctx });
       await v1.register(integrationRoutes, { config: deps.config, ctx, connectors });
       await v1.register(onboardingRoutes, { ctx });
+      await v1.register(instanceRoutes, { ctx });
       await v1.register(brainRoutes, { ctx });
     },
     { prefix: API_PREFIX },

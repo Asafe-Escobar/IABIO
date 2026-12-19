@@ -32,7 +32,7 @@ import {
 import { AppError, conflict, notFound } from '../errors.js';
 import { addOutboxEvent } from '../lib/outbox.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
-import { brainVersionFor, getActiveProfile, listMemories, playbookOf } from './brain.js';
+import { brainVersionFor, profileFor, listMemories, playbookOf } from './brain.js';
 import type { ServiceCtx } from './context.js';
 import { getConversation } from './conversations.js';
 
@@ -76,7 +76,7 @@ export async function getConversationContext(ctx: ServiceCtx, tenantId: string, 
       .select({ id: tenants.id, timezone: tenants.timezone, handoffThreshold: tenants.handoffThreshold, agentConfig: tenants.agentConfig, aiEnabled: tenants.aiEnabled })
       .from(tenants)
       .where(eq(tenants.id, tenantId)),
-    getActiveProfile(ctx.db, tenantId),
+    profileFor(ctx.db, tenantId, conversationId),
     brainVersionFor(ctx.db, tenantId, conversationId),
     ctx.db.select().from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, conv.contactId))),
   ]);

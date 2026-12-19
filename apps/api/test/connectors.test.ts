@@ -223,7 +223,7 @@ describe('onboarding form and AI switch', () => {
 
     const on = await env.app.inject({ method: 'PUT', url: '/v1/settings/ai', headers: env.admin.auth, payload: { enabled: true } });
     expect(on.statusCode).toBe(200);
-    expect(on.json()).toEqual({ enabled: true, onboardingSubmitted: true, canEnable: true });
+    expect(on.json()).toEqual({ enabled: true, handoffThreshold: expect.any(Number), onboardingSubmitted: true, canEnable: true });
     const manager = await env.user('manager');
     expect((await env.app.inject({ method: 'PUT', url: '/v1/settings/ai', headers: manager.auth, payload: { enabled: false } })).statusCode).toBe(403);
   });

@@ -226,22 +226,35 @@ export async function getSubmissionByVersion(db: DbOrTx, tenantId: string, versi
 // ---------------------------------------------------------------------------
 export async function getAiSettings(db: DbOrTx, tenantId: string) {
   const [[tenant], latest] = await Promise.all([
-    db.select({ aiEnabled: tenants.aiEnabled }).from(tenants).where(eq(tenants.id, tenantId)),
+    db.select({ aiEnabled: tenants.aiEnabled, handoffThreshold: tenants.handoffThreshold }).from(tenants).where(eq(tenants.id, tenantId)),
     latestSubmitted(db, tenantId),
   ]);
   if (!tenant) throw notFound('Tenant');
-  return { enabled: tenant.aiEnabled, onboardingSubmitted: !!latest, canEnable: !!latest };
+  return { enabled: tenant.aiEnabled, handoffThreshold: tenant.handoffThreshold, onboardingSubmitted: !!latest, canEnable: !!latest };
 }
 
 const AI_NEEDS_FORM = 'Envie o formulário do cérebro antes de ligar a IA';
 
 /** Turns the AI on/off. On requires a submitted onboarding form (409 otherwise). */
-export async function setAiEnabled(ctx: ServiceCtx, tenantId: string, enabled: boolean, client: AccessClient) {
+export async function setAiEnabled(
+  ctx: ServiceCtx,
+  tenantId: string,
+  input: { enabled?: boolean | undefined; handoffThreshold?: number | undefined },
+  client: AccessClient,
+) {
+  const { enabled, handoffThreshold } = input;
   try {
     await ctx.db.transaction(async (tx) => {
       await lockTenant(tx, tenantId);
       if (enabled && !(await latestSubmitted(tx, tenantId))) throw conflict(AI_NEEDS_FORM);
-      await tx.update(tenants).set({ aiEnabled: enabled, updatedAt: sql`now()` }).where(eq(tenants.id, tenantId));
+      await tx
+        .update(tenants)
+        .set({
+          ...(enabled !== undefined ? { aiEnabled: enabled } : {}),
+          ...(handoffThreshold !== undefined ? { handoffThreshold } : {}),
+          updatedAt: sql`now()`,
+        })
+        .where(eq(tenants.id, tenantId));
       await logAccess(tx, tenantId, client, 'update', 'onboarding_submission', null);
     });
   } catch (err) {

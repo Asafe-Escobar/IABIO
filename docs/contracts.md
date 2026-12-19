@@ -42,6 +42,16 @@ Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não 
   + `lastMessage` (ou `null`), ordenada pela atividade mais recente (entrada ou saída). `q` busca por nome
   ou dígitos do telefone. A lista não grava `access_logs`; abrir a conversa ou as mensagens grava `view`.
 
+### Telas (design em crm-whatsapp-web/docs/design)
+- Inbox: `GET /v1/conversations?view=waiting|mine` (item com `source` e `waitingHuman`), `GET /v1/conversations/counts`.
+- Pipeline: `GET /v1/opportunities` traz `contact`, `owner`, `attribution { source, campaign, adHeadline }`, `summary`;
+  filtro `campaign`. `GET /v1/opportunities/stats`: leads hoje, qualificados pela IA e %, mediana da 1ª resposta,
+  aguardando atendente e desde quando.
+- Agente: critérios com peso no perfil (`PUT /v1/brain/profile`); score mínimo em `PUT /v1/settings/ai { handoffThreshold }`;
+  "Testar com 10%": `GET/PUT/DELETE /v1/brain/profile/canary` (ativar a versão encerra o teste).
+- Números: `GET /v1/instances` (rampa via `getRampLimits`, `healthStatus`, novas conversas hoje/teto, % sem resposta
+  e opt-out 24 h, totais e tabela da rampa), `GET /v1/instances/events`, `POST /v1/instances/{id}/pause|resume` (admin).
+
 ### Cérebro do agente (admin e gestor)
 - Perfil e persona: `GET/PUT /v1/brain/profile` (cada `PUT` cria a versão n+1 ativa),
   `GET /v1/brain/profile/versions`, `POST /v1/brain/profile/versions/{version}/activate` (voltar versão).

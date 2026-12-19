@@ -114,11 +114,11 @@ export const onboardingRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = asyn
       schema: {
         tags: ['settings'],
         security: bearer,
-        description: 'Liga/desliga a IA (admin). Ligar exige o formulário do cérebro enviado: 409 sem ele.',
-        body: z.object({ enabled: z.boolean() }),
+        description: 'Liga/desliga a IA e define o score mínimo para transferir ao atendente (admin). Ligar exige o formulário do cérebro enviado: 409 sem ele.',
+        body: z.object({ enabled: z.boolean().optional(), handoffThreshold: z.number().int().min(0).max(100).optional() }),
         response: { 200: aiSettingsDto, ...authErrors },
       },
     },
-    async (req) => setAiEnabled(ctx, req.user.tenantId, req.body.enabled, accessClient(req)),
+    async (req) => setAiEnabled(ctx, req.user.tenantId, req.body, accessClient(req)),
   );
 };

@@ -172,6 +172,10 @@ export const conversationListItemDto = z
     createdAt: z.date(),
     updatedAt: z.date(),
     contact: z.object({ id: z.uuid(), name: z.string().nullable(), phoneE164: z.string(), optedOut: z.boolean() }),
+    /** Attribution source of the contact's latest opportunity. */
+    source: z.enum(ATTRIBUTION_SOURCES).nullable(),
+    /** A handoff waits for a human. */
+    waitingHuman: z.boolean(),
     lastMessage: z
       .object({
         id: z.uuid(),
@@ -399,7 +403,7 @@ export const onboardingStateDto = z
   .meta({ id: 'OnboardingState' });
 
 export const aiSettingsDto = z
-  .object({ enabled: z.boolean(), onboardingSubmitted: z.boolean(), canEnable: z.boolean() })
+  .object({ enabled: z.boolean(), handoffThreshold: z.number().int(), onboardingSubmitted: z.boolean(), canEnable: z.boolean() })
   .meta({ id: 'AiSettings' });
 
 // ---------------------------------------------------------------------------
@@ -456,3 +460,26 @@ export const mcpServerDto = z
     tools: z.array(mcpToolDto),
   })
   .meta({ id: 'McpServer' });
+
+/** Kanban/list item: opportunity + contact, owner, short attribution and the latest conversation summary. */
+export const opportunityListItemDto = opportunityDto
+  .extend({
+    contact: z.object({ id: z.uuid(), name: z.string().nullable(), phoneE164: z.string() }),
+    owner: z.object({ id: z.uuid(), name: z.string().nullable() }).nullable(),
+    attribution: z
+      .object({ source: z.enum(ATTRIBUTION_SOURCES), campaign: z.string().nullable(), adHeadline: z.string().nullable() })
+      .nullable(),
+    summary: z.string().nullable(),
+  })
+  .meta({ id: 'OpportunityListItem' });
+
+export const pipelineStatsDto = z
+  .object({
+    leadsToday: z.number().int(),
+    qualifiedByAiToday: z.number().int(),
+    qualifiedRate: z.number().nullable(),
+    firstResponseMedianSeconds: z.number().int().nullable(),
+    awaitingHuman: z.number().int(),
+    oldestAwaitingSince: z.date().nullable(),
+  })
+  .meta({ id: 'PipelineStats' });

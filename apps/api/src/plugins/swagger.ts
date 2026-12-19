@@ -23,6 +23,7 @@ export const swaggerPlugin = fp<{ exposeUi: boolean }>(
           { name: 'mcp', description: 'Servidores MCP e suas ferramentas (admin)' },
           { name: 'onboarding', description: 'Formulário do cérebro (admin/gestor)' },
           { name: 'settings', description: 'Ligar/desligar a IA' },
+          { name: 'instances', description: 'Saúde dos números (Number Guard)' },
           { name: 'webhooks', description: 'Entrada de leads de formulário (Meta / Google)' },
           { name: 'internal', description: 'Somente rede interna; auth por INTERNAL_API_TOKEN' },
         ],

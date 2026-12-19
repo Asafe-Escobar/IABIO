@@ -19,6 +19,9 @@ import {
 } from '../schemas.js';
 import {
   activateProfileVersion,
+  discardProfileCanary,
+  getProfileCanary,
+  saveProfileCanary,
   answerGap,
   approveEntry,
   deleteMemory,
@@ -74,6 +77,43 @@ export const brainRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (ap
       },
     },
     async (req) => saveProfile(ctx, req.user.tenantId, req.user.id, req.body.profile, req.body.note),
+  );
+
+  app.get(
+    '/brain/profile/canary',
+    {
+      preHandler: managers,
+      schema: {
+        ...meta,
+        description: 'Versão do perfil em teste ("Testar com 10%"), ou null.',
+        response: { 200: z.object({ canary: z.object({ version: z.number().int(), percent: z.number() }).nullable() }), ...authErrors },
+      },
+    },
+    async (req) => ({ canary: await getProfileCanary(ctx.db, req.user.tenantId) }),
+  );
+
+  app.put(
+    '/brain/profile/canary',
+    {
+      preHandler: managers,
+      schema: {
+        ...meta,
+        description:
+          'Salva o perfil como versão n+1 em teste numa parte das conversas (padrão 10%). Para virar padrão: POST /brain/profile/versions/{version}/activate.',
+        body: z.object({ profile: agentProfileBody, percent: z.number().int().min(1).max(50).default(10), note: z.string().trim().max(500).optional() }),
+        response: { 200: agentProfileVersionDto, ...authErrors },
+      },
+    },
+    async (req) => saveProfileCanary(ctx, req.user.tenantId, req.user.id, req.body.profile, req.body.percent, req.body.note),
+  );
+
+  app.delete(
+    '/brain/profile/canary',
+    { preHandler: managers, schema: { ...meta, description: 'Encerra o teste (todas as conversas voltam ao perfil ativo).', response: { 204: z.null(), ...authErrors } } },
+    async (req, reply) => {
+      await discardProfileCanary(ctx, req.user.tenantId);
+      return reply.code(204).send(null);
+    },
   );
 
   app.get(

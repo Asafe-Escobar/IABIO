@@ -3,7 +3,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { conversationDto, conversationListItemDto, idParam, messageDto, page, pagination } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
-import { getConversation, listConversations, listMessages, sendHumanMessage, setConversationStatus } from '../services/conversations.js';
+import { conversationCounts, getConversation, listConversations, listMessages, sendHumanMessage, setConversationStatus } from '../services/conversations.js';
 import { logAccess } from '../services/access-logs.js';
 import { accessClient, authErrors, bearer } from './common.js';
 
@@ -21,11 +21,25 @@ export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = as
           status: z.enum(CONVERSATION_STATUSES).optional(),
           contactId: z.uuid().optional(),
           q: z.string().trim().min(1).max(100).optional(),
+          view: z.enum(['waiting', 'mine']).optional(),
         }),
         response: { 200: page(conversationListItemDto), ...authErrors },
       },
     },
-    async (req) => listConversations(ctx, req.user.tenantId, req.query),
+    async (req) => listConversations(ctx, req.user.tenantId, { ...req.query, userId: req.user.id }),
+  );
+
+  app.get(
+    '/conversations/counts',
+    {
+      preHandler: app.authenticate,
+      schema: {
+        ...meta,
+        description: 'Contadores das abas do inbox (conversas não encerradas).',
+        response: { 200: z.object({ all: z.number().int(), ai: z.number().int(), waiting: z.number().int(), mine: z.number().int() }), ...authErrors },
+      },
+    },
+    async (req) => conversationCounts(ctx, req.user.tenantId, req.user.id),
   );
 
   app.get(
