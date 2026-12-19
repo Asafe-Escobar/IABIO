@@ -3,3 +3,4 @@ export * from './types.js';
 export * from './events.js';
 export * from './phone.js';
 export * from './logger.js';
+export * from './optout.js';
