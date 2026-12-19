@@ -221,6 +221,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@anthropic-ai/sdk':
+        specifier: ^1.23.0
+        version: 1.23.0(zod@4.6.7)
       '@crm/db':
         specifier: workspace:*
         version: link:../../packages/db

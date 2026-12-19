@@ -60,6 +60,19 @@ Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não 
 - Memória do lead na ficha: `GET /v1/contacts/{id}/memories` (qualquer atendente);
   `PUT/DELETE /v1/contacts/{id}/memories/{key}` (gestor; o extrator nunca sobrescreve o que um humano escreveu).
 
+### Formulário do cérebro, IA e conectores
+- Formulário (admin/gestor): `GET /v1/onboarding/form?segment`, `GET /v1/onboarding` (rascunho, último envio,
+  progresso, `missing`), `PUT /v1/onboarding/draft`, `POST /v1/onboarding/submit` (400 com `details` do que falta),
+  `GET /v1/onboarding/submissions[/{version}]`. Envio publica `onboarding.submitted` (fila `onboarding`, outbox).
+- IA: `GET/PUT /v1/settings/ai` (`PUT` só admin). Ligar sem formulário enviado → 409. Com a IA desligada a API
+  não publica `message.received` e `POST /internal/conversations/{id}/replies` responde 409.
+- Conectores (só admin, tudo em `access_logs`): `GET /v1/integrations`, `PUT/DELETE /v1/integrations/{provider}`,
+  `POST .../{provider}/test`. Segredo entra e nunca sai: a resposta traz `secrets[{ key, set, last4, updatedAt }]`.
+- MCP (só admin): `GET/POST /v1/mcp-servers`, `PATCH/DELETE /v1/mcp-servers/{id}`, `POST .../{id}/test`,
+  `POST .../{id}/discover`, `PATCH .../{id}/tools/{toolId}` (`enabled`, `mode` read|action). Ferramentas nascem
+  desligadas em `action`; descrição/schema alterados desligam de novo; trocar a URL desliga todas. Teste e
+  descoberta resolvem o DNS e recusam IP não público, sem seguir redirect.
+
 ## Entrega de eventos (vale para todos os consumidores)
 - Eventos de mudança de estado (`opportunity.stage_changed`, `handoff.created`, `outbound.text` do
   painel, `knowledge.doc_changed`) saem da `outbox_events`: gravados na mesma transação da mudança e
@@ -103,6 +116,11 @@ Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não 
   - `POST /internal/conversations/{id}/replies` `{ messages[1..3], dedupeKey, agentRunId?, triggerMessageId? }`
     → `{ messageIds, created }`: grava `queued`, enfileira no gateway via outbox, conta 1 turno; mesmo
     `dedupeKey` devolve as mesmas mensagens. 409 sem IA ou com 40 turnos (faça o handoff), 422 opt-out.
+- `GET /internal/tenants/{tenantId}/agent-settings`: IA do tenant com credenciais **decifradas** (`no-store`; não logar):
+  `aiEnabled`, `anthropic` (chave só se `own`, gasto do mês no fuso do tenant), `voyage`, servidores MCP ligados
+  com as ferramentas ligadas.
+- `GET /internal/onboarding/submissions/{id}?tenantId=` e `POST .../{id}/apply` (perfil n+1, fatos/playbook
+  aprovados por quem enviou, versão do cérebro ativa, aposenta os do envio anterior; idempotente).
 - `POST /internal/messages` com `author: "ai"` responde **409** se a conversa não estiver com a IA
   (houve handoff/takeover): parar o turno e não enviar.
 - Worker de conversões deduplica por `(opportunity, event, platform)`.

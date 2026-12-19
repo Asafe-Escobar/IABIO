@@ -22,6 +22,12 @@ import {
   CONTACT_MEMORY_SOURCES,
   agentProfileSchema,
   learningSettingsSchema,
+  BUSINESS_SEGMENTS,
+  CONNECTION_TEST_STATUSES,
+  FORM_FIELD_TYPES,
+  INTEGRATION_PROVIDERS,
+  MCP_TOOL_MODES,
+  ONBOARDING_STATUSES,
 } from '@crm/shared';
 import { z } from 'zod';
 
@@ -314,3 +320,139 @@ export const contactMemoryDto = z
     updatedAt: z.date(),
   })
   .meta({ id: 'ContactMemory' });
+
+// ---------------------------------------------------------------------------
+// onboarding form
+// ---------------------------------------------------------------------------
+const formOptionDto = z.object({ value: z.string(), label: z.string() });
+
+export const formFieldDto = z
+  .object({
+    key: z.string(),
+    label: z.string(),
+    type: z.enum(FORM_FIELD_TYPES),
+    required: z.boolean().optional(),
+    help: z.string().optional(),
+    placeholder: z.string().optional(),
+    options: z.array(formOptionDto).optional(),
+    /** `list`: fields of each item. */
+    get fields() {
+      return z.array(formFieldDto).optional();
+    },
+    minItems: z.number().int().optional(),
+    maxItems: z.number().int().optional(),
+    min: z.number().optional(),
+    max: z.number().optional(),
+  })
+  .meta({ id: 'FormField' });
+
+export const formDefinitionDto = z
+  .object({
+    version: z.number().int(),
+    segment: z.enum(BUSINESS_SEGMENTS),
+    sections: z.array(
+      z.object({
+        key: z.string(),
+        title: z.string(),
+        description: z.string().optional(),
+        required: z.boolean(),
+        segment: z.enum(BUSINESS_SEGMENTS).optional(),
+        fields: z.array(formFieldDto),
+      }),
+    ),
+  })
+  .meta({ id: 'FormDefinition' });
+
+/** `{ sectionKey: { fieldKey: value } }`; validated against the form definition by the service. */
+export const onboardingAnswersBody = z.record(z.string(), z.record(z.string(), z.unknown())).meta({ id: 'OnboardingAnswers' });
+
+const submissionBase = {
+  id: z.uuid(),
+  status: z.enum(ONBOARDING_STATUSES),
+  version: z.number().int().nullable(),
+  formVersion: z.number().int(),
+  segment: z.enum(BUSINESS_SEGMENTS).nullable(),
+  submittedBy: z.uuid().nullable(),
+  submittedAt: z.date().nullable(),
+  processedAt: z.date().nullable(),
+  processingError: z.string().nullable(),
+  agentProfileVersion: z.number().int().nullable(),
+  createdAt: z.date(),
+  updatedAt: z.date(),
+};
+export const onboardingSubmissionSummaryDto = z.object(submissionBase).meta({ id: 'OnboardingSubmissionSummary' });
+export const onboardingSubmissionDto = z.object({ ...submissionBase, answers: onboardingAnswersBody }).meta({ id: 'OnboardingSubmission' });
+
+export const onboardingStateDto = z
+  .object({
+    formVersion: z.number().int(),
+    segment: z.enum(BUSINESS_SEGMENTS),
+    draft: onboardingSubmissionDto.nullable(),
+    latest: onboardingSubmissionDto.nullable(),
+    /** Share of required fields filled, 0–1. */
+    progress: z.number(),
+    /** `section.field` paths still missing. */
+    missing: z.array(z.string()),
+    submitted: z.boolean(),
+    aiEnabled: z.boolean(),
+  })
+  .meta({ id: 'OnboardingState' });
+
+export const aiSettingsDto = z
+  .object({ enabled: z.boolean(), onboardingSubmitted: z.boolean(), canEnable: z.boolean() })
+  .meta({ id: 'AiSettings' });
+
+// ---------------------------------------------------------------------------
+// connectors (never carry a secret: only last 4 chars and change date)
+// ---------------------------------------------------------------------------
+export const secretHintDto = z
+  .object({ key: z.string(), set: z.boolean(), last4: z.string().nullable(), updatedAt: z.string().nullable() })
+  .meta({ id: 'SecretHint' });
+
+export const integrationDto = z
+  .object({
+    provider: z.enum(INTEGRATION_PROVIDERS),
+    group: z.enum(['ai', 'ads', 'calendar']),
+    configured: z.boolean(),
+    enabled: z.boolean(),
+    /** Non-secret settings (shape per provider, see INTEGRATION_CONFIG_SCHEMAS). */
+    config: z.record(z.string(), z.unknown()),
+    secrets: z.array(secretHintDto),
+    lastTestStatus: z.enum(CONNECTION_TEST_STATUSES),
+    lastTestedAt: z.date().nullable(),
+    lastTestError: z.string().nullable(),
+    updatedAt: z.date().nullable(),
+  })
+  .meta({ id: 'Integration' });
+
+export const mcpToolDto = z
+  .object({
+    id: z.uuid(),
+    name: z.string(),
+    description: z.string().nullable(),
+    inputSchema: z.record(z.string(), z.unknown()).nullable(),
+    mode: z.enum(MCP_TOOL_MODES),
+    enabled: z.boolean(),
+    available: z.boolean(),
+    enabledAt: z.date().nullable(),
+    discoveredAt: z.date(),
+  })
+  .meta({ id: 'McpTool' });
+
+export const mcpServerDto = z
+  .object({
+    id: z.uuid(),
+    name: z.string(),
+    url: z.string(),
+    description: z.string().nullable(),
+    enabled: z.boolean(),
+    token: z.object({ set: z.boolean(), last4: z.string().nullable(), updatedAt: z.date().nullable() }),
+    lastTestStatus: z.enum(CONNECTION_TEST_STATUSES),
+    lastTestedAt: z.date().nullable(),
+    lastTestError: z.string().nullable(),
+    lastDiscoveredAt: z.date().nullable(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+    tools: z.array(mcpToolDto),
+  })
+  .meta({ id: 'McpServer' });

@@ -73,7 +73,7 @@ export async function getConversationContext(ctx: ServiceCtx, tenantId: string, 
   const conv = await getConversation(ctx, tenantId, conversationId);
   const [[tenant], profileRow, brain, [contact]] = await Promise.all([
     ctx.db
-      .select({ id: tenants.id, timezone: tenants.timezone, handoffThreshold: tenants.handoffThreshold, agentConfig: tenants.agentConfig })
+      .select({ id: tenants.id, timezone: tenants.timezone, handoffThreshold: tenants.handoffThreshold, agentConfig: tenants.agentConfig, aiEnabled: tenants.aiEnabled })
       .from(tenants)
       .where(eq(tenants.id, tenantId)),
     getActiveProfile(ctx.db, tenantId),
@@ -141,6 +141,7 @@ export async function getConversationContext(ctx: ServiceCtx, tenantId: string, 
       profile: profileRow?.profile ?? null,
       profileVersion: profileRow?.version ?? null,
       agentConfig: tenant.agentConfig,
+      aiEnabled: tenant.aiEnabled,
     },
     brain: { version: brain?.version ?? null, status: brain?.status ?? null, playbook: playbook.map((p) => ({ id: p.id, title: p.title, content: p.content })) },
     contact: {
@@ -318,6 +319,8 @@ export async function enqueueReplies(ctx: ServiceCtx, tenantId: string, conversa
     if (existing.length > 0) return { messageIds: existing.map((m) => m.id), created: false as const };
 
     if (conversation.status !== 'ai') throw conflict('Conversa não está com a IA', { status: conversation.status });
+    const [t] = await tx.select({ on: tenants.aiEnabled }).from(tenants).where(eq(tenants.id, tenantId));
+    if (!t?.on) throw conflict('A IA deste tenant está desligada');
     if (contact.optedOut) throw new AppError('UNPROCESSABLE', 'Contato pediu para não receber mensagens (opt-out)');
     const { instanceId } = conversation;
     if (!instanceId) throw new AppError('UNPROCESSABLE', 'Conversa sem número de WhatsApp vinculado');

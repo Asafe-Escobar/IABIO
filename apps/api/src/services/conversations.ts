@@ -17,6 +17,7 @@ import {
   type Conversation,
   type DbOrTx,
   type Message,
+  tenants,
 } from '@crm/db';
 import {
   EVENTS,
@@ -379,8 +380,12 @@ export async function recordInbound(
 
     // Wake the agent-worker (it debounces bursts): only for a new message of a conversation the
     // AI still owns, from a lead who has not opted out. The gateway's raw payload stays here.
+    // The tenant's AI must be switched on (only possible after the onboarding form).
     let outboxId: string | null = null;
-    if (inserted && conversation.status === 'ai' && !optedOut) {
+    const aiOn = inserted && conversation.status === 'ai' && !optedOut
+      ? ((await tx.select({ on: tenants.aiEnabled }).from(tenants).where(eq(tenants.id, tenantId)))[0]?.on ?? false)
+      : false;
+    if (aiOn) {
       const event: MessageReceivedEvent = {
         type: EVENTS.messageReceived,
         tenantId,

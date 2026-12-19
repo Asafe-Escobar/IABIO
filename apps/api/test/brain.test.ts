@@ -5,6 +5,7 @@ import { isOutsideHours } from '../src/services/agent.js';
 import { bucketOf } from '../src/services/brain.js';
 import { TEST_INTERNAL_TOKEN } from './helpers/config.js';
 import { createTestEnv, type TestEnv, type TestUser } from './helpers/app.js';
+import { enableAi } from './helpers/ai.js';
 
 let env: TestEnv;
 let manager: TestUser;
@@ -174,6 +175,7 @@ describe('agent-worker internal routes', () => {
   let conv: { contactId: string; conversationId: string; opportunityId: string; messageId: string };
 
   beforeAll(async () => {
+    await enableAi(env);
     conv = await recordInbound(env.ctx, env.tenantId, inbound(phone(), `bw-${seq}`), instanceId);
   });
 

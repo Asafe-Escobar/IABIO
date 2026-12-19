@@ -27,6 +27,9 @@ import { getConversation, listMessages, recordInbound, recordOutbound, updateDel
 import { createHandoff } from '../services/handoffs.js';
 import { enqueueReplies, getConversationContext, recordAgentRun, updateSummary } from '../services/agent.js';
 import { upsertMemories } from '../services/brain.js';
+import { getAgentSettings, type ConnectorDeps } from '../services/connectors.js';
+import { applySubmission, getSubmissionForWorker } from '../services/onboarding.js';
+import { agentProfileBody } from '../schemas.js';
 import { changeStage, getOpportunityDetail, updateOpportunity, upsertQualification } from '../services/opportunities.js';
 import { contactDto, contactMemoryDto, idParam } from '../schemas.js';
 import { internalSecurity } from './common.js';
@@ -49,7 +52,7 @@ export function buildAllowList(cidrs: string[]): BlockList | null {
   return list;
 }
 
-export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; allowedCidrs: string[] }> = async (app, { ctx, allowedCidrs }) => {
+export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; connectors: ConnectorDeps; allowedCidrs: string[] }> = async (app, { ctx, connectors, allowedCidrs }) => {
   const allow = buildAllowList(allowedCidrs);
   if (allow) {
     app.addHook('onRequest', async (req) => {
@@ -410,6 +413,52 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; allowedCid
     async (req) => {
       const { tenantId, ...input } = req.body;
       return enqueueReplies(ctx, tenantId, req.params.id, input);
+    },
+  );
+
+  // ------------------------------------------------------------------ connectors / onboarding (agent-worker)
+  app.get(
+    '/tenants/:tenantId/agent-settings',
+    {
+      schema: {
+        ...meta,
+        description: 'Configuração de IA do tenant com credenciais DECIFRADAS (só rede interna; não logar). Só servidores MCP ligados e ferramentas ligadas.',
+        params: z.object({ tenantId: z.uuid() }),
+      },
+    },
+    async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      return getAgentSettings(ctx, connectors, req.params.tenantId);
+    },
+  );
+
+  app.get(
+    '/onboarding/submissions/:id',
+    { schema: { ...meta, description: 'Envio do formulário com as respostas (job onboarding.submitted).', params: idParam, querystring: tenant } },
+    async (req) => getSubmissionForWorker(ctx.db, req.query.tenantId, req.params.id),
+  );
+
+  const applyEntry = z.object({ title: z.string().trim().min(1).max(500), content: z.string().trim().min(1).max(10_000), embedding });
+  app.post(
+    '/onboarding/submissions/:id/apply',
+    {
+      schema: {
+        ...meta,
+        description:
+          'Aplica o envio numa transação: perfil n+1 ativo, fatos/playbook aprovados (aposenta os do envio anterior), versão do cérebro ativa e processed_at. Idempotente.',
+        params: idParam,
+        body: tenant.extend({
+          profile: agentProfileBody,
+          handoffThreshold: z.number().int().min(0).max(100).optional(),
+          timezone: z.string().min(1).max(64).optional(),
+          facts: z.array(applyEntry).max(500).default([]),
+          playbook: z.array(applyEntry).max(200).default([]),
+        }),
+      },
+    },
+    async (req) => {
+      const { tenantId, ...input } = req.body;
+      return applySubmission(ctx, tenantId, req.params.id, input);
     },
   );
 };

@@ -105,6 +105,8 @@ export const configSchema = z
     /** Page access token for the Graph API (fetches the answers of a Meta lead form). */
     META_PAGE_ACCESS_TOKEN: optionalSecret,
     META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v21.0'),
+    /** Platform Anthropic key: only used by "Testar conexão" when a tenant uses the platform key. */
+    ANTHROPIC_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
     /** Master secret; each tenant's key is derived from it (see googleLeadFormKey). */
     GOOGLE_LEADFORM_KEY: optionalSecret,
     /**

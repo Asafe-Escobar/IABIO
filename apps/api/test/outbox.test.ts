@@ -9,6 +9,7 @@ import { ingestLead } from '../src/services/leads.js';
 import { changeStage } from '../src/services/opportunities.js';
 import type { ServiceCtx } from '../src/services/context.js';
 import { createTestEnv, type TestEnv, type TestUser } from './helpers/app.js';
+import { enableAi } from './helpers/ai.js';
 
 let env: TestEnv;
 let agent: TestUser;
@@ -172,7 +173,13 @@ describe('lead_touches', () => {
 describe('message.received for the agent-worker', () => {
   const received = (waId: string) => env.jobs.filter((j) => j.name === 'message.received' && (j.data as { message: { messageId: string } }).message.messageId === waId);
 
+  it('AI switched off (no onboarding form): no message.received', async () => {
+    await recordInbound(env.ctx, env.tenantId, { instanceId: 'i', messageId: 'off-1', fromPhone: phone(), timestamp: new Date().toISOString(), type: 'text', text: 'oi', raw: {} }, instanceId);
+    expect(received('off-1')).toHaveLength(0);
+  });
+
   it('new message of an AI conversation → one job (deduped by wa id), no gateway raw', async () => {
+    await enableAi(env);
     const p = phone();
     const m = inbound(p, `mr-${seq}`, { raw: { pushName: 'Maria' } });
     const r = await recordInbound(env.ctx, env.tenantId, m, instanceId);

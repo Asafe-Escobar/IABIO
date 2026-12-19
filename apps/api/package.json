@@ -13,6 +13,7 @@
     "openapi:export": "tsx src/scripts/openapi-export.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
     "@crm/db": "workspace:*",
     "@crm/shared": "workspace:*",
     "@fastify/cors": "^11.4.3",

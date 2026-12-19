@@ -13,6 +13,8 @@ import { and, eq, users } from '@crm/db';
 import { authPlugin, type UserLookup } from './plugins/auth.js';
 import { realtimePlugin } from './plugins/realtime.js';
 import { swaggerPlugin } from './plugins/swagger.js';
+import type { ConnectionTester } from './lib/connection-tests.js';
+import type { McpClient } from './lib/mcp-client.js';
 import { registerRoutes } from './routes/index.js';
 import { healthRoutes, type HealthCheck } from './routes/health.js';
 
@@ -25,6 +27,8 @@ export interface AppDeps {
   logger?: FastifyServerOptions['logger'];
   /** Defaults to reading `users` from `db`. Tests without a database pass a stub. */
   userLookup?: UserLookup;
+  /** Connector probes (tests stub the network). */
+  connectorProbes?: { tester?: ConnectionTester; mcp?: McpClient };
 }
 
 /** Current role of an active user of the token's tenant, or null. */
@@ -53,6 +57,11 @@ export const LOG_REDACT_PATHS = [
   '*.phoneE164',
   '*.email',
   '*.text',
+  '*.apiKey',
+  '*.secrets',
+  '*.authorizationToken',
+  '*.accessToken',
+  '*.refreshToken',
 ];
 
 /** Logger options. Overrides (tests) keep the PII scrubber: it cannot be turned off. */

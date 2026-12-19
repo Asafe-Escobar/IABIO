@@ -67,20 +67,23 @@ export async function listProfileVersions(ctx: ServiceCtx, tenantId: string) {
 
 /** Saves a new profile version and makes it the active one. */
 export async function saveProfile(ctx: ServiceCtx, tenantId: string, userId: string, profile: AgentProfile, note?: string) {
-  return ctx.db.transaction(async (tx) => {
-    await lockTenant(tx, tenantId);
-    const [last] = await tx.select({ v: max(agentProfiles.version) }).from(agentProfiles).where(eq(agentProfiles.tenantId, tenantId));
-    await tx
-      .update(agentProfiles)
-      .set({ isActive: false, updatedAt: sql`now()` })
-      .where(and(eq(agentProfiles.tenantId, tenantId), eq(agentProfiles.isActive, true)));
-    const [row] = await tx
-      .insert(agentProfiles)
-      .values({ tenantId, version: (last?.v ?? 0) + 1, profile, isActive: true, activatedAt: sql`now()`, createdBy: userId, note: note ?? null })
-      .returning();
-    if (!row) throw new AppError('INTERNAL_ERROR', 'profile insert failed');
-    return row;
-  });
+  return ctx.db.transaction((tx) => insertProfileVersion(tx, tenantId, userId, profile, note));
+}
+
+/** Inside a transaction: inserts profile version n+1 as the active one. */
+export async function insertProfileVersion(tx: DbOrTx, tenantId: string, userId: string | null, profile: AgentProfile, note?: string) {
+  await lockTenant(tx, tenantId);
+  const [last] = await tx.select({ v: max(agentProfiles.version) }).from(agentProfiles).where(eq(agentProfiles.tenantId, tenantId));
+  await tx
+    .update(agentProfiles)
+    .set({ isActive: false, updatedAt: sql`now()` })
+    .where(and(eq(agentProfiles.tenantId, tenantId), eq(agentProfiles.isActive, true)));
+  const [row] = await tx
+    .insert(agentProfiles)
+    .values({ tenantId, version: (last?.v ?? 0) + 1, profile, isActive: true, activatedAt: sql`now()`, createdBy: userId, note: note ?? null })
+    .returning();
+  if (!row) throw new AppError('INTERNAL_ERROR', 'profile insert failed');
+  return row;
 }
 
 /** Rollback: makes an older version the active one again (history is kept). */
@@ -108,7 +111,7 @@ export async function activateProfileVersion(ctx: ServiceCtx, tenantId: string, 
 }
 
 /** Serializes profile/brain version numbering per tenant. */
-async function lockTenant(tx: DbOrTx, tenantId: string) {
+export async function lockTenant(tx: DbOrTx, tenantId: string) {
   const [t] = await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('update');
   if (!t) throw notFound('Tenant');
 }
@@ -203,7 +206,11 @@ async function entryView(tx: DbOrTx, tenantId: string, id: string): Promise<Brai
  * Creates brain version n+1 with every approved entry. First version of the tenant goes live
  * at once; later ones start as canary (replacing a previous canary, which it already contains).
  */
-async function cutBrainVersion(tx: DbOrTx, tenantId: string, userId: string | null, note: string): Promise<BrainVersion> {
+/**
+ * Cuts brain version n+1 with every approved entry. `activate`: goes live at once (retiring
+ * the active one) instead of starting as a canary; used for content a human wrote (onboarding form).
+ */
+export async function cutBrainVersion(tx: DbOrTx, tenantId: string, userId: string | null, note: string, opts: { activate?: boolean } = {}): Promise<BrainVersion> {
   await lockTenant(tx, tenantId);
   const [[last], [active], [cfg]] = await Promise.all([
     tx.select({ v: max(brainVersions.version) }).from(brainVersions).where(eq(brainVersions.tenantId, tenantId)),
@@ -215,14 +222,21 @@ async function cutBrainVersion(tx: DbOrTx, tenantId: string, userId: string | nu
     .set({ status: 'retired', retiredAt: sql`now()`, updatedAt: sql`now()` })
     .where(and(eq(brainVersions.tenantId, tenantId), eq(brainVersions.status, 'canary')));
   const version = (last?.v ?? 0) + 1;
+  const asCanary = !!active && !opts.activate;
+  if (active && opts.activate) {
+    await tx
+      .update(brainVersions)
+      .set({ status: 'retired', retiredAt: sql`now()`, updatedAt: sql`now()` })
+      .where(eq(brainVersions.id, active.id));
+  }
   const [row] = await tx
     .insert(brainVersions)
     .values({
       tenantId,
       version,
-      status: active ? 'canary' : 'active',
-      rolloutPercent: active ? (cfg?.config.promptRolloutPercent ?? 10) : 100,
-      activatedAt: active ? null : sql`now()`,
+      status: asCanary ? 'canary' : 'active',
+      rolloutPercent: asCanary ? (cfg?.config.promptRolloutPercent ?? 10) : 100,
+      activatedAt: asCanary ? null : sql`now()`,
       createdBy: userId,
       note,
     })
