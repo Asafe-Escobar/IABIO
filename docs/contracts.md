@@ -44,3 +44,8 @@ e `apps/agent-worker` deve seguir estes pontos.
 - `access_logs` registra `view` (conversa, mensagens, contato), `takeover`, `send_message` e `delete`
   (contato, documento). Ainda não existe rota de exportação: quando existir, registrar `export`.
 - `PII_HASH_PEPPER` (>= 32 caracteres) é obrigatório para subir a API.
+
+## Pendências da revisão final (Lince, não bloqueiam o PR #1)
+- Gateway/workers: jobs publicados no Redis carregam telefone e texto; usar `removeOnComplete`/`removeOnFail` com retenção curta (LGPD), porque a exclusão do titular não alcança jobs já publicados.
+- Outbox: eventos mortos (20 tentativas) nunca são podados; falta alerta no painel e rotina de limpeza.
+- Relay da outbox segura a transação durante o publish (até 5 s por linha). Aceitável no MVP; rever se o volume crescer.
