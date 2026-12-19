@@ -5,9 +5,10 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { agentSettingsSchema, runSandboxTurn, VoyageEmbedder, type ClaudeClient, type Embedder } from '@crm/agent-core';
-import { agentProfiles, and, eq, searchKnowledge, similarBrainExamples, tenants } from '@crm/db';
+import { agentProfiles, and, desc, eq, messages, searchKnowledge, similarBrainExamples, tenants } from '@crm/db';
 import { AppError, notFound } from '../errors.js';
-import { brainVersionFor, getActiveProfile, playbookOf } from './brain.js';
+import { brainVersionFor, getActiveProfile, playbookOf, profileFor } from './brain.js';
+import { getConversation } from './conversations.js';
 import { getAgentSettings, type ConnectorDeps } from './connectors.js';
 import type { ServiceCtx } from './context.js';
 
@@ -26,15 +27,48 @@ export interface PlaygroundInput {
 }
 
 export async function runPlayground(ctx: ServiceCtx, deps: PlaygroundDeps, tenantId: string, input: PlaygroundInput) {
+  const profileRow = input.profileVersion
+    ? (await ctx.db.select().from(agentProfiles).where(and(eq(agentProfiles.tenantId, tenantId), eq(agentProfiles.version, input.profileVersion))))[0]
+    : await getActiveProfile(ctx.db, tenantId);
+  if (!profileRow) throw notFound('Versão do perfil');
+  return sandboxTurn(ctx, deps, tenantId, profileRow, input.history);
+}
+
+/**
+ * Copilot "Sugestão da IA": the same sandbox turn on the conversation's recent history
+ * (profile the conversation uses). Returns the text; nothing is sent or written.
+ */
+export async function suggestReply(ctx: ServiceCtx, deps: PlaygroundDeps, tenantId: string, conversationId: string) {
+  const conv = await getConversation(ctx, tenantId, conversationId);
+  const rows = await ctx.db
+    .select({ author: messages.author, direction: messages.direction, text: messages.text, transcription: messages.transcription })
+    .from(messages)
+    .where(and(eq(messages.tenantId, tenantId), eq(messages.conversationId, conv.id)))
+    .orderBy(desc(messages.createdAt), desc(messages.id))
+    .limit(20);
+  const history = rows
+    .reverse()
+    .map((m) => ({ role: m.direction === 'inbound' ? ('lead' as const) : ('ai' as const), text: (m.transcription ?? m.text ?? '').trim() }))
+    .filter((m) => m.text);
+  if (history.at(-1)?.role !== 'lead') return { suggestion: null, status: 'skipped' as const, skipReason: 'no_lead_message_to_answer' };
+  const profileRow = await profileFor(ctx.db, tenantId, conv.id);
+  if (!profileRow) throw notFound('Perfil do agente');
+  const r = await sandboxTurn(ctx, deps, tenantId, profileRow, history);
+  return { suggestion: r.replies.length ? r.replies.join('\n') : null, status: r.status, ...(r.skipReason ? { skipReason: r.skipReason } : {}) };
+}
+
+async function sandboxTurn(
+  ctx: ServiceCtx,
+  deps: PlaygroundDeps,
+  tenantId: string,
+  profileRow: { profile: unknown; version: number },
+  history: PlaygroundInput['history'],
+) {
   const [[tenant], raw] = await Promise.all([
     ctx.db.select({ tz: tenants.timezone, threshold: tenants.handoffThreshold }).from(tenants).where(eq(tenants.id, tenantId)),
     getAgentSettings(ctx, deps.connectors, tenantId),
   ]);
   if (!tenant) throw notFound('Tenant');
-  const profileRow = input.profileVersion
-    ? (await ctx.db.select().from(agentProfiles).where(and(eq(agentProfiles.tenantId, tenantId), eq(agentProfiles.version, input.profileVersion))))[0]
-    : await getActiveProfile(ctx.db, tenantId);
-  if (!profileRow) throw notFound('Versão do perfil');
 
   const settings = agentSettingsSchema.parse(raw);
   const apiKey = settings.anthropic.keySource === 'own' ? settings.anthropic.apiKey : deps.connectors.platform.anthropicApiKey;
@@ -66,7 +100,7 @@ export async function runPlayground(ctx: ServiceCtx, deps: PlaygroundDeps, tenan
       profileVersion: profileRow.version,
       playbook: playbook.map((p) => ({ content: p.content })),
       settings,
-      history: input.history,
+      history,
     },
   );
 }

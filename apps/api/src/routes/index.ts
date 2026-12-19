@@ -34,19 +34,21 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
     platform: { anthropicApiKey: deps.config.ANTHROPIC_API_KEY, metaGraphVersion: deps.config.META_GRAPH_VERSION },
   };
 
+  const playground = { connectors, platformVoyageKey: deps.config.VOYAGE_API_KEY, runner: deps.sandboxRunner };
+
   await app.register(
     async (v1) => {
       await v1.register(authRoutes, { ctx });
       await v1.register(userRoutes, { ctx });
       await v1.register(contactRoutes, { ctx });
       await v1.register(opportunityRoutes, { ctx });
-      await v1.register(conversationRoutes, { ctx });
+      await v1.register(conversationRoutes, { ctx, playground });
       await v1.register(handoffRoutes, { ctx });
       await v1.register(knowledgeRoutes, { ctx });
       await v1.register(integrationRoutes, { config: deps.config, ctx, connectors });
       await v1.register(onboardingRoutes, { ctx });
       await v1.register(instanceRoutes, { ctx });
-      await v1.register(brainRoutes, { ctx, playground: { connectors, platformVoyageKey: deps.config.VOYAGE_API_KEY, runner: deps.sandboxRunner } });
+      await v1.register(brainRoutes, { ctx, playground });
     },
     { prefix: API_PREFIX },
   );

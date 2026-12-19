@@ -146,7 +146,7 @@ export async function getConversation(ctx: Pick<ServiceCtx, 'db'>, tenantId: str
  * `closed` ends it. Taking over also makes the human the owner of the open opportunity.
  */
 /** The open (non-terminal) opportunity of a contact, most recent first. */
-async function openOpportunityOf(db: ServiceCtx['db'], tenantId: string, contactId: string) {
+export async function openOpportunityOf(db: ServiceCtx['db'], tenantId: string, contactId: string) {
   const [opp] = await db
     .select()
     .from(opportunities)

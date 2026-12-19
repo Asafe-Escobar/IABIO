@@ -51,3 +51,27 @@ describe('POST /v1/brain/playground (Testar o agente)', () => {
     expect(res.statusCode).toBe(403);
   });
 });
+
+describe('inbox: manual handoff and copilot suggestion', () => {
+  it('suggestion answers the last lead message without sending; handoff silences the AI', async () => {
+    const { recordInbound } = await import('../src/services/conversations.js');
+    const { sql } = await import('@crm/db');
+    const inst = '00000000-0000-4000-8000-0000000000b2';
+    await env.db.execute(sql`insert into whatsapp_instances (id, tenant_id, status) values (${inst}, ${env.tenantId}, 'CONNECTED')`);
+    const c = await recordInbound(env.ctx, env.tenantId, { instanceId: 'i', messageId: 'pg-1', fromPhone: '+5585911112222', timestamp: new Date().toISOString(), type: 'text', text: 'Quanto custa?', raw: {} }, inst);
+    const before = (await env.db.select().from(messages)).length;
+
+    const s = await env.app.inject({ method: 'POST', url: `/v1/conversations/${c.conversationId}/suggestion`, headers: env.admin.auth });
+    expect(s.json()).toEqual({ suggestion: 'Oi! Em que posso ajudar?', status: 'replied' });
+    expect(calls.at(-1)![1].history).toEqual([{ role: 'lead', text: 'Quanto custa?' }]);
+    expect((await env.db.select().from(messages)).length).toBe(before);
+
+    const h = await env.app.inject({ method: 'POST', url: `/v1/conversations/${c.conversationId}/handoff`, headers: env.admin.auth, payload: {} });
+    expect(h.statusCode).toBe(200);
+    expect(h.json()).toMatchObject({ created: true, handoff: { reason: 'manual_takeover', conversationId: c.conversationId } });
+    const again = await env.app.inject({ method: 'POST', url: `/v1/conversations/${c.conversationId}/handoff`, headers: env.admin.auth, payload: {} });
+    expect(again.json().created).toBe(false);
+    const conv = (await env.app.inject({ url: `/v1/conversations/${c.conversationId}`, headers: env.admin.auth })).json();
+    expect(conv.status).toBe('human');
+  });
+});

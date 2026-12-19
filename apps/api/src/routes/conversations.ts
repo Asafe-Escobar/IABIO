@@ -1,13 +1,49 @@
 import { CONVERSATION_STATUSES } from '@crm/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { conversationDto, conversationListItemDto, idParam, messageDto, page, pagination } from '../schemas.js';
+import { conversationDto, conversationListItemDto, handoffDto, idParam, messageDto, page, pagination } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
+import { manualHandoff } from '../services/handoffs.js';
+import { suggestReply, type PlaygroundDeps } from '../services/playground.js';
 import { conversationCounts, getConversation, listConversations, listMessages, sendHumanMessage, setConversationStatus } from '../services/conversations.js';
 import { logAccess } from '../services/access-logs.js';
 import { accessClient, authErrors, bearer } from './common.js';
 
-export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app, { ctx }) => {
+export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; playground: PlaygroundDeps }> = async (app, { ctx, playground }) => {
+  app.post(
+    '/conversations/:id/handoff',
+    {
+      preHandler: app.authenticate,
+      schema: {
+        tags: ['conversations'],
+        security: bearer,
+        description: 'Transferir para atendente: cria o handoff (motivo manual_takeover) e silencia a IA. Idempotente enquanto houver um pendente.',
+        params: idParam,
+        body: z.object({ summary: z.string().trim().max(2000).optional() }).default({}),
+        response: { 200: z.object({ handoff: handoffDto, created: z.boolean() }), ...authErrors },
+      },
+    },
+    async (req) => manualHandoff(ctx, req.user.tenantId, req.params.id, req.body.summary),
+  );
+
+  app.post(
+    '/conversations/:id/suggestion',
+    {
+      preHandler: app.authenticate,
+      schema: {
+        tags: ['conversations'],
+        security: bearer,
+        description: 'Sugestão da IA (copiloto): gera a resposta para a última mensagem do lead, sem enviar nem gravar.',
+        params: idParam,
+        response: {
+          200: z.object({ suggestion: z.string().nullable(), status: z.enum(['replied', 'handoff', 'skipped']), skipReason: z.string().optional() }),
+          ...authErrors,
+        },
+      },
+    },
+    async (req) => suggestReply(ctx, playground, req.user.tenantId, req.params.id),
+  );
+
   const meta = { tags: ['conversations'], security: bearer };
 
   app.get(
