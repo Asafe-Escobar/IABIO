@@ -4,9 +4,10 @@
  * - at most 2 attempts in any 72 h window;
  * - only between 08:00 and 20:00 in the tenant's timezone;
  * - never for opted-out contacts, nor when the instance has `followups_paused`;
+ * - never while a human owns the conversation (after handoff the AI stays silent, section 9);
  * - not for opportunities in terminal stages.
  */
-import { isTerminalStage, MAX_FOLLOWUP_ATTEMPTS, type PipelineStage } from '../enums.js';
+import { isTerminalStage, MAX_FOLLOWUP_ATTEMPTS, type ConversationStatus, type PipelineStage } from '../enums.js';
 import { DEFAULT_TIMEZONE } from '../types.js';
 import { DEFAULT_ALLOWED_WINDOW, isWithinAllowedHours, nextAllowedTime, type AllowedWindow } from './hours.js';
 
@@ -15,6 +16,8 @@ export const FOLLOWUP_WINDOW_HOURS = 72;
 export const FOLLOWUP_BLOCK_REASONS = [
   'opted_out',
   'followups_paused',
+  'human_owned',
+  'conversation_closed',
   'lead_never_replied',
   'terminal_stage',
   'max_attempts_reached',
@@ -27,6 +30,8 @@ export interface FollowupPolicyInput {
   dueAt: Date;
   contact: { optedOut: boolean };
   instance: { followupsPaused: boolean };
+  /** `conversations.status`; 'human' and 'closed' block AI follow-ups. */
+  conversationStatus?: ConversationStatus;
   /** Number of inbound messages from the lead in this conversation (>= 1 required). */
   leadInboundCount: number;
   /** Send/schedule times of other follow-ups (sent or pending, not cancelled) for this opportunity. */
@@ -67,6 +72,8 @@ function maxInSlidingWindow(others: readonly number[], due: number, windowMs: nu
 export function evaluateFollowup(input: FollowupPolicyInput): FollowupDecision {
   if (input.contact.optedOut) return { allowed: false, reason: 'opted_out' };
   if (input.instance.followupsPaused) return { allowed: false, reason: 'followups_paused' };
+  if (input.conversationStatus === 'human') return { allowed: false, reason: 'human_owned' };
+  if (input.conversationStatus === 'closed') return { allowed: false, reason: 'conversation_closed' };
   if (input.leadInboundCount < 1) return { allowed: false, reason: 'lead_never_replied' };
   if (input.stage && isTerminalStage(input.stage)) return { allowed: false, reason: 'terminal_stage' };
 

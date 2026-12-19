@@ -3,6 +3,8 @@ import {
   ATTRIBUTION_SOURCES,
   CONSENT_SOURCES,
   CONVERSATION_ACCESS_ACTIONS,
+  DATA_SUBJECT_REQUEST_STATUSES,
+  DATA_SUBJECT_REQUEST_TYPES,
   CONVERSATION_STATUSES,
   CONVERSION_EVENT_NAMES,
   CONVERSION_PLATFORMS,
@@ -44,3 +46,5 @@ export const conversionPlatformEnum = pgEnum('conversion_platform', CONVERSION_P
 export const conversionEventNameEnum = pgEnum('conversion_event_name', CONVERSION_EVENT_NAMES);
 export const conversionStatusEnum = pgEnum('conversion_status', CONVERSION_STATUSES);
 export const conversationAccessActionEnum = pgEnum('conversation_access_action', CONVERSATION_ACCESS_ACTIONS);
+export const dataSubjectRequestTypeEnum = pgEnum('data_subject_request_type', DATA_SUBJECT_REQUEST_TYPES);
+export const dataSubjectRequestStatusEnum = pgEnum('data_subject_request_status', DATA_SUBJECT_REQUEST_STATUSES);

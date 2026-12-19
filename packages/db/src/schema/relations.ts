@@ -112,6 +112,7 @@ export const conversionEventsRelations = relations(conversionEvents, ({ one }) =
 }));
 
 export const conversationAccessLogsRelations = relations(conversationAccessLogs, ({ one }) => ({
+  // No FK on conversation_id (the audit outlives erasure): the conversation may be gone.
   conversation: one(conversations, { fields: [conversationAccessLogs.conversationId], references: [conversations.id] }),
   user: one(users, { fields: [conversationAccessLogs.userId], references: [users.id] }),
 }));

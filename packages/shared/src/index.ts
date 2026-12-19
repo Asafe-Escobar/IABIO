@@ -6,3 +6,4 @@ export * from './logger.js';
 export * from './scrub.js';
 export * from './optout.js';
 export * from './rules/index.js';
+export * from './hash.js';

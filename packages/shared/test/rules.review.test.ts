@@ -172,7 +172,7 @@ describe('follow-up policy (§3.1.3)', () => {
 
   // [m] Finding: after handoff the AI must stay silent (§9); an AI follow-up scheduled earlier
   // is still allowed when the conversation is with a human. Policy has no input for it.
-  it.fails('blocks AI follow-ups when the conversation is owned by a human', () => {
+  it('blocks AI follow-ups when the conversation is owned by a human', () => {
     const r = evaluateFollowup({ ...base, conversationStatus: 'human' } as Parameters<typeof evaluateFollowup>[0]);
     expect(r.allowed).toBe(false);
   });

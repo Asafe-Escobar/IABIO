@@ -245,3 +245,33 @@ describe('follow-up policy (section 3.1)', () => {
     expect(evaluateFollowup({ ...base, dueAt: sp('2026-12-18T08:00:00') })).toEqual({ allowed: true });
   });
 });
+
+describe('review follow-ups', () => {
+  const due = sp('2026-12-18T10:00:00');
+  const base: FollowupPolicyInput = {
+    dueAt: due,
+    contact: { optedOut: false },
+    instance: { followupsPaused: false },
+    leadInboundCount: 1,
+    otherFollowupTimes: [],
+    timezone: SP,
+  };
+
+  it('blocks AI follow-ups on human-owned or closed conversations', () => {
+    expect(evaluateFollowup({ ...base, conversationStatus: 'human' })).toMatchObject({ reason: 'human_owned' });
+    expect(evaluateFollowup({ ...base, conversationStatus: 'closed' })).toMatchObject({ reason: 'conversation_closed' });
+    expect(evaluateFollowup({ ...base, conversationStatus: 'ai' })).toEqual({ allowed: true });
+    expect(evaluateFollowup({ ...base, conversationStatus: 'human', contact: { optedOut: true } })).toMatchObject({
+      reason: 'opted_out',
+    });
+  });
+
+  it('flags throttle that floors a ceiling to zero', () => {
+    const since = new Date('2026-12-01T00:00:00Z');
+    const l = getRampLimits({ connectedSince: since, now: since, throttleFactor: 0.1 }); // 20*0.1=2, 4*0.1=0.4→0
+    expect(l.maxMessagesPerMinute).toBe(0);
+    expect(l.throttledToZero).toBe(true);
+    expect(getRampLimits({ connectedSince: since, now: since }).throttledToZero).toBe(false);
+    expect(getRampLimits({ connectedSince: null, now: since }).throttledToZero).toBe(false);
+  });
+});

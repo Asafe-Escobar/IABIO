@@ -257,3 +257,27 @@ describe('conversation_access_logs', () => {
     ).toMatch(/conversation_access_logs_(user|conversation)_fk/);
   });
 });
+
+describe('data_subject_requests', () => {
+  it('survives the erasure of the contact it refers to', async () => {
+    const { dataSubjectRequests } = await import('../src/schema/tables.js');
+    const { hashPhoneE164 } = await import('@crm/shared');
+    const phone = '+5511912340000';
+    const [c] = await t.db.insert(contacts).values({ tenantId: tenantA, phoneE164: phone }).returning();
+    const [req] = await t.db
+      .insert(dataSubjectRequests)
+      .values({ tenantId: tenantA, contactId: c!.id, phoneHash: hashPhoneE164(phone), requestType: 'erasure' })
+      .returning();
+    expect(
+      await pgError(t.db.update(dataSubjectRequests).set({ status: 'completed' }).where(eq(dataSubjectRequests.id, req!.id))),
+    ).toMatch(/data_subject_requests_executed_at/);
+    await t.db.delete(contacts).where(eq(contacts.id, c!.id));
+    await t.db
+      .update(dataSubjectRequests)
+      .set({ status: 'completed', executedAt: new Date() })
+      .where(eq(dataSubjectRequests.id, req!.id));
+    const [row] = await t.db.select().from(dataSubjectRequests).where(eq(dataSubjectRequests.id, req!.id));
+    expect(row!.status).toBe('completed');
+    expect(row!.contactId).toBe(c!.id);
+  });
+});

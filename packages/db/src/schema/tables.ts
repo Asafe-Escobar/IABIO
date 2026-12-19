@@ -34,6 +34,8 @@ import {
   attributionSourceEnum,
   consentSourceEnum,
   conversationAccessActionEnum,
+  dataSubjectRequestStatusEnum,
+  dataSubjectRequestTypeEnum,
   conversationStatusEnum,
   conversionEventNameEnum,
   conversionPlatformEnum,
@@ -378,8 +380,12 @@ export const qualifications = pgTable('qualifications', {
 ]);
 
 /**
- * LGPD access log (section 11): who opened/exported/took over a conversation.
- * Insert-only by convention; rows go away with the conversation (retention job / erasure).
+ * LGPD access log (section 11): who opened/exported/took over/deleted a conversation.
+ * Append-only: UPDATE is rejected by trigger `conversation_access_logs_append_only`.
+ * `conversation_id` deliberately has no foreign key, so the trail (including the
+ * 'delete' row) survives the erasure of the conversation/contact. Write it with the
+ * tenant from the authenticated context only.
+ * `user_id` → users has no ON DELETE: users are deactivated (`active = false`), not deleted.
  */
 export const conversationAccessLogs = pgTable('conversation_access_logs', {
   id: id(),
@@ -396,13 +402,36 @@ export const conversationAccessLogs = pgTable('conversation_access_logs', {
     columns: [t.tenantId, t.userId],
     foreignColumns: [users.tenantId, users.id],
   }),
-  foreignKey({
-    name: 'conversation_access_logs_conversation_fk',
-    columns: [t.tenantId, t.conversationId],
-    foreignColumns: [conversations.tenantId, conversations.id],
-  }).onDelete('cascade'),
   index('conversation_access_logs_conversation_idx').on(t.tenantId, t.conversationId, t.createdAt),
   index('conversation_access_logs_user_idx').on(t.tenantId, t.userId, t.createdAt),
+]);
+
+/**
+ * LGPD data subject requests (erasure, access…). Survives the erasure it records:
+ * `contact_id` has no foreign key and the phone is kept only as a SHA-256 hash
+ * (`hashPhoneE164` from @crm/shared).
+ */
+export const dataSubjectRequests = pgTable('data_subject_requests', {
+  id: id(),
+  tenantId: tenantId(),
+  contactId: uuid('contact_id'),
+  phoneHash: text('phone_hash'),
+  requestType: dataSubjectRequestTypeEnum('request_type').notNull(),
+  status: dataSubjectRequestStatusEnum('status').notNull().default('pending'),
+  requestedByUserId: uuid('requested_by_user_id'),
+  requestedAt: tstz('requested_at').notNull().defaultNow(),
+  executedAt: tstz('executed_at'),
+  notes: text('notes'),
+  ...timestamps(),
+}, (t) => [
+  foreignKey({
+    name: 'data_subject_requests_requested_by_fk',
+    columns: [t.tenantId, t.requestedByUserId],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  index('data_subject_requests_tenant_status_idx').on(t.tenantId, t.status, t.requestedAt),
+  index('data_subject_requests_tenant_contact_idx').on(t.tenantId, t.contactId),
+  check('data_subject_requests_executed_at', sql`${t.status} <> 'completed' or ${t.executedAt} is not null`),
 ]);
 
 // ---------------------------------------------------------------------------

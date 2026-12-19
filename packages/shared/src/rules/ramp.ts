@@ -42,7 +42,10 @@ export interface RampInput {
   /** `whatsapp_instances.connected_since`; null = not connected (no sending). */
   connectedSince: Date | null;
   now: Date;
-  /** `whatsapp_instances.throttle_factor`, 0 < f <= 1 (default 1). */
+  /**
+   * `whatsapp_instances.throttle_factor`, 0 < f <= 1 (default 1). Clamped to [0, 1];
+   * small factors can floor a ceiling to 0 (see `throttledToZero`).
+   */
   throttleFactor?: number;
   /** Any Number Guard alert in the lookback period (blocks tiers with `requiresNoAlerts`). */
   hasRecentAlerts?: boolean;
@@ -57,6 +60,11 @@ export interface RampLimits {
   maxMessagesPerMinute: number;
   /** New conversations/day above which the router prefers another number (60% of ceiling). */
   routingNewConversationsPerDay: number;
+  /**
+   * Connected, but throttle_factor rounded a ceiling down to 0: the number is
+   * silently stopped. The Number Guard should record it in instance_health_events.
+   */
+  throttledToZero: boolean;
 }
 
 const DAY_MS = 86_400_000;
@@ -78,7 +86,14 @@ function clampThrottle(f: number | undefined): number {
 export function getRampLimits(input: RampInput, config: RampConfig = DEFAULT_RAMP): RampLimits {
   assertConfig(config);
   if (!input.connectedSince) {
-    return { tierIndex: -1, daysConnected: 0, maxNewConversationsPerDay: 0, maxMessagesPerMinute: 0, routingNewConversationsPerDay: 0 };
+    return {
+      tierIndex: -1,
+      daysConnected: 0,
+      maxNewConversationsPerDay: 0,
+      maxMessagesPerMinute: 0,
+      routingNewConversationsPerDay: 0,
+      throttledToZero: false,
+    };
   }
   const daysConnected = Math.max(0, Math.floor((input.now.getTime() - input.connectedSince.getTime()) / DAY_MS));
   let tierIndex = 0;
@@ -95,6 +110,7 @@ export function getRampLimits(input: RampInput, config: RampConfig = DEFAULT_RAM
     maxNewConversationsPerDay,
     maxMessagesPerMinute,
     routingNewConversationsPerDay: Math.floor(maxNewConversationsPerDay * config.routingThreshold),
+    throttledToZero: maxNewConversationsPerDay === 0 || maxMessagesPerMinute === 0,
   };
 }
 

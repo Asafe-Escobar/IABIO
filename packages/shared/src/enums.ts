@@ -196,5 +196,12 @@ export const CONVERSATION_ACCESS_ACTIONS = [
 ] as const;
 export type ConversationAccessAction = (typeof CONVERSATION_ACCESS_ACTIONS)[number];
 
+/** LGPD data subject requests (section 11). */
+export const DATA_SUBJECT_REQUEST_TYPES = ['erasure', 'access', 'rectification', 'opt_out'] as const;
+export type DataSubjectRequestType = (typeof DATA_SUBJECT_REQUEST_TYPES)[number];
+
+export const DATA_SUBJECT_REQUEST_STATUSES = ['pending', 'completed', 'rejected'] as const;
+export type DataSubjectRequestStatus = (typeof DATA_SUBJECT_REQUEST_STATUSES)[number];
+
 /** Opt-out keywords (section 3.1 item 4). Compare against normalized text. */
 export const OPT_OUT_KEYWORDS = ['parar', 'sair', 'não quero', 'pare', 'remover'] as const;

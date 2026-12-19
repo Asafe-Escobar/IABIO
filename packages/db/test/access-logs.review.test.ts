@@ -49,7 +49,7 @@ describe('conversation_access_logs', () => {
   });
 
   // [m] Audit log should be append-only: today rows can be rewritten (user, action) silently.
-  it.fails('rows cannot be updated (append-only audit)', async () => {
+  it('rows cannot be updated (append-only audit)', async () => {
     const { conversationId } = await conv();
     const [row] = await t.db.insert(conversationAccessLogs).values({ tenantId: A, userId: adminA, conversationId, action: 'view' }).returning();
     expect(
@@ -59,7 +59,7 @@ describe('conversation_access_logs', () => {
 
   // [m] LGPD erasure of the contact cascades and wipes the log of who accessed/deleted it,
   // including the 'delete' action itself: no evidence that the erasure request was fulfilled.
-  it.fails('erasing a contact keeps an audit trail of the erasure', async () => {
+  it('erasing a contact keeps an audit trail of the erasure', async () => {
     const { contactId, conversationId } = await conv();
     await t.db.insert(conversationAccessLogs).values({ tenantId: A, userId: adminA, conversationId, action: 'delete' });
     await t.db.delete(contacts).where(eq(contacts.id, contactId));

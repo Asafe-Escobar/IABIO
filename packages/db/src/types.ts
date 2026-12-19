@@ -39,3 +39,5 @@ export type ConversionEventRow = InferSelectModel<typeof t.conversionEvents>;
 export type NewConversionEventRow = InferInsertModel<typeof t.conversionEvents>;
 export type ConversationAccessLog = InferSelectModel<typeof t.conversationAccessLogs>;
 export type NewConversationAccessLog = InferInsertModel<typeof t.conversationAccessLogs>;
+export type DataSubjectRequest = InferSelectModel<typeof t.dataSubjectRequests>;
+export type NewDataSubjectRequest = InferInsertModel<typeof t.dataSubjectRequests>;
