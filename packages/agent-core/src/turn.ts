@@ -57,6 +57,8 @@ export interface TurnDeps {
   includeImages?: boolean;
   /** Tenant MCP servers; only enabled tools are passed (allowlist). */
   mcpServers?: readonly McpServerSetting[];
+  /** Handoff reasons the tenant turned off (`disabledHandoffReasons`). */
+  disabledHandoffs?: ReadonlySet<HandoffReason>;
 }
 
 export interface ToolCallLog {
@@ -220,6 +222,7 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
     profile,
     handoffThreshold: ctx.tenant.handoffThreshold,
     state,
+    ...(deps.disabledHandoffs ? { disabledHandoffs: deps.disabledHandoffs } : {}),
   };
   // Append-only within the turn: every response is pushed back unchanged (thinking blocks included).
   const messages: BetaParam[] = [...request.messages];
@@ -339,12 +342,13 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
     }
 
     if (approved) {
-      const handoff = draft.output.handoff
-        ? { reason: draft.output.handoff.reason, summary: draft.output.handoff.summary }
+      const outHandoff = draft.output.handoff && !deps.disabledHandoffs?.has(draft.output.handoff.reason) ? draft.output.handoff : undefined;
+      const handoff = outHandoff
+        ? { reason: outHandoff.reason, summary: outHandoff.summary }
         : state.handoff;
       if (handoff) {
         // A model-written summary is better for the attendant than the automatic one.
-        const merged = state.handoff && draft.output.handoff ? { ...state.handoff, summary: draft.output.handoff.summary } : handoff;
+        const merged = state.handoff && outHandoff ? { ...state.handoff, summary: outHandoff.summary } : handoff;
         return result({ status: 'handoff', replies: draft.output.messages, handoff: merged, reviewerVerdict: 'approved', attempts });
       }
       return result({ status: 'replied', replies: draft.output.messages, reviewerVerdict: 'approved', attempts });

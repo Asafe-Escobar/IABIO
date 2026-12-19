@@ -4,6 +4,7 @@ import {
   agentSettingsSchema,
   buildMcpParts,
   canRunAgent,
+  disabledHandoffReasons,
   mcpServerName,
   modelSettingsFrom,
   runTurn,
@@ -11,7 +12,7 @@ import {
   type ClaudeClient,
   type McpServerSetting,
 } from '../src/index.js';
-import { approve, FakeAgentApi, FakeAnthropic, FakeEmbedder, finalResponse, jsonResponse, makeContext } from '../src/testing/index.js';
+import { approve, FakeAgentApi, FakeAnthropic, FakeEmbedder, finalResponse, jsonResponse, makeContext, toolUseResponse } from '../src/testing/index.js';
 
 const settings = (over: Record<string, unknown> = {}) =>
   agentSettingsSchema.parse({ aiEnabled: true, anthropic: { keySource: 'platform' }, mcpServers: [], ...over });
@@ -119,5 +120,22 @@ describe('testAnthropicConnection', () => {
     expect(await testAnthropicConnection({ model: 'claude-x', client: throwing(nf) })).toMatchObject({ error: 'model_not_found' });
     const net = new Anthropic.APIConnectionError({ message: 'down' });
     expect(await testAnthropicConnection({ model: 'claude-x', client: throwing(net) })).toMatchObject({ error: 'network' });
+  });
+});
+
+describe('tenant handoff triggers', () => {
+  it('a disabled reason is refused to the model and ignored in the output; the score still hands off', async () => {
+    const disabled = disabledHandoffReasons(settings({ handoffTriggers: { complaint_or_sensitive: false } }));
+    expect([...disabled]).toEqual(['complaint_or_sensitive']);
+
+    const client = new FakeAnthropic()
+      .queueTurn(toolUseResponse([{ name: 'handoff_to_human', input: { reason: 'complaint_or_sensitive', summary: 'reclamou' } }]))
+      .queueTurn(finalResponse({ messages: ['Sinto muito! Me conta o que houve?'], handoff: { reason: 'complaint_or_sensitive', summary: 'x' } }))
+      .queueFast(approve());
+    const api = new FakeAgentApi(makeContext());
+    const res = await runTurn({ client, api, embedder: new FakeEmbedder(8), disabledHandoffs: disabled }, api.context);
+    expect(res.status).toBe('replied');
+    expect(res.handoff).toBeUndefined();
+    expect(JSON.stringify(client.betaRequests[1]!.messages)).toContain('desativou a passagem');
   });
 });
