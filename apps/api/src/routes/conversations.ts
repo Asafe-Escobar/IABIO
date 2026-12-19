@@ -58,7 +58,7 @@ export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = as
         ...meta,
         description: 'Mensagens em ordem cronológica. Paginação para trás com `before` (createdAt da mais antiga recebida).',
         params: idParam,
-        querystring: z.object({ limit: pagination.shape.limit, before: z.coerce.date().optional() }),
+        querystring: z.object({ limit: pagination.shape.limit, before: z.iso.datetime({ offset: true }).transform((s) => new Date(s)).optional() }),
         response: { 200: z.object({ items: z.array(messageDto) }), ...authErrors },
       },
     },

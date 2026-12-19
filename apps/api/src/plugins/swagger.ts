@@ -18,6 +18,7 @@ export const swaggerPlugin = fp<{ exposeUi: boolean }>(
           { name: 'handoffs' },
           { name: 'knowledge' },
           { name: 'users' },
+          { name: 'integrations', description: 'Configuração de Meta / Google Ads do tenant' },
           { name: 'webhooks', description: 'Entrada de leads de formulário (Meta / Google)' },
           { name: 'internal', description: 'Somente rede interna; auth por INTERNAL_API_TOKEN' },
         ],
