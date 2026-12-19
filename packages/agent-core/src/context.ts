@@ -9,7 +9,7 @@
  * Nothing volatile goes into 1–3.
  */
 import type Anthropic from '@anthropic-ai/sdk';
-import { messageText, type ContextMessage, type ConversationContext, type ExampleHit } from './ports.js';
+import { messageText, type ContextMessage, type ConversationContext, type ExampleHit, type TurnContext } from './ports.js';
 import type { AgentProfile } from './profile.js';
 import type { PromptSet } from './prompts/index.js';
 import { TOOL_DEFINITIONS } from './tools.js';
@@ -26,7 +26,7 @@ export interface TurnRequestParts {
 }
 
 export interface BuildContextInput {
-  ctx: ConversationContext;
+  ctx: TurnContext;
   profile: AgentProfile;
   prompts: PromptSet;
   now: Date;
@@ -132,14 +132,17 @@ export function buildTurnSystemMessage(input: BuildContextInput): string {
   if (missing.length) lines.push(`Ainda falta saber: ${missing.map((f) => `${f} (${labels.get(f) ?? f})`).join(', ')}.`);
 
   if (ctx.contact.memories.length) {
-    lines.push('Memória do lead (de conversas anteriores; não pergunte de novo):');
+    lines.push('Memória do lead (de conversas anteriores; não pergunte de novo):', '<memoria_do_lead>');
     for (const m of ctx.contact.memories) lines.push(`- ${m.key}: ${m.value}`);
+    lines.push('</memoria_do_lead>');
   }
 
   const a = opp.attribution;
   if (a && (a.source || a.campaign || a.adHeadline || a.adBody)) {
-    const ad = [a.adHeadline && `"${a.adHeadline}"`, a.adBody && `texto: "${a.adBody}"`].filter(Boolean).join(', ');
-    lines.push(`Origem: ${[a.source, a.campaign && `campanha ${a.campaign}`, ad && `anúncio ${ad}`].filter(Boolean).join('; ')}.`);
+    lines.push(`Origem: ${[a.source, a.campaign && `campanha ${a.campaign}`].filter(Boolean).join('; ') || 'anúncio'}.`);
+    if (a.adHeadline || a.adBody) {
+      lines.push('O lead chegou por este anúncio:', '<anuncio>', [a.adHeadline, a.adBody].filter(Boolean).join('\n'), '</anuncio>');
+    }
   }
 
   const signals: string[] = [];

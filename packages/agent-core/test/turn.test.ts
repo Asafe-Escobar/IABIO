@@ -98,9 +98,9 @@ describe('runTurn', () => {
     const { client, api, deps } = setup();
     client
       .queueTurn(
-        finalResponse({ messages: ['Custa R$ 500.'] }),
-        finalResponse({ messages: ['Custa uns R$ 500.'] }),
-        finalResponse({ messages: ['Acho que R$ 500.'] }),
+        finalResponse({ messages: ['Esse é o melhor tratamento do mercado.'] }),
+        finalResponse({ messages: ['Garanto que o resultado fica perfeito.'] }),
+        finalResponse({ messages: ['Resultado garantido, pode confiar.'] }),
       )
       .queueFast(reject('preço não está no conhecimento', 'unsupported_price_or_policy'), reject('ainda inventando preço'), reject('de novo'));
 
@@ -248,13 +248,14 @@ describe('processTurn (message.received -> turn -> enqueued replies)', () => {
       {
         conversationId: api.context.conversation.id,
         messages: ['Oi Maria! Sou a Ana, assistente virtual da Clínica Sorriso.', 'Me conta o que você procura?'],
-        dedupeKey: replyDedupeKey('wa_m1'),
+        dedupeKey: replyDedupeKey("wa_m1"),
+        triggerMessageId: "m1",
       },
     ]);
     expect(api.runs).toHaveLength(1);
     expect(api.runs[0]).toMatchObject({ status: 'replied', promptVersion: 'v1', brainVersion: 1, agentProfileVersion: 1, reviewerVerdict: 'approved', triggerMessageId: 'm1' });
     expect(api.runs[0]!.inputTokens).toBeGreaterThan(0);
-    expect(out.memory).toEqual({ contactId: api.context.contact.id, opportunityId: api.context.opportunity.id, upToMessageId: 'm1' });
+    expect(out.memory).toEqual({ contactId: api.context.contact.id, opportunityId: api.context.opportunity!.id, upToMessageId: 'm1' });
   });
 
   it('skips when a newer lead message arrived (debounce)', async () => {
@@ -285,7 +286,7 @@ describe('processTurn (message.received -> turn -> enqueued replies)', () => {
     expect(out.status).toBe('handoff');
     expect(api.sent).toHaveLength(1);
     expect(api.handoffs).toEqual([
-      { opportunityId: api.context.opportunity.id, conversationId: api.context.conversation.id, reason: 'complaint_or_sensitive', summary: 'Reclamação.' },
+      { opportunityId: api.context.opportunity!.id, conversationId: api.context.conversation.id, reason: 'complaint_or_sensitive', summary: 'Reclamação.' },
     ]);
     expect(api.runs[0]!.status).toBe('handoff');
   });

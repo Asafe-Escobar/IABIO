@@ -12,7 +12,7 @@ import {
   type AgentApi,
   type AgentRunRecord,
   type ContextMessage,
-  type ConversationContext,
+  type TurnContext,
 } from './ports.js';
 import { extractLeadMemory, messagesToSummarize, RECENT_MESSAGES, summarizeConversation } from './memory.js';
 import { parseAgentProfile } from './profile.js';
@@ -39,7 +39,7 @@ export interface ProcessTurnOutcome {
 export const replyDedupeKey = (waMessageId: string) => `turn__${waMessageId}`;
 
 function runRecord(
-  ctx: ConversationContext,
+  ctx: TurnContext,
   input: ProcessTurnInput,
   trigger: ContextMessage,
   turn: TurnResult,
@@ -70,7 +70,9 @@ function runRecord(
 }
 
 export async function processTurn(deps: TurnDeps, input: ProcessTurnInput): Promise<ProcessTurnOutcome> {
-  const ctx = await deps.api.getContext(input.tenantId, input.conversationId);
+  const context = await deps.api.getContext(input.tenantId, input.conversationId);
+  if (!context.opportunity) return { status: 'skipped', skipReason: 'contact has no opportunity' };
+  const ctx = context as TurnContext;
   if (ctx.conversation.status !== 'ai') return { status: 'skipped', skipReason: `conversation is ${ctx.conversation.status}` };
   // Debounce: a newer lead message has its own job, which will answer the whole burst.
   const trigger = [...ctx.messages].reverse().find((m) => m.direction === 'inbound');
@@ -87,6 +89,7 @@ export async function processTurn(deps: TurnDeps, input: ProcessTurnInput): Prom
       const sent = await deps.api.sendReplies(input.tenantId, input.conversationId, {
         messages: turn.replies,
         dedupeKey: replyDedupeKey(input.waMessageId),
+        triggerMessageId: trigger.id,
       });
       messageIds = sent.messageIds;
     } catch (err) {
@@ -137,6 +140,7 @@ export async function processMemory(
 ): Promise<MemoryOutcome> {
   const settings = { ...DEFAULT_MODEL_SETTINGS, ...deps.settings };
   const ctx = await deps.api.getContext(input.tenantId, input.conversationId);
+  if (!ctx.opportunity) return { memoriesSaved: 0, qualificationsSaved: 0, summarized: false, costUsd: 0 };
   const profile = parseAgentProfile(ctx.tenant.profile);
   const prompts = getPrompts(selectPromptVersion(ctx.conversation.id, ctx.tenant.promptRolloutPercent));
   let cost = 0;

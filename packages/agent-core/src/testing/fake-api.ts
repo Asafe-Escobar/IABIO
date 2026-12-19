@@ -6,6 +6,7 @@ import {
   type AgentRunRecord,
   type ContextMessage,
   type ConversationContext,
+  type TurnContext,
   type ExampleHit,
   type HandoffRequest,
   type KnowledgeHit,
@@ -42,13 +43,13 @@ export function msg(
 export function makeContext(overrides: {
   messages?: ContextMessage[];
   conversation?: Partial<ConversationContext['conversation']>;
-  opportunity?: Partial<ConversationContext['opportunity']>;
+  opportunity?: Partial<TurnContext['opportunity']>;
   contact?: Partial<ConversationContext['contact']>;
   tenant?: Partial<ConversationContext['tenant']>;
   brain?: Partial<ConversationContext['brain']>;
   signals?: Partial<ConversationContext['signals']>;
   latestInboundMessageId?: string | null;
-} = {}): ConversationContext {
+} = {}): TurnContext {
   const messages = overrides.messages ?? [msg('m1', 'inbound', 'Oi, vi o anúncio de vocês. Quanto custa?')];
   const lastInbound = [...messages].reverse().find((m) => m.direction === 'inbound');
   return conversationContextSchema.parse({
@@ -89,7 +90,7 @@ export function makeContext(overrides: {
     messages,
     latestInboundMessageId: overrides.latestInboundMessageId === undefined ? (lastInbound?.id ?? null) : overrides.latestInboundMessageId,
     signals: { firstMessage: true, ...overrides.signals },
-  });
+  }) as TurnContext;
 }
 
 export class FakeAgentApi implements AgentApi {

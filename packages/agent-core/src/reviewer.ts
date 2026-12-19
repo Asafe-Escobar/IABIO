@@ -66,5 +66,10 @@ export async function reviewDraft(client: ClaudeClient, prompts: PromptSet, inpu
     return { approved: false, category: 'none', reason: `revisor não concluiu (${res.stop_reason})`, usage, model: res.model };
   }
   const text = res.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text ?? '';
-  return { ...reviewFormat.parse(text), usage, model: res.model };
+  try {
+    return { ...reviewFormat.parse(text), usage, model: res.model };
+  } catch {
+    // Unparseable verdict: treat as a rejection (retry/handoff), never as an approval or a crash.
+    return { approved: false, category: 'none', reason: 'revisor devolveu um veredito inválido', usage, model: res.model };
+  }
 }

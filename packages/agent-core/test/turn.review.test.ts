@@ -21,7 +21,7 @@ describe('prices only from the knowledge base', () => {
   // §2 makes this a hard limit, so it needs a deterministic check: every money amount (R$ / reais /
   // "x vezes de") in the draft must appear in the knowledge hits of the turn; otherwise reject
   // before calling the reviewer (output.ts deterministicReview receiving state.knowledgeHits).
-  it.fails('a price not found in the consulted knowledge is never sent, even if the reviewer approves', async () => {
+  it('a price not found in the consulted knowledge is never sent, even if the reviewer approves', async () => {
     const { client, api, deps } = setup();
     api.knowledge = [];
     client
@@ -59,7 +59,7 @@ describe('cached blocks', () => {
 
   // [n] prompts/v1.ts says the per-turn system message arrives "Antes da mensagem mais recente do
   // lead", but context.ts puts it after (as docs/agent-brain.md §4 says). Fix the prompt text.
-  it.fails('prompt text describes the turn message position correctly', () => {
+  it('prompt text describes the turn message position correctly', () => {
     const ctx = makeContext();
     const a = getPrompts('v1').systemBlockA(parseAgentProfile(ctx.tenant.profile));
     expect(a).not.toContain('Antes da mensagem mais recente do lead');

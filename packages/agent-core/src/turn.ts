@@ -11,7 +11,7 @@ import { buildTurnRequest, MAX_AI_TURNS } from './context.js';
 import type { Embedder } from './embedder.js';
 import { addUsage, costUsd, emptyUsage, FALLBACK_BETA, FAST_MODEL, TURN_MODEL, usageFrom, type TokenUsage } from './models.js';
 import { deterministicReview, turnOutputFormat, type TurnOutput } from './output.js';
-import { messageText, type AgentApi, type ContextMessage, type ConversationContext, type ExampleHit } from './ports.js';
+import { messageText, type AgentApi, type ContextMessage, type ConversationContext, type ExampleHit, type TurnContext } from './ports.js';
 import { parseAgentProfile } from './profile.js';
 import { getPrompts, selectPromptVersion } from './prompts/index.js';
 import { reviewDraft } from './reviewer.js';
@@ -112,10 +112,12 @@ async function findExamples(deps: TurnDeps, ctx: ConversationContext): Promise<E
 
 type Draft = { ok: true; output: TurnOutput } | { ok: false; reason: string };
 
-export async function runTurn(deps: TurnDeps, ctx: ConversationContext): Promise<TurnResult> {
+export async function runTurn(deps: TurnDeps, context: ConversationContext): Promise<TurnResult> {
   const started = Date.now();
   const settings = { ...DEFAULT_MODEL_SETTINGS, ...deps.settings };
   const now = deps.now?.() ?? new Date();
+  // Narrowed below: the opportunity is checked before anything reads it.
+  const ctx = context as TurnContext;
   const profile = parseAgentProfile(ctx.tenant.profile);
   const promptVersion = selectPromptVersion(ctx.conversation.id, ctx.tenant.promptRolloutPercent);
   const prompts = getPrompts(promptVersion);
@@ -141,13 +143,17 @@ export async function runTurn(deps: TurnDeps, ctx: ConversationContext): Promise
     ...r,
   });
 
+  if (!context.opportunity) {
+    return result({ status: 'skipped', skipReason: 'contact has no opportunity', replies: [], reviewerVerdict: 'skipped', attempts: 0 });
+  }
   if (ctx.conversation.status !== 'ai') {
     return result({ status: 'skipped', skipReason: `conversation is ${ctx.conversation.status}`, replies: [], reviewerVerdict: 'skipped', attempts: 0 });
   }
   if (ctx.conversation.aiTurns >= MAX_AI_TURNS) {
     return result({
       status: 'handoff',
-      replies: [HANDOFF_HOLDING_MESSAGE],
+      // The API refuses AI replies at the limit (409): only the handoff goes out.
+      replies: [],
       handoff: {
         reason: 'turn_limit_reached',
         summary: `Limite de ${MAX_AI_TURNS} turnos da IA atingido.${ctx.conversation.summary ? ` Resumo: ${ctx.conversation.summary}` : ''}`,
@@ -266,7 +272,12 @@ export async function runTurn(deps: TurnDeps, ctx: ConversationContext): Promise
       return finishHandoff('other', `A IA não conseguiu responder (${draft.reason}).`, [HANDOFF_HOLDING_MESSAGE], 'skipped');
     }
 
-    const det = deterministicReview(draft.output, { firstReply, recentAiMessages: recentAi });
+    const det = deterministicReview(draft.output, {
+      firstReply,
+      recentAiMessages: recentAi,
+      knowledge: state.knowledgeHits,
+      otherSources: burst.map((m) => messageText(m)),
+    });
     let approved = det === null;
     let reason = det ?? undefined;
     if (approved) {

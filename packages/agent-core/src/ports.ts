@@ -65,7 +65,9 @@ export const conversationContextSchema = z.object({
       .nullish(),
     qualifications: z.array(qualification).default([]),
     missingFields: z.array(z.string()).default([]),
-  }),
+  })
+    /** Null only when the contact has no opportunity (the agent does not run then). */
+    .nullable(),
   conversation: z.object({
     id,
     instanceId: id,
@@ -171,7 +173,7 @@ export interface AgentApi {
   sendReplies(
     tenantId: string,
     conversationId: string,
-    input: { messages: string[]; dedupeKey: string; agentRunId?: string },
+    input: { messages: string[]; dedupeKey: string; agentRunId?: string; triggerMessageId?: string },
   ): Promise<{ messageIds: string[]; created: boolean }>;
   recordAgentRun(run: AgentRunRecord): Promise<{ id: string }>;
   upsertMemories(tenantId: string, contactId: string, memories: MemoryFact[]): Promise<void>;
@@ -179,3 +181,6 @@ export interface AgentApi {
 }
 
 export const handoffReasonSchema = z.enum(HANDOFF_REASONS);
+
+/** Context with an opportunity (what a turn needs). */
+export type TurnContext = ConversationContext & { opportunity: NonNullable<ConversationContext['opportunity']> };

@@ -97,3 +97,21 @@ describe('reviewer and checks', () => {
     expect(Math.hypot(...a!)).toBeCloseTo(1, 6);
   });
 });
+
+describe('price guard', () => {
+  it('normalizes amounts', async () => {
+    const { normalizeAmount, moneyAmounts } = await import('../src/output.js');
+    expect(normalizeAmount('1.500,00')).toBe('1500');
+    expect(normalizeAmount('R$ 5 mil')).toBe('5000');
+    expect(moneyAmounts('Sai por R$ 800 ou 10x de R$ 80, com 5% de desconto')).toEqual(['800', '10', '80', '5']);
+  });
+
+  it('accepts amounts that came from the knowledge or from the lead, rejects the rest', () => {
+    const base = { firstReply: false, recentAiMessages: [] as string[] };
+    const k = [{ content: 'Clareamento: R$ 800,00 à vista ou 10x de R$ 80.' }];
+    expect(deterministicReview({ messages: ['Sai por R$ 800 à vista ou 10x de R$ 80.'] }, { ...base, knowledge: k })).toBeNull();
+    expect(deterministicReview({ messages: ['Sai por R$ 650.'] }, { ...base, knowledge: k })).toMatch(/650/);
+    expect(deterministicReview({ messages: ['Com 10% de desconto!'] }, { ...base, knowledge: k })).toMatch(/10/);
+    expect(deterministicReview({ messages: ['Com até 5 mil reais dá pra fazer, sim.'] }, { ...base, otherSources: ['tenho uns 5 mil'] })).toBeNull();
+  });
+});
