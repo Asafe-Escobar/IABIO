@@ -39,3 +39,10 @@ the script refuses to run without `SEED_ADMIN_EMAIL` and a `SEED_ADMIN_PASSWORD`
 - `@crm/db/schema`: schema only.
 - `@crm/db/testing`: `createTestDb()` / `createSeededTestDb()` (in-memory PGlite + pgvector, migrations applied).
   `@electric-sql/pglite` and `@electric-sql/pglite-pgvector` are optional peers: add them as devDependencies where you use it.
+
+## RLS (Supabase)
+
+Todas as tabelas do `public` têm RLS ligado e nenhuma policy (migration 0017), para a REST API do
+Supabase não expor nada com a chave pública. Tabela nova: declare com `.enableRLS()` (o `test/rls.test.ts`
+falha sem isso). Em deploy, o papel do `DATABASE_URL` precisa ser o dono das tabelas (o que rodou as
+migrations) ou ter `BYPASSRLS`: com outro papel as queries voltam vazias, sem erro.
