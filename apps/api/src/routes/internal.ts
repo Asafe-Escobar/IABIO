@@ -10,7 +10,7 @@ import { DELIVERY_STATUSES, HANDOFF_REASONS, MESSAGE_TYPES, PIPELINE_STAGES, inb
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { AppError, errorResponseSchema } from '../errors.js';
-import { REALTIME_EVENTS } from '../plugins/realtime.js';
+import { REALTIME_EVENTS, REALTIME_PAYLOADS } from '../plugins/realtime.js';
 import { conversationDto, handoffDto, messageDto, opportunityDetailDto, opportunityDto, qualificationDto, reasonText } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
 import { getContact } from '../services/contacts.js';
@@ -246,6 +246,11 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; allowedCid
       },
     },
     async (req, reply) => {
+      // Reject here (400) instead of letting the bus silently drop a payload that does not match.
+      const schema = REALTIME_PAYLOADS[req.body.event];
+      if (schema && !schema.safeParse(req.body.payload).success) {
+        throw new AppError('VALIDATION_ERROR', `payload inválido para ${req.body.event}`, { field: 'payload' });
+      }
       ctx.realtime.emitToTenant(req.body.tenantId, req.body.event, req.body.payload);
       return reply.status(202).send({ ok: true as const });
     },

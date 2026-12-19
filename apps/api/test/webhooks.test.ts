@@ -264,9 +264,9 @@ describe('internal routes', () => {
 
   it('INTERNAL_ALLOWED_CIDRS: other addresses get 404 even with the token', async () => {
     const app = await buildApp({ config: testConfig({ INTERNAL_ALLOWED_CIDRS: '10.0.0.0/8' }), db: env.db, publisher: createMemoryPublisher() });
-    const res = await app.inject({ method: 'POST', url: '/internal/realtime', headers: auth, remoteAddress: '192.168.1.5', payload: { tenantId: env.tenantId, event: 'instance.updated', payload: {} } });
+    const res = await app.inject({ method: 'POST', url: '/internal/realtime', headers: auth, remoteAddress: '192.168.1.5', payload: { tenantId: env.tenantId, event: 'instance.updated', payload: { id: instanceId, status: 'CONNECTED' } } });
     expect(res.statusCode).toBe(404);
-    const ok = await app.inject({ method: 'POST', url: '/internal/realtime', headers: auth, remoteAddress: '10.1.2.3', payload: { tenantId: env.tenantId, event: 'instance.updated', payload: {} } });
+    const ok = await app.inject({ method: 'POST', url: '/internal/realtime', headers: auth, remoteAddress: '10.1.2.3', payload: { tenantId: env.tenantId, event: 'instance.updated', payload: { id: instanceId, status: 'CONNECTED' } } });
     expect(ok.statusCode).toBe(202);
     await app.close();
   });
@@ -299,6 +299,8 @@ describe('internal routes', () => {
   it('realtime relay reaches only the target tenant room', async () => {
     const res = await env.app.inject({ method: 'POST', url: '/internal/realtime', headers: auth, payload: { tenantId: env.tenantId, event: 'instance.updated', payload: { id: instanceId, status: 'PAUSED' } } });
     expect(res.statusCode).toBe(202);
+    const bad = await env.app.inject({ method: 'POST', url: '/internal/realtime', headers: auth, payload: { tenantId: env.tenantId, event: 'instance.updated', payload: { status: 'PAUSED' } } });
+    expect(bad.statusCode).toBe(400);
   });
 });
 

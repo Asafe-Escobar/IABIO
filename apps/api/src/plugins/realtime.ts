@@ -1,7 +1,8 @@
 import fp from 'fastify-plugin';
 import { Server, type Socket } from 'socket.io';
 import type { ZodType } from 'zod';
-import { contactDto, conversationDto, handoffDto, messageDto, opportunityDto, qualificationDto } from '../schemas.js';
+import { z } from 'zod';
+import { contactDto, conversationDto, handoffDto, instanceUpdatedDto, messageDto, opportunityDto, qualificationDto } from '../schemas.js';
 import { claimsToUser, type AuthUser } from './auth.js';
 
 /**
@@ -25,7 +26,7 @@ export type RealtimeEvent = (typeof REALTIME_EVENTS)[number];
 /**
  * Payload of each event = the REST DTO (same OpenAPI schema), so the panel reuses its types and
  * columns that the API never exposes (e.g. messages.raw) never reach the browser.
- * `instance.updated` comes from the gateway as is; `session.expired` is `{}`.
+ * `instance.updated` (from the gateway) is cut to `instanceUpdatedDto`; `session.expired` is `{}`.
  */
 export const REALTIME_PAYLOADS: Partial<Record<RealtimeEvent, ZodType>> = {
   'contact.updated': contactDto,
@@ -36,6 +37,8 @@ export const REALTIME_PAYLOADS: Partial<Record<RealtimeEvent, ZodType>> = {
   'handoff.created': handoffDto,
   'handoff.accepted': handoffDto,
   'qualification.updated': qualificationDto,
+  'instance.updated': instanceUpdatedDto,
+  'session.expired': z.object({}),
 };
 
 export interface RealtimeBus {

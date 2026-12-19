@@ -138,9 +138,9 @@ describe('socket.io', () => {
     });
     const received = new Promise<unknown>((resolve) => good.on('instance.updated', resolve));
     // other tenant must not receive it
-    app.realtime.emitToTenant('99999999-9999-4999-8999-999999999999', 'instance.updated', { leak: true });
-    app.realtime.emitToTenant(TENANT, 'instance.updated', { id: 'm1' });
-    expect(await received).toEqual({ id: 'm1' });
+    app.realtime.emitToTenant('99999999-9999-4999-8999-999999999999', 'instance.updated', { id: '0000000b-0000-4000-8000-00000000000b', status: 'PAUSED' });
+    app.realtime.emitToTenant(TENANT, 'instance.updated', { ...{ id: '0000000a-0000-4000-8000-00000000000a', status: 'CONNECTED' }, proxyIp: '10.0.0.9' });
+    expect(await received).toEqual({ id: '0000000a-0000-4000-8000-00000000000a', status: 'CONNECTED' }); // proxyIp stripped
 
     // DTO events carry exactly the REST DTO: internal columns (messages.raw) never reach the panel
     const msg = new Promise<Record<string, unknown>>((resolve) => good.on('message.created', resolve));

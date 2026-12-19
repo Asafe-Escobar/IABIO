@@ -39,13 +39,21 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
 
   // record realtime emissions without needing a socket client
   const emitted: TestEnv['emitted'] = [];
-  const original = app.realtime.emitToTenant;
-  app.realtime.emitToTenant = (tenantId, event, payload) => {
-    // every real emit must match its DTO (otherwise production drops it)
+  // every real emit must match its DTO (otherwise production drops it)
+  const assertDto = (event: RealtimeEvent, payload: unknown) => {
     const check = REALTIME_PAYLOADS[event]?.safeParse(payload);
     if (check && !check.success) throw new Error(`realtime ${event} payload does not match its DTO: ${check.error.message}`);
+  };
+  const original = app.realtime.emitToTenant;
+  app.realtime.emitToTenant = (tenantId, event, payload) => {
+    assertDto(event, payload);
     emitted.push({ tenantId, event, payload });
     original(tenantId, event, payload);
+  };
+  const originalUser = app.realtime.emitToUser;
+  app.realtime.emitToUser = (userId, event, payload) => {
+    assertDto(event, payload);
+    originalUser(userId, event, payload);
   };
 
   const mk = (id: string, tenantId: string, role: UserRole): TestUser => {

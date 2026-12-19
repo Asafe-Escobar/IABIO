@@ -14,6 +14,7 @@ import {
   OWNER_TYPES,
   PIPELINE_STAGES,
   USER_ROLES,
+  INSTANCE_STATUSES,
 } from '@crm/shared';
 import { z } from 'zod';
 
@@ -189,3 +190,18 @@ export const knowledgeDocDto = z
 
 /** Free-text reason for LOST / DISQUALIFIED. */
 export const reasonText = z.string().trim().min(3).max(500);
+
+/**
+ * Socket.IO `instance.updated` (relayed from the gateway). Only what the panel shows: anything
+ * else the gateway sends (proxy IP, device identity, counters) is stripped.
+ */
+export const instanceUpdatedDto = z
+  .object({
+    id: z.uuid(),
+    status: z.enum(INSTANCE_STATUSES),
+    label: z.string().nullable().optional(),
+    phone: z.string().nullable().optional(),
+    /** Pairing QR code (data URL or raw string) while status is PAIRING. */
+    qr: z.string().nullable().optional(),
+  })
+  .meta({ id: 'InstanceUpdated' });

@@ -29,9 +29,10 @@ e `apps/agent-worker` deve seguir estes pontos.
 | `message.updated` | tenant | `Message` | status de entrega (`sent`, `delivered`, `read`, `failed`, `blocked`) |
 | `handoff.created` | tenant | `Handoff` | IA pede um humano |
 | `handoff.accepted` | tenant | `Handoff` | atendente aceita |
-| `instance.updated` | tenant | livre (vem do gateway; ex.: `{ id, status }`) | número conectado/pausado/caído |
+| `instance.updated` | tenant | `{ id, status, label?, phone?, qr? }` (`status` = `DISCONNECTED`, `PAIRING`, `CONNECTED`, `PAUSED` ou `BLOCKED_OR_LOGGED_OUT`) | número conectado/pausado/caído; `qr` durante o pareamento |
 | `session.expired` | só o socket | `{}` | token expirou; o socket cai logo em seguida |
 
+O gateway publica `instance.updated` via `POST /internal/realtime`; payload fora desse formato é recusado (400).
 Datas chegam como string ISO 8601 (mesmo formato do REST). Os payloads passam pelo mesmo schema
 do REST antes de sair, então colunas internas (ex.: `messages.raw`) nunca chegam ao navegador.
 Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não há replay).

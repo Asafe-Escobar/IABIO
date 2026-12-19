@@ -117,9 +117,9 @@ describe('socket.io tenant isolation', () => {
     // instance.updated is relayed as is (DTO events are shaped by their schema).
     b.on('instance.updated', (p) => leaked.push(p));
     const got = new Promise((r) => a.on('instance.updated', r));
-    app.realtime.emitToTenant(TENANT_A, 'instance.updated', { id: 'a1' });
-    app.realtime.emitToUser(USER, 'instance.updated', { id: 'u1' });
-    expect(await got).toEqual({ id: 'a1' });
+    app.realtime.emitToTenant(TENANT_A, 'instance.updated', { id: '0000000a-0000-4000-8000-00000000000a', status: 'CONNECTED' });
+    app.realtime.emitToUser(USER, 'instance.updated', { id: '0000000b-0000-4000-8000-00000000000b', status: 'PAUSED' });
+    expect(await got).toEqual({ id: '0000000a-0000-4000-8000-00000000000a', status: 'CONNECTED' });
     await new Promise((r) => setTimeout(r, 100));
     expect(leaked).toEqual([]);
     a.close();
