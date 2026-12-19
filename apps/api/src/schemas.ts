@@ -259,6 +259,24 @@ export const instanceUpdatedDto = z
 // agent brain
 // ---------------------------------------------------------------------------
 export const agentProfileBody = agentProfileSchema.meta({ id: 'AgentProfile' });
+const styleExample = z.object({ lead: z.string(), reply: z.string() });
+export const styleProfileDto = z
+  .object({
+    id: z.uuid(),
+    version: z.number().int(),
+    status: z.enum(['proposed', 'active', 'rejected', 'retired']),
+    summary: z.string(),
+    traits: z.record(z.string(), z.unknown()),
+    examples: z.array(styleExample),
+    sourceConversationIds: z.array(z.uuid()),
+    approvedBy: z.uuid().nullable(),
+    activatedAt: z.date().nullable(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+  })
+  .meta({ id: 'StyleProfile' });
+export const styleProfilesDto = z.object({ active: styleProfileDto.nullable(), proposed: styleProfileDto.nullable() }).meta({ id: 'StyleProfiles' });
+
 export const learningSettingsDto = learningSettingsSchema.meta({ id: 'LearningSettings' });
 
 export const agentProfileVersionDto = z
@@ -421,6 +439,8 @@ export const aiSettingsDto = z
     handoffThreshold: z.number().int(),
     /** The 4 checkboxes of "Quando passar para o atendente" (besides the score). */
     handoffTriggers: handoffTriggersDto,
+    /** AI of the agent; null = platform default (env AI_PROVIDER). */
+    aiProvider: z.enum(['openai', 'anthropic']).nullable(),
     onboardingSubmitted: z.boolean(),
     canEnable: z.boolean(),
   })

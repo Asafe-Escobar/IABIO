@@ -14,6 +14,8 @@ import {
   contactMemoryDto,
   idParam,
   learningSettingsDto,
+  styleProfileDto,
+  styleProfilesDto,
   page,
   pagination,
 } from '../schemas.js';
@@ -40,6 +42,7 @@ import {
   upsertMemories,
 } from '../services/brain.js';
 import { getContact } from '../services/contacts.js';
+import { approveStyleProfile, getStyleProfiles, rejectStyleProfile } from '../services/style.js';
 import type { ServiceCtx } from '../services/context.js';
 import { runPlayground, type PlaygroundDeps } from '../services/playground.js';
 import { SANDBOX_LIMIT } from './conversations.js';
@@ -220,6 +223,34 @@ export const brainRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; playground: P
       },
     },
     async (req) => approveEntry(ctx, req.user.tenantId, req.params.id, req.user.id),
+  );
+
+  // ------------------------------------------------------------------ attendant style
+  app.get(
+    '/brain/style-profile',
+    {
+      preHandler: managers,
+      schema: { ...meta, description: 'Estilo da atendente aprendido: o ativo e o proposto (aguardando revisão).', response: { 200: styleProfilesDto, ...authErrors } },
+    },
+    async (req) => getStyleProfiles(ctx.db, req.user.tenantId),
+  );
+
+  app.post(
+    '/brain/style-profile/:id/approve',
+    {
+      preHandler: managers,
+      schema: { ...meta, description: 'Aprova o estilo proposto: vira o ativo e o anterior é aposentado.', params: idParam, response: { 200: styleProfileDto, ...authErrors } },
+    },
+    async (req) => approveStyleProfile(ctx, req.user.tenantId, req.params.id, req.user.id),
+  );
+
+  app.post(
+    '/brain/style-profile/:id/reject',
+    {
+      preHandler: managers,
+      schema: { ...meta, description: 'Recusa o estilo proposto.', params: idParam, response: { 200: styleProfileDto, ...authErrors } },
+    },
+    async (req) => rejectStyleProfile(ctx, req.user.tenantId, req.params.id),
   );
 
   app.post(

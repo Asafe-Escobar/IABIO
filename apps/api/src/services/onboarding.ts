@@ -236,6 +236,15 @@ export function handoffTriggersOf(agentConfig: unknown): HandoffTriggers {
   return Object.fromEntries(HANDOFF_TRIGGERS.map((k) => [k, saved[k] !== false])) as HandoffTriggers;
 }
 
+/** AI provider of the tenant's agent (tenants.agent_config.aiProvider); null = env AI_PROVIDER. */
+export const AI_PROVIDERS = ['openai', 'anthropic'] as const;
+export type AiProvider = (typeof AI_PROVIDERS)[number];
+
+export function aiProviderOf(agentConfig: unknown): AiProvider | null {
+  const v = ((agentConfig ?? {}) as { aiProvider?: unknown }).aiProvider;
+  return (AI_PROVIDERS as readonly unknown[]).includes(v) ? (v as AiProvider) : null;
+}
+
 export async function getAiSettings(db: DbOrTx, tenantId: string) {
   const [[tenant], latest] = await Promise.all([
     db
@@ -249,9 +258,20 @@ export async function getAiSettings(db: DbOrTx, tenantId: string) {
     enabled: tenant.aiEnabled,
     handoffThreshold: tenant.handoffThreshold,
     handoffTriggers: handoffTriggersOf(tenant.agentConfig),
+    aiProvider: aiProviderOf(tenant.agentConfig),
     onboardingSubmitted: !!latest,
     canEnable: !!latest,
   };
+}
+
+function agentConfigPatch(triggers: Partial<HandoffTriggers> | undefined, provider: AiProvider | null | undefined) {
+  let expr = sql`${tenants.agentConfig}`;
+  if (triggers) {
+    expr = sql`jsonb_set(${expr}, '{handoffTriggers}', coalesce(${tenants.agentConfig}->'handoffTriggers', '{}'::jsonb) || ${JSON.stringify(triggers)}::jsonb)`;
+  }
+  if (provider === null) expr = sql`(${expr}) - 'aiProvider'`;
+  else if (provider) expr = sql`jsonb_set(${expr}, '{aiProvider}', ${JSON.stringify(provider)}::jsonb)`;
+  return expr;
 }
 
 const AI_NEEDS_FORM = 'Envie o formulário do cérebro antes de ligar a IA';
@@ -260,10 +280,15 @@ const AI_NEEDS_FORM = 'Envie o formulário do cérebro antes de ligar a IA';
 export async function setAiEnabled(
   ctx: ServiceCtx,
   tenantId: string,
-  input: { enabled?: boolean | undefined; handoffThreshold?: number | undefined; handoffTriggers?: Partial<HandoffTriggers> | undefined },
+  input: {
+    enabled?: boolean | undefined;
+    handoffThreshold?: number | undefined;
+    handoffTriggers?: Partial<HandoffTriggers> | undefined;
+    aiProvider?: AiProvider | null | undefined;
+  },
   client: AccessClient,
 ) {
-  const { enabled, handoffThreshold, handoffTriggers } = input;
+  const { enabled, handoffThreshold, handoffTriggers, aiProvider } = input;
   try {
     await ctx.db.transaction(async (tx) => {
       await lockTenant(tx, tenantId);
@@ -273,10 +298,8 @@ export async function setAiEnabled(
         .set({
           ...(enabled !== undefined ? { aiEnabled: enabled } : {}),
           ...(handoffThreshold !== undefined ? { handoffThreshold } : {}),
-          ...(handoffTriggers
-            ? {
-                agentConfig: sql`jsonb_set(${tenants.agentConfig}, '{handoffTriggers}', coalesce(${tenants.agentConfig}->'handoffTriggers', '{}'::jsonb) || ${JSON.stringify(handoffTriggers)}::jsonb)`,
-              }
+          ...(handoffTriggers || aiProvider !== undefined
+            ? { agentConfig: agentConfigPatch(handoffTriggers, aiProvider) }
             : {}),
           updatedAt: sql`now()`,
         })

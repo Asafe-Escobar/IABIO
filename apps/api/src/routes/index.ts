@@ -32,7 +32,8 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
     }),
     tester: deps.connectorProbes?.tester ?? defaultConnectionTester,
     mcp: deps.connectorProbes?.mcp ?? createMcpClient(createSafeHttp()),
-    platform: { anthropicApiKey: deps.config.ANTHROPIC_API_KEY, metaGraphVersion: deps.config.META_GRAPH_VERSION },
+    platform: { anthropicApiKey: deps.config.ANTHROPIC_API_KEY, openaiApiKey: deps.config.OPENAI_API_KEY, metaGraphVersion: deps.config.META_GRAPH_VERSION },
+    defaultAiProvider: deps.config.AI_PROVIDER,
   };
 
   const playground = { connectors, platformVoyageKey: deps.config.VOYAGE_API_KEY, runner: deps.sandboxRunner };

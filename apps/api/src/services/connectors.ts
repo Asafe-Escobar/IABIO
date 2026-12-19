@@ -8,7 +8,7 @@
  * change and every test writes `access_logs` in the same transaction. Test errors
  * are our own messages, scrubbed of secret values before they are stored.
  */
-import { handoffTriggersOf } from './onboarding.js';
+import { aiProviderOf, handoffTriggersOf, type AiProvider } from './onboarding.js';
 import { randomUUID } from 'node:crypto';
 import {
   agentRuns,
@@ -52,7 +52,9 @@ export interface ConnectorDeps {
   keys: EncryptionKey[];
   tester: ConnectionTester;
   mcp: McpClient;
-  platform: { anthropicApiKey?: string | undefined; metaGraphVersion: string };
+  platform: { anthropicApiKey?: string | undefined; openaiApiKey?: string | undefined; metaGraphVersion: string };
+  /** Env AI_PROVIDER: provider of tenants that did not choose one. */
+  defaultAiProvider?: AiProvider | undefined;
 }
 
 type IntegrationRow = typeof tenantIntegrations.$inferSelect;
@@ -161,8 +163,9 @@ export async function saveIntegration(
         hints[key] = { last4: secretLast4(v), updatedAt: now };
       }
     }
-    if (provider === 'anthropic' && config.keySource === 'own' && !secrets.apiKey) {
-      throw new AppError('VALIDATION_ERROR', 'Chave própria escolhida: informe a chave da Anthropic', [{ path: 'secrets.apiKey', message: 'required' }]);
+    if ((provider === 'anthropic' || provider === 'openai') && (config as { keySource?: string }).keySource === 'own' && !secrets.apiKey) {
+      const name = provider === 'openai' ? 'OpenAI' : 'Anthropic';
+      throw new AppError('VALIDATION_ERROR', `Chave própria escolhida: informe a chave da ${name}`, [{ path: 'secrets.apiKey', message: 'required' }]);
     }
     const hasSecrets = Object.keys(secrets).length > 0;
     const ciphertext = hasSecrets ? encryptSecrets(secrets, integrationAad(tenantId, provider), deps.keys) : null;
@@ -210,7 +213,7 @@ export async function testIntegration(ctx: ServiceCtx, deps: ConnectorDeps, tena
   } catch {
     result = { ok: false, error: 'Erro inesperado ao testar a conexão' };
   }
-  const allSecrets = [...Object.values(secrets), ...Object.values(related.google_ads ?? {}), deps.platform.anthropicApiKey ?? ''];
+  const allSecrets = [...Object.values(secrets), ...Object.values(related.google_ads ?? {}), deps.platform.anthropicApiKey ?? '', deps.platform.openaiApiKey ?? ''];
   const error = result.ok ? null : scrubSecrets(result.error, allSecrets);
   return ctx.db.transaction(async (tx) => {
     const [saved] = await tx
@@ -526,7 +529,7 @@ export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, ten
     ctx.db
       .select()
       .from(tenantIntegrations)
-      .where(and(eq(tenantIntegrations.tenantId, tenantId), inArray(tenantIntegrations.provider, ['anthropic', 'voyage']))),
+      .where(and(eq(tenantIntegrations.tenantId, tenantId), inArray(tenantIntegrations.provider, ['anthropic', 'openai', 'voyage']))),
     ctx.db
       .select()
       .from(mcpServers)
@@ -548,12 +551,29 @@ export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, ten
       ),
   ]);
   const anthropicRow = rows.find((r) => r.provider === 'anthropic' && r.enabled);
+  const openaiRow = rows.find((r) => r.provider === 'openai' && r.enabled);
   const voyageRow = rows.find((r) => r.provider === 'voyage' && r.enabled);
   const anthropic = INTEGRATION_CONFIG_SCHEMAS.anthropic.parse(anthropicRow?.config ?? {});
   const anthropicSecrets = readSecrets(anthropicRow, deps.keys);
+  const openai = INTEGRATION_CONFIG_SCHEMAS.openai.parse(openaiRow?.config ?? {});
+  const openaiSecrets = readSecrets(openaiRow, deps.keys);
   const voyage = voyageRow ? INTEGRATION_CONFIG_SCHEMAS.voyage.parse(voyageRow.config) : null;
+  const provider = aiProviderOf(tenant.agentConfig) ?? deps.defaultAiProvider ?? 'openai';
+  const monthSpendUsd = Number(spend?.usd ?? 0) + (await sandboxSpendThisMonth(ctx.db, tenantId));
   return {
     aiEnabled: tenant.aiEnabled,
+    /** Provider of the agent's turns: the tenant's choice, else env AI_PROVIDER. */
+    provider,
+    /** Cap and spend of the month for the active provider (top level since the OpenAI switch). */
+    monthlySpendLimitUsd: provider === 'openai' ? openai.monthlySpendLimitUsd : anthropic.monthlySpendLimitUsd,
+    monthSpendUsd,
+    openai: {
+      keySource: openai.keySource,
+      apiKey: openai.keySource === 'own' ? (openaiSecrets.apiKey ?? null) : null,
+      mainModel: openai.mainModel,
+      fastModel: openai.fastModel,
+      effort: openai.effort,
+    },
     handoffThreshold: tenant.handoffThreshold,
     /** Situations that trigger handoff_to_human besides the score (false = the agent must not hand off for it). */
     handoffTriggers: handoffTriggersOf(tenant.agentConfig),
@@ -564,7 +584,7 @@ export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, ten
       fastModel: anthropic.fastModel,
       effort: anthropic.effort,
       monthlySpendLimitUsd: anthropic.monthlySpendLimitUsd,
-      monthSpendUsd: Number(spend?.usd ?? 0) + (await sandboxSpendThisMonth(ctx.db, tenantId)),
+      monthSpendUsd,
     },
     voyage: voyage ? { apiKey: readSecrets(voyageRow, deps.keys).apiKey ?? null, model: voyage.model } : null,
     mcpServers: servers.map((s) => ({

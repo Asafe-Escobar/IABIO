@@ -19,7 +19,8 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { AppError, errorResponseSchema } from '../errors.js';
 import { REALTIME_EVENTS, REALTIME_PAYLOADS } from '../plugins/realtime.js';
-import { conversationDto, handoffDto, messageDto, opportunityDetailDto, opportunityDto, qualificationDto, reasonText } from '../schemas.js';
+import { conversationDto, handoffDto, messageDto, opportunityDetailDto, opportunityDto, qualificationDto, reasonText, styleProfilesDto } from '../schemas.js';
+import { createStyleProfile, getStyleProfiles } from '../services/style.js';
 import type { ServiceCtx } from '../services/context.js';
 import { getContact } from '../services/contacts.js';
 import { getConversation, listMessages, recordOutbound } from '../services/conversations.js';
@@ -229,6 +230,34 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; connectors
     '/conversations/:id/context',
     { schema: { ...meta, description: 'Contexto do turno: perfil, playbook, contato e memórias, oportunidade, histórico e sinais.', params: idParam, querystring: tenant } },
     async (req) => getConversationContext(ctx, req.query.tenantId, req.params.id),
+  );
+
+  app.get(
+    '/brain/style-profile',
+    { schema: { ...meta, description: 'Estilo da atendente: ativo e proposto.', querystring: tenant, response: { 200: styleProfilesDto, ...errors } } },
+    async (req) => getStyleProfiles(ctx.db, req.query.tenantId),
+  );
+
+  app.post(
+    '/brain/style-profile',
+    {
+      schema: {
+        ...meta,
+        description: 'Grava um estilo minerado. activate só vale com learning.mode=auto (ativa e aposenta o anterior); senão fica proposed. 422 se tiver dado pessoal.',
+        body: tenant.extend({
+          summary: z.string().trim().min(1).max(5_000),
+          traits: z.record(z.string(), z.unknown()).default({}),
+          examples: z.array(z.object({ lead: z.string().trim().min(1).max(2_000), reply: z.string().trim().min(1).max(2_000) })).max(20).default([]),
+          sourceConversationIds: z.array(z.uuid()).max(500).default([]),
+          activate: z.boolean().default(false),
+        }),
+        response: { 201: z.object({ id: z.uuid(), version: z.number().int(), status: z.enum(['proposed', 'active']) }), ...errors },
+      },
+    },
+    async (req, reply) => {
+      const row = await createStyleProfile(ctx, req.body);
+      return reply.code(201).send({ id: row.id, version: row.version, status: row.status as 'proposed' | 'active' });
+    },
   );
 
   app.post(

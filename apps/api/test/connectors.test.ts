@@ -65,7 +65,7 @@ describe('integrations (connectors)', () => {
 
     const list = await env.app.inject({ url: '/v1/integrations', headers: env.admin.auth });
     expect(list.body).not.toContain(ANTHROPIC_KEY);
-    expect(list.json().items).toHaveLength(6);
+    expect(list.json().items).toHaveLength(7);
   });
 
   it('refuses unknown secrets, non-Claude models and own key without a key', async () => {
@@ -223,7 +223,7 @@ describe('onboarding form and AI switch', () => {
 
     const on = await env.app.inject({ method: 'PUT', url: '/v1/settings/ai', headers: env.admin.auth, payload: { enabled: true } });
     expect(on.statusCode).toBe(200);
-    expect(on.json()).toEqual({ enabled: true, handoffThreshold: expect.any(Number), handoffTriggers: expect.any(Object), onboardingSubmitted: true, canEnable: true });
+    expect(on.json()).toEqual({ enabled: true, handoffThreshold: expect.any(Number), handoffTriggers: expect.any(Object), aiProvider: null, onboardingSubmitted: true, canEnable: true });
     const manager = await env.user('manager');
     expect((await env.app.inject({ method: 'PUT', url: '/v1/settings/ai', headers: manager.auth, payload: { enabled: false } })).statusCode).toBe(403);
   });

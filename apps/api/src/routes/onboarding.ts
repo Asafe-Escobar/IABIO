@@ -124,11 +124,13 @@ export const onboardingRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = asyn
         tags: ['settings'],
         security: bearer,
         description:
-          'Liga/desliga a IA, define o score mínimo e os gatilhos de transferência ao atendente (admin; gatilhos parciais são mesclados). Ligar exige o formulário do cérebro enviado: 409 sem ele.',
+          'Liga/desliga a IA, escolhe o provedor (openai|anthropic; null = padrão da plataforma), define o score mínimo e os gatilhos de transferência ao atendente (admin; gatilhos parciais são mesclados). Ligar exige o formulário do cérebro enviado: 409 sem ele.',
         body: z.object({
           enabled: z.boolean().optional(),
           handoffThreshold: z.number().int().min(0).max(100).optional(),
           handoffTriggers: handoffTriggersDto.partial().optional(),
+          /** null = back to the platform default. */
+          aiProvider: z.enum(['openai', 'anthropic']).nullable().optional(),
         }),
         response: { 200: aiSettingsDto, ...authErrors },
       },
