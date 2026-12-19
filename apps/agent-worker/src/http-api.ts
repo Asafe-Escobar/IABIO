@@ -64,7 +64,8 @@ export class HttpAgentApi implements AgentApi, LearningApi, StyleApi {
 
   private async call<T>(method: string, path: string, schema: z.ZodType<T> | null, body?: unknown): Promise<T> {
     const doFetch = this.opts.fetch ?? fetch;
-    const res = await doFetch(`${this.opts.baseUrl.replace(/\/$/, '')}/internal${path}`, {
+    const url = `${this.opts.baseUrl.replace(/\/$/, '')}/internal${path}`;
+    const res = await doFetch(url, {
       method,
       headers: {
         authorization: `Bearer ${this.opts.token}`,
@@ -74,7 +75,17 @@ export class HttpAgentApi implements AgentApi, LearningApi, StyleApi {
       signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000),
     });
     const text = await res.text();
-    const json: unknown = text ? JSON.parse(text) : undefined;
+    let json: unknown;
+    try {
+      json = text ? JSON.parse(text) : undefined;
+    } catch {
+      // Usually API_URL pointing at the web panel (HTML) instead of the API.
+      throw new ApiError(
+        res.status,
+        'NOT_JSON',
+        `${method} ${url} -> ${res.status}: the response is not JSON (${(res.headers?.get?.('content-type') ?? 'no content-type')}). Check API_URL (the API listens on API_PORT, 3001 by default).`,
+      );
+    }
     if (!res.ok) {
       const err = (json as { error?: { code?: string; message?: string } } | undefined)?.error;
       throw new ApiError(res.status, err?.code, `${method} ${path} -> ${res.status} ${err?.code ?? ''} ${err?.message ?? ''}`.trim());

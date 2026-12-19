@@ -4,7 +4,7 @@ const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   REDIS_URL: z.string().min(1).default('redis://127.0.0.1:6379'),
   /** Base URL of apps/api (the worker only talks to /internal). */
-  API_URL: z.url().default('http://127.0.0.1:3000'),
+  API_URL: z.url().default('http://127.0.0.1:3001'),
   INTERNAL_API_TOKEN: z.string().min(16),
   /** Default provider when the tenant has not chosen one. */
   AI_PROVIDER: z.enum(['openai', 'anthropic']).default('openai'),

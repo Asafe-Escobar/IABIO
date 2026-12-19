@@ -1,6 +1,7 @@
+import { loadConfig } from '../src/config.js';
 import { describe, expect, it } from 'vitest';
 import { ConversationNotWithAiError, LeadOptedOutError } from '@crm/agent-core';
-import { HttpAgentApi } from '../src/http-api.js';
+import { ApiError, HttpAgentApi } from '../src/http-api.js';
 
 function fakeFetch(status: number, body: unknown) {
   const calls: { url: string; init: RequestInit }[] = [];
@@ -40,4 +41,20 @@ describe('HttpAgentApi', () => {
     await expect(new HttpAgentApi({ baseUrl: 'http://api', token: 't', fetch: g.fn }).getContext(T, 'c')).rejects.toThrow(/500/);
     expect(g.calls[0]!.url).toBe(`http://api/internal/conversations/c/context?tenantId=${T}`);
   });
+
+  it('fails clearly (URL, status) when the response is HTML instead of JSON', async () => {
+    const html = async () => new Response('<!DOCTYPE html><html></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+    const api = new HttpAgentApi({ baseUrl: 'http://127.0.0.1:3000', token: 'secret-token-123456', fetch: html });
+    const err = await api.getAgentSettings('t1').catch((e: Error) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as Error).message).toContain('GET http://127.0.0.1:3000/internal/tenants/t1/agent-settings -> 200');
+    expect((err as Error).message).toContain('text/html');
+    expect((err as Error).message).toContain('API_URL');
+    expect((err as Error).message).not.toContain('secret-token');
+  });
+
+  it('defaults API_URL to the API port 3001', () => {
+    expect(loadConfig({ INTERNAL_API_TOKEN: 'x'.repeat(16) }).API_URL).toBe('http://127.0.0.1:3001');
+  });
 });
+
