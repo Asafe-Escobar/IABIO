@@ -28,6 +28,7 @@ import {
 } from '@crm/shared';
 import { AppError, forbidden, notFound } from '../errors.js';
 import { addOutboxEvent } from '../lib/outbox.js';
+import { rowsOf } from '../lib/db-rows.js';
 import { safeJobId } from '../lib/queue.js';
 import type { DbOrTx } from '@crm/db';
 import { canOverride, type Actor, type ServiceCtx } from './context.js';
@@ -120,7 +121,7 @@ export async function opportunityStats(ctx: Pick<ServiceCtx, 'db'>, tenantId: st
       .from(handoffs)
       .where(and(eq(handoffs.tenantId, tenantId), isNull(handoffs.acceptedAt))),
   ]);
-  const median = (resp as unknown as { rows: { median: number | string | null }[] }).rows?.[0]?.median;
+  const median = rowsOf<{ median: number | string | null }>(resp)[0]?.median;
   const today = leads?.today ?? 0;
   return {
     leadsToday: today,

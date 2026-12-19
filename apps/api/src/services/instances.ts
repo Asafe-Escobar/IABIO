@@ -9,6 +9,7 @@ import { DEFAULT_RAMP } from '@crm/shared';
 import { AppError, notFound } from '../errors.js';
 import { GatewayConflictError, GatewayNotFoundError, GatewayUnavailableError, type GatewayClient } from '../gateway/client.js';
 import type { HealthEvent, Instance, WebhookData } from '../gateway/contract/index.js';
+import { rowsOf } from '../lib/db-rows.js';
 
 const TTL_MS = 15_000;
 const LAST_TIER = DEFAULT_RAMP.tiers.length - 1;
@@ -116,8 +117,8 @@ async function crmStats(db: DbOrTx, tenantId: string) {
   ]);
   type Row = { instance_id: string; active: number; unanswered: number; opted_out: number };
   return {
-    byInstance: new Map((per as unknown as { rows: Row[] }).rows.map((r) => [r.instance_id, r])),
-    messagesSentToday: (today as unknown as { rows: { n: number }[] }).rows[0]?.n ?? 0,
+    byInstance: new Map(rowsOf<Row>(per).map((r) => [r.instance_id, r])),
+    messagesSentToday: Number(rowsOf<{ n: number }>(today)[0]?.n ?? 0),
   };
 }
 

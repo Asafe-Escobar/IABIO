@@ -44,6 +44,7 @@ import { scrubSecrets, type ConnectionResult, type ConnectionTester } from '../l
 import type { McpClient, McpToolInfo } from '../lib/mcp-client.js';
 import { SafeHttpError } from '../lib/safe-http.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
+import { rowsOf } from '../lib/db-rows.js';
 import { logAccess, type AccessClient } from './access-logs.js';
 import type { ServiceCtx } from './context.js';
 
@@ -592,7 +593,7 @@ export async function sandboxSpendThisMonth(db: DbOrTx, tenantId: string): Promi
     select case when agent_config->'sandboxSpend'->>'month' = ${sandboxMonth}
                 then (agent_config->'sandboxSpend'->>'usd')::numeric else 0 end as usd
     from tenants where id = ${tenantId}`);
-  return Number((res as unknown as { rows: { usd: string | number }[] }).rows[0]?.usd ?? 0);
+  return Number(rowsOf<{ usd: string | number }>(res)[0]?.usd ?? 0);
 }
 
 export async function addSandboxSpend(db: DbOrTx, tenantId: string, usd: number) {
