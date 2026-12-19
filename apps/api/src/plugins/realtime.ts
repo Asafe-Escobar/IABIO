@@ -88,13 +88,13 @@ export const realtimePlugin = fp<{ corsOrigins: string[] }>(
       }
       const fromToken = claimsToUser(claims);
       if (!fromToken) return next(new Error('UNAUTHORIZED'));
-      let user: AuthUser | null;
+      let user: AuthUser | null | 'suspended';
       try {
         user = await app.resolveUser(fromToken);
       } catch {
         return next(new Error('UNAVAILABLE'));
       }
-      if (!user) return next(new Error('UNAUTHORIZED'));
+      if (!user || user === 'suspended') return next(new Error('UNAUTHORIZED'));
       socket.data.user = user;
       socket.data.expiresAt = typeof claims.exp === 'number' ? claims.exp * 1000 : undefined;
       next();

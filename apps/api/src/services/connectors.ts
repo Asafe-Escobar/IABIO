@@ -528,7 +528,7 @@ export async function updateMcpTool(
 // ---------------------------------------------------------------------------
 export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, tenantId: string) {
   const [tenant] = await ctx.db
-    .select({ aiEnabled: tenants.aiEnabled, timezone: tenants.timezone, handoffThreshold: tenants.handoffThreshold, agentConfig: tenants.agentConfig })
+    .select({ aiEnabled: tenants.aiEnabled, status: tenants.status, timezone: tenants.timezone, handoffThreshold: tenants.handoffThreshold, agentConfig: tenants.agentConfig })
     .from(tenants)
     .where(eq(tenants.id, tenantId));
   if (!tenant) throw notFound('Tenant');
@@ -568,7 +568,8 @@ export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, ten
   const provider = aiProviderOf(tenant.agentConfig) ?? deps.defaultAiProvider ?? 'openai';
   const monthSpendUsd = Number(spend?.usd ?? 0) + (await sandboxSpendThisMonth(ctx.db, tenantId));
   return {
-    aiEnabled: tenant.aiEnabled,
+    // Suspended institution: the agent stops.
+    aiEnabled: tenant.aiEnabled && tenant.status === 'active',
     /** Provider of the agent's turns: the tenant's choice, else env AI_PROVIDER. */
     provider,
     /** Cap and spend of the month for the active provider (top level since the OpenAI switch). */

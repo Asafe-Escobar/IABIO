@@ -3,22 +3,41 @@ import fastifyJwt from '@fastify/jwt';
 import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import fp from 'fastify-plugin';
 import { USER_ROLES, type UserRole } from '@crm/shared';
-import { forbidden, unauthorized } from '../errors.js';
+import { AppError, forbidden, unauthorized } from '../errors.js';
 
 export { USER_ROLES, type UserRole };
 
-/** Claims carried by the access token. Tenant always comes from here, never from the request. */
+/**
+ * Claims carried by the access token. Tenant always comes from here, never from the request.
+ * `typ: 'user'` (or absent, older tokens): a tenant user. `typ: 'platform'`: the super admin;
+ * with `tid` it is inside that tenant as admin through its hidden proxy user `uid`.
+ */
 export interface AccessTokenClaims {
-  sub: string; // user id
-  tid: string; // tenant id
-  role: UserRole;
+  typ?: 'user' | 'platform' | 'totp'; // totp: 5-min login challenge, never an access token
+  sub: string; // user id, or platform admin id when typ = platform
+  tid?: string; // tenant id (active tenant for the super admin)
+  role?: UserRole;
+  uid?: string; // proxy user id (super admin inside a tenant)
 }
 
 export interface AuthUser {
   id: string;
   tenantId: string;
   role: UserRole;
+  /** Set when the super admin acts inside this tenant (id = its proxy user). */
+  platformAdminId?: string | undefined;
+  mustChangePassword?: boolean | undefined;
 }
+
+/** Super admin session (platform routes), from a `typ: 'platform'` token. */
+export interface PlatformSession {
+  adminId: string;
+  tenantId: string | null;
+  proxyUserId: string | null;
+}
+
+/** Routes a user who must change the password can still call. */
+export const PASSWORD_CHANGE_ALLOWED = new Set(['/v1/auth/me', '/v1/auth/password']);
 
 declare module '@fastify/jwt' {
   interface FastifyJWT {
@@ -34,26 +53,38 @@ declare module 'fastify' {
     /** preHandler: requires a valid token AND one of the roles. */
     requireRole: (...roles: UserRole[]) => preHandlerAsyncHookHandler;
     /** Resolves the current state of a token's user (cached briefly). */
-    resolveUser: (user: AuthUser) => Promise<AuthUser | null>;
+    resolveUser: (user: AuthUser) => Promise<AuthUser | null | 'suspended'>;
     /** Drops the cached state of a user (call after changing role/active). */
     invalidateUser: (userId: string) => void;
     /** preHandler: requires the INTERNAL_API_TOKEN (service-to-service). */
     requireInternal: preHandlerAsyncHookHandler;
+    /** preHandler: requires a super admin token (with or without an active tenant). */
+    requirePlatformAdmin: preHandlerAsyncHookHandler;
     signAccessToken: (user: AuthUser) => string;
+    signPlatformToken: (s: PlatformSession) => string;
+    /** Drops every cached user state. */
+    invalidateAllUsers: () => void;
+  }
+  interface FastifyRequest {
+    platform?: PlatformSession;
   }
 }
+
+/** Active super admin? (and whether it must change its password). */
+export type PlatformAdminLookup = (adminId: string) => Promise<{ mustChangePassword: boolean } | null>;
 
 /**
  * Re-reads the user behind a token: returns the current role, or null if the user no longer
  * exists or was deactivated. Lets deactivation/demotion take effect before the token expires.
  */
-export type UserLookup = (user: AuthUser) => Promise<AuthUser | null>;
+export type UserLookup = (user: AuthUser) => Promise<AuthUser | null | 'suspended'>;
 
 export interface AuthPluginOptions {
   jwtSecret: string;
   jwtExpiresIn: string;
   internalToken: string;
   userLookup: UserLookup;
+  platformAdminLookup?: PlatformAdminLookup;
   /** How long a lookup result is reused (ms). */
   userCacheTtlMs?: number;
 }
@@ -69,11 +100,25 @@ export const JWT_ALGORITHM = 'HS256';
  */
 export function claimsToUser(payload: unknown): AuthUser | null {
   if (!payload || typeof payload !== 'object') return null;
-  const { sub, tid, role } = payload as Record<string, unknown>;
+  const { typ, sub, tid, role, uid } = payload as Record<string, unknown>;
   if (typeof sub !== 'string' || !UUID_RE.test(sub)) return null;
   if (typeof tid !== 'string' || !UUID_RE.test(tid)) return null;
   if (!isRole(role)) return null;
+  if (typ === 'platform') {
+    if (typeof uid !== 'string' || !UUID_RE.test(uid) || role !== 'admin') return null;
+    return { id: uid, tenantId: tid, role, platformAdminId: sub };
+  }
+  if (typ !== undefined && typ !== 'user') return null;
   return { id: sub, tenantId: tid, role };
+}
+
+/** Super admin claims (any `typ: 'platform'` token), or null. */
+export function claimsToPlatform(payload: unknown): PlatformSession | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const { typ, sub, tid, uid } = payload as Record<string, unknown>;
+  if (typ !== 'platform' || typeof sub !== 'string' || !UUID_RE.test(sub)) return null;
+  const inTenant = typeof tid === 'string' && UUID_RE.test(tid) && typeof uid === 'string' && UUID_RE.test(uid);
+  return { adminId: sub, tenantId: inTenant ? tid : null, proxyUserId: inTenant ? uid : null };
 }
 
 /** Constant-time comparison that does not leak the length of the expected value. */
@@ -97,7 +142,7 @@ export const authPlugin = fp<AuthPluginOptions>(
     });
 
     const ttl = opts.userCacheTtlMs ?? 30_000;
-    const cache = new Map<string, { at: number; user: AuthUser | null }>();
+    const cache = new Map<string, { at: number; user: AuthUser | null | 'suspended' }>();
     const resolveUser = async (user: AuthUser) => {
       const key = `${user.tenantId}:${user.id}`;
       const hit = cache.get(key);
@@ -111,6 +156,13 @@ export const authPlugin = fp<AuthPluginOptions>(
     app.decorate('invalidateUser', (userId: string) => {
       for (const key of cache.keys()) if (key.endsWith(`:${userId}`)) cache.delete(key);
     });
+    app.decorate('invalidateAllUsers', () => cache.clear());
+
+    const mustChangeGuard = (request: FastifyRequest, mustChange: boolean | undefined) => {
+      if (mustChange && !PASSWORD_CHANGE_ALLOWED.has(request.routeOptions.url ?? '')) {
+        throw new AppError('PASSWORD_CHANGE_REQUIRED', 'Troque a senha antes de continuar');
+      }
+    };
 
     const authenticate = async (request: FastifyRequest, _reply: FastifyReply) => {
       try {
@@ -120,9 +172,26 @@ export const authPlugin = fp<AuthPluginOptions>(
       }
       // The token says who; the database says whether they still may, and with which role.
       const current = await resolveUser(request.user);
+      if (current === 'suspended') throw new AppError('TENANT_SUSPENDED', 'Instituição suspensa');
       if (!current) throw unauthorized('Usuário inativo ou removido');
       request.user = current;
+      mustChangeGuard(request, current.mustChangePassword);
     };
+
+    app.decorate('requirePlatformAdmin', async (request: FastifyRequest) => {
+      const header = request.headers.authorization ?? '';
+      let session: PlatformSession | null = null;
+      try {
+        session = claimsToPlatform(app.jwt.verify(header.replace(/^Bearer /, '')));
+      } catch {
+        session = null;
+      }
+      if (!session) throw unauthorized('Token de administrador da plataforma ausente, inválido ou expirado');
+      const admin = opts.platformAdminLookup ? await opts.platformAdminLookup(session.adminId) : null;
+      if (!admin) throw unauthorized('Administrador inativo ou removido');
+      request.platform = session;
+      mustChangeGuard(request, admin.mustChangePassword);
+    });
 
     app.decorate('authenticate', authenticate);
 
@@ -142,7 +211,14 @@ export const authPlugin = fp<AuthPluginOptions>(
       }
     });
 
-    app.decorate('signAccessToken', (user: AuthUser) => app.jwt.sign({ sub: user.id, tid: user.tenantId, role: user.role }));
+    app.decorate('signAccessToken', (user: AuthUser) => app.jwt.sign({ typ: 'user', sub: user.id, tid: user.tenantId, role: user.role }));
+    app.decorate('signPlatformToken', (s: PlatformSession) =>
+      app.jwt.sign(
+        s.tenantId && s.proxyUserId
+          ? { typ: 'platform', sub: s.adminId, tid: s.tenantId, role: 'admin', uid: s.proxyUserId }
+          : { typ: 'platform', sub: s.adminId },
+      ),
+    );
   },
   { name: 'auth' },
 );

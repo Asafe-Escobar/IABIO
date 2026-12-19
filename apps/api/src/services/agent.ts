@@ -30,7 +30,7 @@ import {
 import { AppError, conflict, notFound } from '../errors.js';
 import { addOutboxEvent } from '../lib/outbox.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
-import { gatewaySendEvent } from './conversations.js';
+import { assertTenantActive, gatewaySendEvent } from './conversations.js';
 import { brainVersionFor, profileFor, listMemories, playbookOf } from './brain.js';
 import type { ServiceCtx } from './context.js';
 import { getConversation } from './conversations.js';
@@ -298,6 +298,7 @@ export interface ReplyInput {
  * counting one AI turn. Same dedupeKey again → the same messages, nothing new.
  */
 export async function enqueueReplies(ctx: ServiceCtx, tenantId: string, conversationId: string, input: ReplyInput) {
+  await assertTenantActive(ctx.db, tenantId);
   const result = await ctx.db.transaction(async (tx) => {
     const [row] = await tx
       .select({ conversation: conversations, contact: contacts })

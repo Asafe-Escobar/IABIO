@@ -244,6 +244,7 @@ export async function sendHumanMessage(
   client?: AccessClient,
 ): Promise<Message> {
   const userId = actor.userId;
+  await assertTenantActive(ctx.db, tenantId);
   const [row] = await ctx.db
     .select({ conversation: conversations, contact: contacts })
     .from(conversations)
@@ -611,3 +612,10 @@ export const gatewayOptOutEvent = (tenantId: string, phone: string) => ({
   payload: { tenantId, phone },
   jobId: safeJobId('optout', tenantId, phone),
 });
+
+/** Suspended institution: nothing is sent (human or agent). */
+export async function assertTenantActive(db: DbOrTx, tenantId: string) {
+  const [t] = await db.select({ status: tenants.status }).from(tenants).where(eq(tenants.id, tenantId));
+  if (!t) throw notFound('Tenant');
+  if (t.status !== 'active') throw new AppError('TENANT_SUSPENDED', 'Instituição suspensa: envio parado');
+}

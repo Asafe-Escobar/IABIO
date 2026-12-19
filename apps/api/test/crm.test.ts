@@ -56,7 +56,7 @@ describe('auth', () => {
   });
 
   it('only admins create users; e-mail is unique', async () => {
-    const body = { name: 'Nova', email: 'nova@example.com', password: 'password-123456', role: 'agent' };
+    const body = { name: 'Nova', email: 'nova@example.com', password: 'Senha-Forte-2026!', role: 'agent' };
     expect((await env.app.inject({ method: 'POST', url: '/v1/users', headers: manager.auth, payload: body })).statusCode).toBe(403);
     expect((await env.app.inject({ method: 'POST', url: '/v1/users', headers: env.admin.auth, payload: body })).statusCode).toBe(201);
     expect((await env.app.inject({ method: 'POST', url: '/v1/users', headers: env.admin.auth, payload: body })).statusCode).toBe(409);

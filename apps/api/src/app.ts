@@ -11,6 +11,7 @@ import { createOutboxRelay } from './lib/outbox.js';
 import { createGatewayClient, type GatewayClient } from './gateway/client.js';
 import { gatewayRoutingPublisher } from './gateway/relay.js';
 import { noteRejection } from './services/conversations.js';
+import { audit } from './services/audit.js';
 import { knowledgeIndexPublisher, openaiEmbedderFor, type EmbedderFor } from './services/embeddings.js';
 import { loadEncryptionKeys } from '@crm/shared';
 
@@ -21,8 +22,8 @@ declare module 'fastify' {
   }
 }
 import type { JobPublisher } from './lib/queue.js';
-import { and, eq, users } from '@crm/db';
-import { authPlugin, type UserLookup } from './plugins/auth.js';
+import { and, eq, platformAdmins, tenants, users } from '@crm/db';
+import { authPlugin, type PlatformAdminLookup, type UserLookup } from './plugins/auth.js';
 import { realtimePlugin } from './plugins/realtime.js';
 import { swaggerPlugin } from './plugins/swagger.js';
 import type { ConnectionTester } from './lib/connection-tests.js';
@@ -54,10 +55,35 @@ export interface AppDeps {
 export function createDbUserLookup(db: Db): UserLookup {
   return async (u) => {
     const [row] = await db
-      .select({ id: users.id, tenantId: users.tenantId, role: users.role, active: users.active })
+      .select({
+        id: users.id,
+        tenantId: users.tenantId,
+        role: users.role,
+        active: users.active,
+        mustChangePassword: users.mustChangePassword,
+        platformAdminId: users.platformAdminId,
+        tenantStatus: tenants.status,
+      })
       .from(users)
+      .innerJoin(tenants, eq(tenants.id, users.tenantId))
       .where(and(eq(users.tenantId, u.tenantId), eq(users.id, u.id)));
-    return row?.active ? { id: row.id, tenantId: row.tenantId, role: row.role } : null;
+    if (!row?.active) return null;
+    if (u.platformAdminId) {
+      // Super admin inside a tenant: its proxy user, while the admin is active (suspended tenants too).
+      if (row.platformAdminId !== u.platformAdminId) return null;
+      const admin = await createDbPlatformAdminLookup(db)(u.platformAdminId);
+      return admin ? { id: row.id, tenantId: row.tenantId, role: 'admin', platformAdminId: u.platformAdminId, mustChangePassword: admin.mustChangePassword } : null;
+    }
+    if (row.platformAdminId) return null; // proxy users never log in by themselves
+    if (row.tenantStatus === 'suspended') return 'suspended';
+    return { id: row.id, tenantId: row.tenantId, role: row.role, mustChangePassword: row.mustChangePassword };
+  };
+}
+
+export function createDbPlatformAdminLookup(db: Db): PlatformAdminLookup {
+  return async (id) => {
+    const [row] = await db.select({ active: platformAdmins.active, mustChangePassword: platformAdmins.mustChangePassword }).from(platformAdmins).where(eq(platformAdmins.id, id));
+    return row?.active ? { mustChangePassword: row.mustChangePassword } : null;
   };
 }
 
@@ -70,6 +96,13 @@ export const LOG_REDACT_PATHS = [
   'req.headers["x-hub-signature-256"]',
   'req.headers.cookie',
   '*.password',
+  '*.currentPassword',
+  '*.newPassword',
+  '*.temporaryPassword',
+  '*.challengeToken',
+  '*.accessToken',
+  '*.secret',
+  '*.otpauthUrl',
   '*.passwordHash',
   '*.token',
   '*.phone',
@@ -134,6 +167,7 @@ export async function buildApp(deps: AppDeps) {
     jwtExpiresIn: config.JWT_EXPIRES_IN,
     internalToken: config.INTERNAL_API_TOKEN,
     userLookup: deps.userLookup ?? createDbUserLookup(deps.db),
+    platformAdminLookup: createDbPlatformAdminLookup(deps.db),
   });
   await app.register(realtimePlugin, { corsOrigins: config.CORS_ORIGINS });
 
@@ -158,6 +192,29 @@ export async function buildApp(deps: AppDeps) {
     );
   // Queue `knowledge` is indexed here (chunks + embeddings), also inside the relay's transaction.
   app.decorate('embedderFor', embedderFor);
+
+  // Super admin: every request inside a tenant (proxy user) and on /v1/platform goes to audit_log.
+  app.addHook('onResponse', async (req, reply) => {
+    const platformAdminId = req.platform?.adminId ?? (req.user as { platformAdminId?: string } | undefined)?.platformAdminId;
+    if (!platformAdminId) return;
+    const tenantId = req.platform ? req.platform.tenantId : (req.user as { tenantId?: string }).tenantId;
+    try {
+      await audit(deps.db, {
+        platformAdminId,
+        tenantId: tenantId ?? null,
+        userId: req.platform?.proxyUserId ?? (req.user as { id?: string } | undefined)?.id ?? null,
+        action: 'http.request',
+        method: req.method,
+        path: req.routeOptions.url ?? null,
+        statusCode: reply.statusCode,
+        ip: req.ip,
+        userAgent: req.headers['user-agent'],
+        metadata: { params: (req.params ?? {}) as Record<string, unknown> },
+      });
+    } catch (err) {
+      req.log.error({ err: err instanceof Error ? err.message : String(err) }, 'audit_log write failed');
+    }
+  });
   const relayPublisher = knowledgeIndexPublisher(gatewayPublisher, deps.db, embedderFor);
   const outbox = createOutboxRelay({ db: deps.db, publisher: relayPublisher, log: app.log, intervalMs: config.OUTBOX_RELAY_INTERVAL_MS });
   app.decorate('outbox', outbox);

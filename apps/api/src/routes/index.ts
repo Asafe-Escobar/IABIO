@@ -1,3 +1,4 @@
+import { platformRoutes } from './platform.js';
 import type { FastifyPluginAsync } from 'fastify';
 import type { AppDeps } from '../app.js';
 import type { ServiceCtx } from '../services/context.js';
@@ -40,7 +41,8 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
 
   await app.register(
     async (v1) => {
-      await v1.register(authRoutes, { ctx });
+      await v1.register(authRoutes, { ctx, keys: connectors.keys });
+      await v1.register(platformRoutes, { ctx });
       await v1.register(userRoutes, { ctx });
       await v1.register(contactRoutes, { ctx });
       await v1.register(opportunityRoutes, { ctx });

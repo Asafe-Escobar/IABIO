@@ -1,7 +1,8 @@
 import { verify } from 'argon2';
-import { and, asc, eq, hashPassword, sql, users, type User } from '@crm/db';
+import { and, asc, eq, hashPassword, isNull, sql, tenants, users, type User } from '@crm/db';
 import type { UserRole } from '@crm/shared';
-import { conflict, notFound, unauthorized } from '../errors.js';
+import { AppError, conflict, notFound, unauthorized } from '../errors.js';
+import { assertStrongPassword, temporaryPassword } from './passwords.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
 import type { ServiceCtx } from './context.js';
 
@@ -20,7 +21,9 @@ export async function authenticateUser(ctx: Pick<ServiceCtx, 'db'>, email: strin
   } catch {
     ok = false;
   }
-  if (!user || !ok || !user.active) throw unauthorized('E-mail ou senha inválidos');
+  if (!user || !ok || !user.active || user.platformAdminId) throw unauthorized('E-mail ou senha inválidos');
+  const [tenant] = await ctx.db.select({ status: tenants.status }).from(tenants).where(eq(tenants.id, user.tenantId));
+  if (tenant?.status !== 'active') throw new AppError('TENANT_SUSPENDED', 'Instituição suspensa');
   await ctx.db
     .update(users)
     .set({ lastLoginAt: sql`now()` })
@@ -34,15 +37,39 @@ export async function getUser(ctx: Pick<ServiceCtx, 'db'>, tenantId: string, id:
   return row;
 }
 
+/** Same, but never the super admin's hidden proxy users (user administration). */
+export async function getVisibleUser(ctx: Pick<ServiceCtx, 'db'>, tenantId: string, id: string): Promise<User> {
+  const row = await getUser(ctx, tenantId, id);
+  if (row.platformAdminId) throw notFound('Usuário');
+  return row;
+}
+
+/** The user changes its own password (required on first access). */
+export async function changeOwnPassword(ctx: Pick<ServiceCtx, 'db'>, tenantId: string, id: string, current: string, next: string) {
+  const user = await getUser(ctx, tenantId, id);
+  if (!(await verify(user.passwordHash, current).catch(() => false))) throw unauthorized('Senha atual incorreta');
+  assertStrongPassword(next, user.email);
+  if (await verify(user.passwordHash, next).catch(() => false)) {
+    throw new AppError('UNPROCESSABLE', 'A nova senha precisa ser diferente da atual', [{ path: 'newPassword', message: 'same as current' }]);
+  }
+  await ctx.db
+    .update(users)
+    .set({ passwordHash: await hashPassword(next), mustChangePassword: false, passwordChangedAt: sql`now()`, updatedAt: sql`now()` })
+    .where(and(eq(users.tenantId, tenantId), eq(users.id, id)));
+}
+
 export async function listUsers(ctx: Pick<ServiceCtx, 'db'>, tenantId: string): Promise<User[]> {
-  return ctx.db.select().from(users).where(eq(users.tenantId, tenantId)).orderBy(asc(users.name));
+  return ctx.db.select().from(users).where(and(eq(users.tenantId, tenantId), isNull(users.platformAdminId))).orderBy(asc(users.name));
 }
 
 export async function createUser(
   ctx: Pick<ServiceCtx, 'db'>,
   tenantId: string,
-  input: { name: string; email: string; password: string; role: UserRole },
-): Promise<User> {
+  input: { name: string; email: string; password?: string | undefined; role: UserRole },
+): Promise<User & { temporaryPassword?: string }> {
+  // Always a temporary password: the user must change it on first access.
+  if (input.password !== undefined) assertStrongPassword(input.password, input.email, 'password');
+  const password = input.password ?? temporaryPassword();
   try {
     const [row] = await ctx.db
       .insert(users)
@@ -50,12 +77,13 @@ export async function createUser(
         tenantId,
         name: input.name.trim(),
         email: input.email.trim().toLowerCase(),
-        passwordHash: await hashPassword(input.password),
+        passwordHash: await hashPassword(password),
         role: input.role,
+        mustChangePassword: true,
       })
       .returning();
     if (!row) throw new Error('user insert failed');
-    return row;
+    return input.password === undefined ? { ...row, temporaryPassword: password } : row;
   } catch (err) {
     if (pgErrorCode(err) === PG.uniqueViolation) throw conflict('E-mail já cadastrado');
     throw err;
@@ -69,12 +97,13 @@ export async function updateUser(
   input: { name?: string | undefined; role?: UserRole | undefined; active?: boolean | undefined; password?: string | undefined },
 ): Promise<User> {
   const passwordHash = input.password !== undefined ? await hashPassword(input.password) : undefined;
+  if (input.password !== undefined) assertStrongPassword(input.password, undefined, 'password');
   return ctx.db.transaction(async (tx) => {
     // Lock the tenant's active admins so two concurrent demotions cannot both pass the check.
     const admins = await tx
       .select({ id: users.id })
       .from(users)
-      .where(and(eq(users.tenantId, tenantId), eq(users.role, 'admin'), eq(users.active, true)))
+      .where(and(eq(users.tenantId, tenantId), eq(users.role, 'admin'), eq(users.active, true), isNull(users.platformAdminId)))
       .for('update');
     const isActiveAdmin = admins.some((a) => a.id === id);
     const losesAdmin = (input.role !== undefined && input.role !== 'admin') || input.active === false;
@@ -87,10 +116,11 @@ export async function updateUser(
         ...(input.name !== undefined ? { name: input.name.trim() } : {}),
         ...(input.role !== undefined ? { role: input.role } : {}),
         ...(input.active !== undefined ? { active: input.active, ...(input.active ? {} : { online: false }) } : {}),
-        ...(passwordHash !== undefined ? { passwordHash } : {}),
+        // A password set by an admin is temporary.
+        ...(passwordHash !== undefined ? { passwordHash, mustChangePassword: true } : {}),
         updatedAt: sql`now()`,
       })
-      .where(and(eq(users.tenantId, tenantId), eq(users.id, id)))
+      .where(and(eq(users.tenantId, tenantId), eq(users.id, id), isNull(users.platformAdminId)))
       .returning();
     if (!row) throw notFound('Usuário');
     return row;

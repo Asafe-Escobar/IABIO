@@ -38,6 +38,8 @@ export const pagination = z.object({
 });
 export const page = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item), total: z.number().int() });
 
+export const tenantStatusDto = z.enum(['active', 'suspended']);
+
 export const userDto = z
   .object({
     id: z.uuid(),
@@ -47,6 +49,8 @@ export const userDto = z
     role: z.enum(USER_ROLES),
     online: z.boolean(),
     active: z.boolean(),
+    /** First access / password reset: only /auth/me and /auth/password work until changed. */
+    mustChangePassword: z.boolean(),
     lastLoginAt: z.date().nullable(),
     createdAt: z.date(),
   })
