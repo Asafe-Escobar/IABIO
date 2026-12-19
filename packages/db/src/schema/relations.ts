@@ -1,6 +1,12 @@
 import { relations } from 'drizzle-orm';
 import {
+  agentProfiles,
   agentRuns,
+  brainEntries,
+  brainExamples,
+  brainVersionEntries,
+  brainVersions,
+  contactMemories,
   attributions,
   contacts,
   accessLogs,
@@ -53,6 +59,7 @@ export const contactsRelations = relations(contacts, ({ one, many }) => ({
   tenant: one(tenants, { fields: [contacts.tenantId], references: [tenants.id] }),
   opportunities: many(opportunities),
   conversations: many(conversations),
+  memories: many(contactMemories),
 }));
 
 export const opportunitiesRelations = relations(opportunities, ({ one, many }) => ({
@@ -89,6 +96,7 @@ export const qualificationsRelations = relations(qualifications, ({ one }) => ({
 
 export const agentRunsRelations = relations(agentRuns, ({ one }) => ({
   conversation: one(conversations, { fields: [agentRuns.conversationId], references: [conversations.id] }),
+  opportunity: one(opportunities, { fields: [agentRuns.opportunityId], references: [opportunities.id] }),
 }));
 
 export const handoffsRelations = relations(handoffs, ({ one }) => ({
@@ -120,4 +128,40 @@ export const accessLogsRelations = relations(accessLogs, ({ one }) => ({
 export const leadTouchesRelations = relations(leadTouches, ({ one }) => ({
   opportunity: one(opportunities, { fields: [leadTouches.opportunityId], references: [opportunities.id] }),
   contact: one(contacts, { fields: [leadTouches.contactId], references: [contacts.id] }),
+}));
+
+export const agentProfilesRelations = relations(agentProfiles, ({ one }) => ({
+  tenant: one(tenants, { fields: [agentProfiles.tenantId], references: [tenants.id] }),
+  createdByUser: one(users, { fields: [agentProfiles.createdBy], references: [users.id] }),
+}));
+
+export const brainVersionsRelations = relations(brainVersions, ({ one, many }) => ({
+  tenant: one(tenants, { fields: [brainVersions.tenantId], references: [tenants.id] }),
+  entries: many(brainVersionEntries),
+}));
+
+export const brainEntriesRelations = relations(brainEntries, ({ one, many }) => ({
+  tenant: one(tenants, { fields: [brainEntries.tenantId], references: [tenants.id] }),
+  approvedByUser: one(users, { fields: [brainEntries.approvedBy], references: [users.id] }),
+  versions: many(brainVersionEntries),
+  examples: many(brainExamples),
+}));
+
+// brain_version joins by (tenant_id, version); filter by tenant_id in queries.
+export const brainVersionEntriesRelations = relations(brainVersionEntries, ({ one }) => ({
+  version: one(brainVersions, {
+    fields: [brainVersionEntries.tenantId, brainVersionEntries.brainVersion],
+    references: [brainVersions.tenantId, brainVersions.version],
+  }),
+  entry: one(brainEntries, { fields: [brainVersionEntries.entryId], references: [brainEntries.id] }),
+}));
+
+export const brainExamplesRelations = relations(brainExamples, ({ one }) => ({
+  entry: one(brainEntries, { fields: [brainExamples.entryId], references: [brainEntries.id] }),
+  sourceConversation: one(conversations, { fields: [brainExamples.sourceConversationId], references: [conversations.id] }),
+}));
+
+export const contactMemoriesRelations = relations(contactMemories, ({ one }) => ({
+  contact: one(contacts, { fields: [contactMemories.contactId], references: [contacts.id] }),
+  sourceMessage: one(messages, { fields: [contactMemories.sourceMessageId], references: [messages.id] }),
 }));

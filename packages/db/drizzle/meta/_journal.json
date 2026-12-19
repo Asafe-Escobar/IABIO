@@ -71,6 +71,13 @@
       "when": 1797644116829,
       "tag": "0009_lead_touches_contact_fk_outbox_checks",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797646232174,
+      "tag": "0010_agent_brain",
+      "breakpoints": true
     }
   ]
 }

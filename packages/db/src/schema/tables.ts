@@ -20,6 +20,7 @@ import {
   jsonb,
   numeric,
   pgTable,
+  type PgTableExtraConfigValue,
   real,
   text,
   unique,
@@ -27,11 +28,25 @@ import {
   uuid,
   vector,
 } from 'drizzle-orm/pg-core';
-import type { AccessLogAction, AccessLogResourceType, AgentConfig } from '@crm/shared';
+import type {
+  AccessLogAction,
+  AccessLogResourceType,
+  AgentConfig,
+  AgentProfile,
+  BrainEntryEvidence,
+  BrainVersionMetrics,
+} from '@crm/shared';
 import { DEFAULT_HANDOFF_THRESHOLD, DEFAULT_TIMEZONE } from '@crm/shared';
 import { id, timestamps, tstz } from './columns.js';
 import {
+  agentRunStatusEnum,
   attributionSourceEnum,
+  brainEntrySourceEnum,
+  brainEntryStatusEnum,
+  brainEntryTypeEnum,
+  brainExampleOutcomeEnum,
+  brainVersionStatusEnum,
+  contactMemorySourceEnum,
   consentSourceEnum,
   dataSubjectRequestStatusEnum,
   dataSubjectRequestTypeEnum,
@@ -343,10 +358,16 @@ export const conversations = pgTable('conversations', {
   lastOutboundAt: tstz('last_outbound_at'),
   /** Rolling summary written by the fast model once the conversation exceeds 20 messages. */
   summary: text('summary'),
+  /**
+   * Last message covered by `summary` (a message of this same conversation, FK
+   * `conversations_summarized_until_fk`). Messages after it go to the prompt verbatim.
+   */
+  summarizedUntilMessageId: uuid('summarized_until_message_id'),
   /** AI turns so far (limit 40 per conversation, section 7.1). */
   aiTurnCount: integer('ai_turn_count').notNull().default(0),
   ...timestamps(),
-}, (t) => [
+  // Explicit return type: conversations ↔ messages reference each other.
+}, (t): PgTableExtraConfigValue[] => [
   unique('conversations_tenant_id_id_key').on(t.tenantId, t.id),
   foreignKey({
     name: 'conversations_contact_fk',
@@ -357,6 +378,11 @@ export const conversations = pgTable('conversations', {
     name: 'conversations_instance_fk',
     columns: [t.tenantId, t.instanceId],
     foreignColumns: [whatsappInstances.tenantId, whatsappInstances.id],
+  }),
+  foreignKey({
+    name: 'conversations_summarized_until_fk',
+    columns: [t.tenantId, t.id, t.summarizedUntilMessageId],
+    foreignColumns: [messages.tenantId, messages.conversationId, messages.id],
   }),
   index('conversations_tenant_contact_idx').on(t.tenantId, t.contactId),
   index('conversations_tenant_status_idx').on(t.tenantId, t.status, t.lastInboundAt),
@@ -389,6 +415,9 @@ export const messages = pgTable('messages', {
     columns: [t.tenantId, t.authorUserId],
     foreignColumns: [users.tenantId, users.id],
   }),
+  unique('messages_tenant_id_id_key').on(t.tenantId, t.id),
+  // Lets other tables require "a message of this conversation" (summary cursor, agent_runs trigger).
+  unique('messages_tenant_conversation_id_key').on(t.tenantId, t.conversationId, t.id),
   index('messages_tenant_conversation_idx').on(t.tenantId, t.conversationId, t.createdAt),
   uniqueIndex('messages_conversation_wa_id_key').on(t.conversationId, t.waMessageId),
   // Inbound dedupe across conversations (gateway redelivery). WhatsApp ids are random
@@ -494,8 +523,19 @@ export const agentRuns = pgTable('agent_runs', {
   id: id(),
   tenantId: tenantId(),
   conversationId: uuid('conversation_id').notNull(),
+  opportunityId: uuid('opportunity_id'),
+  /** Inbound message that started the turn (a message of this conversation). */
+  triggerMessageId: uuid('trigger_message_id'),
+  status: agentRunStatusEnum('status'),
+  /** Generation attempts in the turn (1 + reviewer retries, max 3). */
+  attempts: integer('attempts').notNull().default(1),
+  error: text('error'),
   model: text('model'),
   promptVersion: text('prompt_version').notNull(),
+  /** `brain_versions.version` used in the turn (null = no brain yet). */
+  brainVersion: integer('brain_version'),
+  /** `agent_profiles.version` used in the turn. */
+  agentProfileVersion: integer('agent_profile_version'),
   /** Extended-thinking output. Never sent to the lead. */
   thinking: text('thinking'),
   toolCalls: jsonb('tool_calls').$type<ToolCallRecord[]>().notNull().default(sql`'[]'::jsonb`),
@@ -504,6 +544,8 @@ export const agentRuns = pgTable('agent_runs', {
   reviewerNotes: text('reviewer_notes'),
   tokensIn: integer('tokens_in').notNull().default(0),
   tokensOut: integer('tokens_out').notNull().default(0),
+  cacheReadTokens: integer('cache_read_tokens').notNull().default(0),
+  cacheWriteTokens: integer('cache_write_tokens').notNull().default(0),
   costUsd: numeric('cost_usd', { precision: 12, scale: 6, mode: 'number' }).notNull().default(0),
   latencyMs: integer('latency_ms'),
   ...timestamps(),
@@ -513,7 +555,34 @@ export const agentRuns = pgTable('agent_runs', {
     columns: [t.tenantId, t.conversationId],
     foreignColumns: [conversations.tenantId, conversations.id],
   }).onDelete('cascade'),
+  foreignKey({
+    name: 'agent_runs_opportunity_fk',
+    columns: [t.tenantId, t.opportunityId],
+    foreignColumns: [opportunities.tenantId, opportunities.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'agent_runs_trigger_message_fk',
+    columns: [t.tenantId, t.conversationId, t.triggerMessageId],
+    foreignColumns: [messages.tenantId, messages.conversationId, messages.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'agent_runs_brain_version_fk',
+    columns: [t.tenantId, t.brainVersion],
+    foreignColumns: [brainVersions.tenantId, brainVersions.version],
+  }),
+  foreignKey({
+    name: 'agent_runs_agent_profile_version_fk',
+    columns: [t.tenantId, t.agentProfileVersion],
+    foreignColumns: [agentProfiles.tenantId, agentProfiles.version],
+  }),
   index('agent_runs_tenant_conversation_idx').on(t.tenantId, t.conversationId, t.createdAt),
+  index('agent_runs_tenant_brain_version_idx').on(t.tenantId, t.brainVersion, t.createdAt),
+  check('agent_runs_attempts_range', sql`${t.attempts} between 1 and 10`),
+  check(
+    'agent_runs_tokens_non_negative',
+    sql`${t.tokensIn} >= 0 and ${t.tokensOut} >= 0 and ${t.cacheReadTokens} >= 0 and ${t.cacheWriteTokens} >= 0`,
+  ),
+  check('agent_runs_error_status', sql`${t.status} is distinct from 'error' or ${t.error} is not null`),
 ]);
 
 export const handoffs = pgTable('handoffs', {
@@ -605,6 +674,210 @@ export const knowledgeChunks = pgTable('knowledge_chunks', {
   // than k rows. On pgvector >= 0.8 run `SET LOCAL hnsw.iterative_scan = relaxed_order` in the search
   // transaction; partial index / partitioning per tenant later if needed.
   index('knowledge_chunks_embedding_hnsw_idx').using('hnsw', t.embedding.op('vector_cosine_ops')),
+]);
+
+// ---------------------------------------------------------------------------
+// Agent brain (docs/agent-brain.md sections 3, 7 and 8)
+// ---------------------------------------------------------------------------
+/**
+ * Business profile + persona, versioned. One row per version; at most one
+ * active per tenant (`agent_profiles_one_active_per_tenant`). `profile` and
+ * `version` are immutable (trigger `agent_profiles_immutable`): editing the
+ * profile means inserting version n+1 and moving `is_active`, which keeps the
+ * history. Learning settings stay in `tenants.agent_config.learning`.
+ */
+export const agentProfiles = pgTable('agent_profiles', {
+  id: id(),
+  tenantId: tenantId(),
+  version: integer('version').notNull(),
+  profile: jsonb('profile').$type<AgentProfile>().notNull(),
+  isActive: boolean('is_active').notNull().default(false),
+  createdBy: uuid('created_by'),
+  note: text('note'),
+  activatedAt: tstz('activated_at'),
+  ...timestamps(),
+}, (t) => [
+  unique('agent_profiles_tenant_id_id_key').on(t.tenantId, t.id),
+  unique('agent_profiles_tenant_version_key').on(t.tenantId, t.version),
+  uniqueIndex('agent_profiles_one_active_per_tenant').on(t.tenantId).where(sql`${t.isActive}`),
+  foreignKey({
+    name: 'agent_profiles_created_by_fk',
+    columns: [t.tenantId, t.createdBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  check('agent_profiles_version_positive', sql`${t.version} >= 1`),
+  check('agent_profiles_active_has_activated_at', sql`not ${t.isActive} or ${t.activatedAt} is not null`),
+]);
+
+/**
+ * Brain versions. Each approval produces version n+1, listed with its entries
+ * in `brain_version_entries`. `canary` goes to `rollout_percent` of the
+ * conversations; at most one `active` and one `canary` per tenant.
+ */
+export const brainVersions = pgTable('brain_versions', {
+  id: id(),
+  tenantId: tenantId(),
+  version: integer('version').notNull(),
+  status: brainVersionStatusEnum('status').notNull().default('draft'),
+  rolloutPercent: integer('rollout_percent').notNull().default(10),
+  metrics: jsonb('metrics').$type<BrainVersionMetrics>().notNull().default(sql`'{"conversations":0}'::jsonb`),
+  createdBy: uuid('created_by'),
+  note: text('note'),
+  activatedAt: tstz('activated_at'),
+  retiredAt: tstz('retired_at'),
+  ...timestamps(),
+}, (t) => [
+  unique('brain_versions_tenant_id_id_key').on(t.tenantId, t.id),
+  unique('brain_versions_tenant_version_key').on(t.tenantId, t.version),
+  uniqueIndex('brain_versions_one_active_per_tenant').on(t.tenantId).where(sql`${t.status} = 'active'`),
+  uniqueIndex('brain_versions_one_canary_per_tenant').on(t.tenantId).where(sql`${t.status} = 'canary'`),
+  foreignKey({
+    name: 'brain_versions_created_by_fk',
+    columns: [t.tenantId, t.createdBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  check('brain_versions_version_positive', sql`${t.version} >= 1`),
+  check('brain_versions_rollout_range', sql`${t.rolloutPercent} between 0 and 100`),
+  check('brain_versions_active_has_activated_at', sql`${t.status} <> 'active' or ${t.activatedAt} is not null`),
+  check('brain_versions_retired_has_retired_at', sql`${t.status} <> 'retired' or ${t.retiredAt} is not null`),
+]);
+
+/**
+ * Learned or manual brain entries. `fact` and `gap` can never be approved
+ * without a human (`brain_entries_human_approval`: approved_by required);
+ * `playbook` / `example` may be auto-approved (approved_by null) in learning
+ * mode `auto`. `brain_version` is the version the approval created. Entries are
+ * never deleted by the app: `retired` keeps the history. `evidence_count` is
+ * bumped by mining dedupe instead of inserting a near-duplicate.
+ */
+export const brainEntries = pgTable('brain_entries', {
+  id: id(),
+  tenantId: tenantId(),
+  type: brainEntryTypeEnum('type').notNull(),
+  status: brainEntryStatusEnum('status').notNull().default('proposed'),
+  source: brainEntrySourceEnum('source').notNull(),
+  /** Short label: the question (fact/gap), the situation (playbook). */
+  title: text('title'),
+  content: text('content').notNull(),
+  embedding: vector('embedding', { dimensions: EMBEDDING_DIMENSIONS }),
+  evidence: jsonb('evidence').$type<BrainEntryEvidence>().notNull().default(sql`'{}'::jsonb`),
+  evidenceCount: integer('evidence_count').notNull().default(1),
+  approvedBy: uuid('approved_by'),
+  approvedAt: tstz('approved_at'),
+  brainVersion: integer('brain_version'),
+  retiredAt: tstz('retired_at'),
+  retiredReason: text('retired_reason'),
+  ...timestamps(),
+}, (t) => [
+  unique('brain_entries_tenant_id_id_key').on(t.tenantId, t.id),
+  foreignKey({
+    name: 'brain_entries_approved_by_fk',
+    columns: [t.tenantId, t.approvedBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  foreignKey({
+    name: 'brain_entries_brain_version_fk',
+    columns: [t.tenantId, t.brainVersion],
+    foreignColumns: [brainVersions.tenantId, brainVersions.version],
+  }),
+  index('brain_entries_tenant_status_type_idx').on(t.tenantId, t.status, t.type),
+  // Same caveat as knowledge_chunks: global HNSW, filter tenant/status after the scan.
+  index('brain_entries_embedding_hnsw_idx').using('hnsw', t.embedding.op('vector_cosine_ops')),
+  check('brain_entries_content_not_empty', sql`length(btrim(${t.content})) > 0`),
+  check('brain_entries_evidence_count_non_negative', sql`${t.evidenceCount} >= 0`),
+  check('brain_entries_approved_has_approved_at', sql`${t.status} <> 'approved' or ${t.approvedAt} is not null`),
+  check(
+    'brain_entries_human_approval',
+    sql`${t.type} not in ('fact', 'gap') or ${t.approvedAt} is null or ${t.approvedBy} is not null`,
+  ),
+  check('brain_entries_retired_has_retired_at', sql`${t.status} <> 'retired' or ${t.retiredAt} is not null`),
+]);
+
+/** Entries included in each brain version. Append-only (trigger `brain_version_entries_append_only`). */
+export const brainVersionEntries = pgTable('brain_version_entries', {
+  id: id(),
+  tenantId: tenantId(),
+  brainVersion: integer('brain_version').notNull(),
+  entryId: uuid('entry_id').notNull(),
+  ...timestamps(),
+}, (t) => [
+  foreignKey({
+    name: 'brain_version_entries_version_fk',
+    columns: [t.tenantId, t.brainVersion],
+    foreignColumns: [brainVersions.tenantId, brainVersions.version],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'brain_version_entries_entry_fk',
+    columns: [t.tenantId, t.entryId],
+    foreignColumns: [brainEntries.tenantId, brainEntries.id],
+  }).onDelete('cascade'),
+  uniqueIndex('brain_version_entries_version_entry_key').on(t.tenantId, t.brainVersion, t.entryId),
+  index('brain_version_entries_entry_idx').on(t.tenantId, t.entryId),
+]);
+
+/**
+ * Anonymized excerpts of real conversations (no phone, name or e-mail) used as
+ * few-shot examples, retrieved by similarity. Removed with the source
+ * conversation (LGPD erasure) and with the entry they belong to.
+ */
+export const brainExamples = pgTable('brain_examples', {
+  id: id(),
+  tenantId: tenantId(),
+  entryId: uuid('entry_id'),
+  sourceConversationId: uuid('source_conversation_id'),
+  content: text('content').notNull(),
+  embedding: vector('embedding', { dimensions: EMBEDDING_DIMENSIONS }),
+  outcome: brainExampleOutcomeEnum('outcome').notNull(),
+  active: boolean('active').notNull().default(true),
+  ...timestamps(),
+}, (t) => [
+  unique('brain_examples_tenant_id_id_key').on(t.tenantId, t.id),
+  foreignKey({
+    name: 'brain_examples_entry_fk',
+    columns: [t.tenantId, t.entryId],
+    foreignColumns: [brainEntries.tenantId, brainEntries.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'brain_examples_source_conversation_fk',
+    columns: [t.tenantId, t.sourceConversationId],
+    foreignColumns: [conversations.tenantId, conversations.id],
+  }).onDelete('cascade'),
+  index('brain_examples_tenant_active_idx').on(t.tenantId, t.active),
+  index('brain_examples_embedding_hnsw_idx').using('hnsw', t.embedding.op('vector_cosine_ops')),
+  check('brain_examples_content_not_empty', sql`length(btrim(${t.content})) > 0`),
+]);
+
+/**
+ * What the agent knows about a person, across conversations: one value per
+ * `key` (snake_case slug, `CONTACT_MEMORY_KEY_PATTERN`) per contact; the
+ * extractor upserts on `contact_memories_contact_key`. Erased with the contact.
+ */
+export const contactMemories = pgTable('contact_memories', {
+  id: id(),
+  tenantId: tenantId(),
+  contactId: uuid('contact_id').notNull(),
+  key: text('key').notNull(),
+  value: text('value').notNull(),
+  confidence: real('confidence').notNull().default(1),
+  source: contactMemorySourceEnum('source').notNull().default('extractor'),
+  sourceMessageId: uuid('source_message_id'),
+  ...timestamps(),
+}, (t) => [
+  unique('contact_memories_tenant_id_id_key').on(t.tenantId, t.id),
+  foreignKey({
+    name: 'contact_memories_contact_fk',
+    columns: [t.tenantId, t.contactId],
+    foreignColumns: [contacts.tenantId, contacts.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'contact_memories_source_message_fk',
+    columns: [t.tenantId, t.sourceMessageId],
+    foreignColumns: [messages.tenantId, messages.id],
+  }).onDelete('cascade'),
+  uniqueIndex('contact_memories_contact_key').on(t.tenantId, t.contactId, t.key),
+  check('contact_memories_key_format', sql`${t.key} ~ '^[a-z0-9_]{1,64}$'`),
+  check('contact_memories_value_not_empty', sql`length(btrim(${t.value})) > 0`),
+  check('contact_memories_confidence_range', sql`${t.confidence} between 0 and 1`),
 ]);
 
 // ---------------------------------------------------------------------------
