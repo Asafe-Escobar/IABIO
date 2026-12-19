@@ -28,13 +28,19 @@ async function adminExec(url: string, stmts: string[]) {
 /** Recreates and migrates the template database; drops clones left by an earlier run. */
 export async function preparePgTemplate(url: string) {
   const { name } = split(url);
+  // this drops databases: refuse anything that is not clearly a throwaway test database
+  if (!name.endsWith('_test')) throw new Error(`DATABASE_URL_TEST must name a *_test database (got "${name}")`);
+  if (process.env.DATABASE_URL && split(process.env.DATABASE_URL).name === name) {
+    throw new Error('DATABASE_URL_TEST must not point at the DATABASE_URL database');
+  }
   const h = createDb(split(url).admin, { max: 1 });
   try {
     const left = await h.client.unsafe<{ datname: string }[]>(
       `select datname from pg_database where datname like $1`,
-      [`${name}\\_%`],
+      [`${name.replace(/[_%\\]/g, '\\$&')}\\_%`],
     );
-    for (const { datname } of left) await h.client.unsafe(`drop database if exists ${ident(datname)} with (force)`);
+    const clone = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}_\\d+_\\d+$`);
+    for (const { datname } of left.filter((d) => clone.test(d.datname))) await h.client.unsafe(`drop database if exists ${ident(datname)} with (force)`);
     await h.client.unsafe(`drop database if exists ${ident(name)} with (force)`);
     await h.client.unsafe(`create database ${ident(name)}`);
   } finally {
