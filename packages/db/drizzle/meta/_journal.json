@@ -99,6 +99,13 @@
       "when": 1797676121004,
       "tag": "0013_onboarding_review_fixes",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797684628343,
+      "tag": "0014_gateway_split",
+      "breakpoints": true
     }
   ]
 }
