@@ -134,6 +134,13 @@
       "when": 1797720882337,
       "tag": "0018_platform_admin",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797721448815,
+      "tag": "0019_platform_admin_totp_step",
+      "breakpoints": true
     }
   ]
 }

@@ -1189,6 +1189,8 @@ export const platformAdmins = pgTable('platform_admins', {
   totpSecret: text('totp_secret'),
   /** When the first TOTP code was confirmed. */
   totpEnabledAt: tstz('totp_enabled_at'),
+  /** Last accepted TOTP time step (unix / 30): a code is never accepted twice. */
+  totpLastStep: integer('totp_last_step'),
   mustChangePassword: boolean('must_change_password').notNull().default(true),
   active: boolean('active').notNull().default(true),
   lastLoginAt: tstz('last_login_at'),
