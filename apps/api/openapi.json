@@ -130,6 +130,65 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          "segment": {
+            "default": "generic",
+            "type": "string",
+            "enum": [
+              "clinic",
+              "real_estate",
+              "education",
+              "generic"
+            ]
+          },
+          "conversationGoal": {
+            "default": "",
+            "type": "string"
+          },
+          "addressForm": {
+            "default": "voce",
+            "type": "string",
+            "enum": [
+              "voce",
+              "senhor"
+            ]
+          },
+          "emojiPolicy": {
+            "default": "few",
+            "type": "string",
+            "enum": [
+              "none",
+              "few",
+              "free"
+            ]
+          },
+          "forbiddenWords": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "handoffTopics": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "disqualifiers": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "afterHours": {
+            "default": "",
+            "type": "string"
           }
         },
         "required": [
@@ -1474,6 +1533,65 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          "segment": {
+            "default": "generic",
+            "type": "string",
+            "enum": [
+              "clinic",
+              "real_estate",
+              "education",
+              "generic"
+            ]
+          },
+          "conversationGoal": {
+            "default": "",
+            "type": "string"
+          },
+          "addressForm": {
+            "default": "voce",
+            "type": "string",
+            "enum": [
+              "voce",
+              "senhor"
+            ]
+          },
+          "emojiPolicy": {
+            "default": "few",
+            "type": "string",
+            "enum": [
+              "none",
+              "few",
+              "free"
+            ]
+          },
+          "forbiddenWords": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "handoffTopics": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "disqualifiers": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "afterHours": {
+            "default": "",
+            "type": "string"
           }
         },
         "required": [
@@ -1483,7 +1601,15 @@
           "differentiators",
           "persona",
           "qualificationCriteria",
-          "neverSay"
+          "neverSay",
+          "segment",
+          "conversationGoal",
+          "addressForm",
+          "emojiPolicy",
+          "forbiddenWords",
+          "handoffTopics",
+          "disqualifiers",
+          "afterHours"
         ],
         "additionalProperties": false
       },
