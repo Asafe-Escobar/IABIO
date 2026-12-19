@@ -3,6 +3,7 @@
  * (AGENTS.md section 5.1). `WhatsAppProvider` itself lives in
  * packages/whatsapp-provider; only the data types are shared here.
  */
+import type { LearningSettings } from './brain.js';
 import type { InstanceStatus, MessageType, OutboundMediaType } from './enums.js';
 
 export type { InstanceStatus };
@@ -86,6 +87,8 @@ export interface AgentConfig {
   businessHours?: { start: string; end: string; weekdays: number[] };
   allowColdOutbound?: boolean;
   promptRolloutPercent?: number;
+  /** Learning settings (docs/agent-brain.md section 7). Missing = `DEFAULT_LEARNING_SETTINGS` (manual). */
+  learning?: LearningSettings;
 }
 
 export const DEFAULT_AGENT_CONFIG: AgentConfig = {

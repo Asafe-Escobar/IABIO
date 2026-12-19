@@ -1,4 +1,4 @@
-import { PII_HASH_PEPPER_ENV, assertPiiHashPepper } from '@crm/shared';
+import { PII_HASH_PEPPER_ENV, assertPiiHashPepper, parseEncryptionKey } from '@crm/shared';
 import { z } from 'zod';
 
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
@@ -66,6 +66,10 @@ export const configSchema = z
     JWT_SECRET: z.string().min(1),
     JWT_EXPIRES_IN: z.string().default('12h'),
     INTERNAL_API_TOKEN: z.string().min(1),
+    /** WhatsApp gateway (separate service): base URL, our token there, and the secret of its webhooks (HMAC-SHA256). */
+    GATEWAY_URL: z.url(),
+    GATEWAY_API_TOKEN: z.string().min(16),
+    GATEWAY_WEBHOOK_SECRET: z.string().min(16),
     /** HMAC pepper for phone hashes in LGPD erasure records. Required everywhere (fail-fast). */
     PII_HASH_PEPPER: z.string().superRefine((v, ctx) => {
       try {
@@ -74,6 +78,28 @@ export const configSchema = z
         ctx.addIssue({ code: 'custom', message: `${PII_HASH_PEPPER_ENV} must be set (>= 32 chars)` });
       }
     }),
+    /** AES-256-GCM key for connector secrets (32 bytes, base64 or hex). Required (fail-fast). */
+    INTEGRATIONS_ENCRYPTION_KEY: z.string().superRefine((v, ctx) => {
+      try {
+        parseEncryptionKey(v);
+      } catch {
+        ctx.addIssue({ code: 'custom', message: 'INTEGRATIONS_ENCRYPTION_KEY must be 32 bytes (base64 44 chars or hex 64 chars)' });
+      }
+    }),
+    /** Previous key during rotation (decrypt only). */
+    INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS: z.preprocess(
+      emptyToUndefined,
+      z
+        .string()
+        .superRefine((v, ctx) => {
+          try {
+            parseEncryptionKey(v, 'INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS');
+          } catch {
+            ctx.addIssue({ code: 'custom', message: 'INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS must be 32 bytes (base64 or hex)' });
+          }
+        })
+        .optional(),
+    ),
     /** Background outbox relay poll interval (ms); 0 = only the post-commit flush. */
     OUTBOX_RELAY_INTERVAL_MS: z.coerce.number().int().min(0).default(1_000),
 
@@ -83,6 +109,10 @@ export const configSchema = z
     /** Page access token for the Graph API (fetches the answers of a Meta lead form). */
     META_PAGE_ACCESS_TOKEN: optionalSecret,
     META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v21.0'),
+    /** Platform Anthropic key: only used by "Testar conexão" when a tenant uses the platform key. */
+    ANTHROPIC_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+    /** Platform Voyage key (knowledge search in "Testar o agente") when the tenant has none. */
+    VOYAGE_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
     /** Master secret; each tenant's key is derived from it (see googleLeadFormKey). */
     GOOGLE_LEADFORM_KEY: optionalSecret,
     /**
@@ -108,7 +138,7 @@ export const configSchema = z
         message: 'with META_APP_SECRET set, map pages to tenants or set DEFAULT_TENANT_ID (leads would be lost)',
       });
     }
-    for (const key of ['JWT_SECRET', 'INTERNAL_API_TOKEN'] as const) {
+    for (const key of ['JWT_SECRET', 'INTERNAL_API_TOKEN', 'GATEWAY_API_TOKEN', 'GATEWAY_WEBHOOK_SECRET'] as const) {
       const value = cfg[key];
       if (value.length < 32 || value === 'change-me') {
         ctx.addIssue({ code: 'custom', path: [key], message: 'must be at least 32 chars in production' });

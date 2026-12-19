@@ -15,6 +15,19 @@ import {
   PIPELINE_STAGES,
   USER_ROLES,
   INSTANCE_STATUSES,
+  BRAIN_ENTRY_SOURCES,
+  BRAIN_ENTRY_STATUSES,
+  BRAIN_ENTRY_TYPES,
+  BRAIN_VERSION_STATUSES,
+  CONTACT_MEMORY_SOURCES,
+  agentProfileSchema,
+  learningSettingsSchema,
+  BUSINESS_SEGMENTS,
+  CONNECTION_TEST_STATUSES,
+  FORM_FIELD_TYPES,
+  INTEGRATION_PROVIDERS,
+  MCP_TOOL_MODES,
+  ONBOARDING_STATUSES,
 } from '@crm/shared';
 import { z } from 'zod';
 
@@ -145,6 +158,38 @@ export const conversationDto = z
   })
   .meta({ id: 'Conversation' });
 
+/** Inbox list item: the conversation plus who it is with and the last message (no N+1). */
+export const conversationListItemDto = z
+  .object({
+    id: z.uuid(),
+    contactId: z.uuid(),
+    instanceId: z.uuid().nullable(),
+    status: z.enum(CONVERSATION_STATUSES),
+    lastInboundAt: z.date().nullable(),
+    lastOutboundAt: z.date().nullable(),
+    summary: z.string().nullable(),
+    aiTurnCount: z.number().int(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+    contact: z.object({ id: z.uuid(), name: z.string().nullable(), phoneE164: z.string(), optedOut: z.boolean() }),
+    /** Attribution source of the contact's latest opportunity. */
+    source: z.enum(ATTRIBUTION_SOURCES).nullable(),
+    /** A handoff waits for a human. */
+    waitingHuman: z.boolean(),
+    lastMessage: z
+      .object({
+        id: z.uuid(),
+        text: z.string().nullable(),
+        type: z.enum(MESSAGE_TYPES),
+        direction: z.enum(MESSAGE_DIRECTIONS),
+        author: z.enum(MESSAGE_AUTHORS),
+        deliveryStatus: z.enum(DELIVERY_STATUSES),
+        createdAt: z.date(),
+      })
+      .nullable(),
+  })
+  .meta({ id: 'ConversationListItem' });
+
 export const messageDto = z
   .object({
     id: z.uuid(),
@@ -203,5 +248,258 @@ export const instanceUpdatedDto = z
     phone: z.string().nullable().optional(),
     /** Pairing QR code (data URL or raw string) while status is PAIRING. */
     qr: z.string().nullable().optional(),
+    /** Number Guard summary from the gateway (ok, throttled, paused...). */
+    healthStatus: z.string().optional(),
+    /** Set when the update comes from a Number Guard action. */
+    guardEvent: z.object({ signal: z.string(), action: z.string(), value: z.number().nullable(), threshold: z.number().nullable() }).optional(),
   })
   .meta({ id: 'InstanceUpdated' });
+
+// ---------------------------------------------------------------------------
+// agent brain
+// ---------------------------------------------------------------------------
+export const agentProfileBody = agentProfileSchema.meta({ id: 'AgentProfile' });
+export const learningSettingsDto = learningSettingsSchema.meta({ id: 'LearningSettings' });
+
+export const agentProfileVersionDto = z
+  .object({
+    version: z.number().int(),
+    profile: agentProfileBody,
+    isActive: z.boolean(),
+    note: z.string().nullable(),
+    createdBy: z.uuid().nullable(),
+    createdAt: z.date(),
+    activatedAt: z.date().nullable(),
+  })
+  .meta({ id: 'AgentProfileVersion' });
+
+export const brainEntryEvidenceDto = z
+  .object({
+    conversationIds: z.array(z.string()).optional(),
+    counts: z.record(z.string(), z.number()).optional(),
+    metrics: z.record(z.string(), z.number()).optional(),
+    notes: z.string().optional(),
+  })
+  .meta({ id: 'BrainEntryEvidence' });
+
+export const brainEntryDto = z
+  .object({
+    id: z.uuid(),
+    type: z.enum(BRAIN_ENTRY_TYPES),
+    status: z.enum(BRAIN_ENTRY_STATUSES),
+    source: z.enum(BRAIN_ENTRY_SOURCES),
+    title: z.string().nullable(),
+    content: z.string(),
+    evidence: brainEntryEvidenceDto,
+    evidenceCount: z.number().int(),
+    approvedBy: z.uuid().nullable(),
+    approvedAt: z.date().nullable(),
+    brainVersion: z.number().int().nullable(),
+    retiredAt: z.date().nullable(),
+    retiredReason: z.string().nullable(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+  })
+  .meta({ id: 'BrainEntry' });
+
+export const brainVersionDto = z
+  .object({
+    version: z.number().int(),
+    status: z.enum(BRAIN_VERSION_STATUSES),
+    rolloutPercent: z.number().int(),
+    metrics: z.record(z.string(), z.number()),
+    note: z.string().nullable(),
+    createdBy: z.uuid().nullable(),
+    createdAt: z.date(),
+    activatedAt: z.date().nullable(),
+    retiredAt: z.date().nullable(),
+  })
+  .meta({ id: 'BrainVersion' });
+
+export const contactMemoryDto = z
+  .object({
+    id: z.uuid(),
+    contactId: z.uuid(),
+    key: z.string(),
+    value: z.string(),
+    confidence: z.number(),
+    source: z.enum(CONTACT_MEMORY_SOURCES),
+    sourceMessageId: z.uuid().nullable(),
+    updatedAt: z.date(),
+  })
+  .meta({ id: 'ContactMemory' });
+
+// ---------------------------------------------------------------------------
+// onboarding form
+// ---------------------------------------------------------------------------
+const formOptionDto = z.object({ value: z.string(), label: z.string() });
+
+export const formFieldDto = z
+  .object({
+    key: z.string(),
+    label: z.string(),
+    type: z.enum(FORM_FIELD_TYPES),
+    required: z.boolean().optional(),
+    help: z.string().optional(),
+    placeholder: z.string().optional(),
+    options: z.array(formOptionDto).optional(),
+    /** `list`: fields of each item. */
+    get fields() {
+      return z.array(formFieldDto).optional();
+    },
+    minItems: z.number().int().optional(),
+    maxItems: z.number().int().optional(),
+    min: z.number().optional(),
+    max: z.number().optional(),
+  })
+  .meta({ id: 'FormField' });
+
+export const formDefinitionDto = z
+  .object({
+    version: z.number().int(),
+    segment: z.enum(BUSINESS_SEGMENTS),
+    sections: z.array(
+      z.object({
+        key: z.string(),
+        title: z.string(),
+        description: z.string().optional(),
+        required: z.boolean(),
+        segment: z.enum(BUSINESS_SEGMENTS).optional(),
+        fields: z.array(formFieldDto),
+      }),
+    ),
+  })
+  .meta({ id: 'FormDefinition' });
+
+/** `{ sectionKey: { fieldKey: value } }`; validated against the form definition by the service. */
+export const onboardingAnswersBody = z.record(z.string(), z.record(z.string(), z.unknown())).meta({ id: 'OnboardingAnswers' });
+
+const submissionBase = {
+  id: z.uuid(),
+  status: z.enum(ONBOARDING_STATUSES),
+  version: z.number().int().nullable(),
+  formVersion: z.number().int(),
+  segment: z.enum(BUSINESS_SEGMENTS).nullable(),
+  submittedBy: z.uuid().nullable(),
+  submittedAt: z.date().nullable(),
+  processedAt: z.date().nullable(),
+  processingError: z.string().nullable(),
+  agentProfileVersion: z.number().int().nullable(),
+  createdAt: z.date(),
+  updatedAt: z.date(),
+};
+export const onboardingSubmissionSummaryDto = z.object(submissionBase).meta({ id: 'OnboardingSubmissionSummary' });
+export const onboardingSubmissionDto = z.object({ ...submissionBase, answers: onboardingAnswersBody }).meta({ id: 'OnboardingSubmission' });
+
+export const onboardingStateDto = z
+  .object({
+    formVersion: z.number().int(),
+    segment: z.enum(BUSINESS_SEGMENTS),
+    draft: onboardingSubmissionDto.nullable(),
+    latest: onboardingSubmissionDto.nullable(),
+    /** Share of required fields filled, 0–1. */
+    progress: z.number(),
+    /** `section.field` paths still missing. */
+    missing: z.array(z.string()),
+    submitted: z.boolean(),
+    aiEnabled: z.boolean(),
+  })
+  .meta({ id: 'OnboardingState' });
+
+export const handoffTriggersDto = z
+  .object({
+    lead_requested_human: z.boolean(),
+    out_of_policy_negotiation: z.boolean(),
+    complaint_or_sensitive: z.boolean(),
+    knowledge_gap: z.boolean(),
+  })
+  .meta({ id: 'HandoffTriggers' });
+
+export const aiSettingsDto = z
+  .object({
+    enabled: z.boolean(),
+    handoffThreshold: z.number().int(),
+    /** The 4 checkboxes of "Quando passar para o atendente" (besides the score). */
+    handoffTriggers: handoffTriggersDto,
+    onboardingSubmitted: z.boolean(),
+    canEnable: z.boolean(),
+  })
+  .meta({ id: 'AiSettings' });
+
+// ---------------------------------------------------------------------------
+// connectors (never carry a secret: only last 4 chars and change date)
+// ---------------------------------------------------------------------------
+export const secretHintDto = z
+  .object({ key: z.string(), set: z.boolean(), last4: z.string().nullable(), updatedAt: z.string().nullable() })
+  .meta({ id: 'SecretHint' });
+
+export const integrationDto = z
+  .object({
+    provider: z.enum(INTEGRATION_PROVIDERS),
+    group: z.enum(['ai', 'ads', 'calendar']),
+    configured: z.boolean(),
+    enabled: z.boolean(),
+    /** Non-secret settings (shape per provider, see INTEGRATION_CONFIG_SCHEMAS). */
+    config: z.record(z.string(), z.unknown()),
+    secrets: z.array(secretHintDto),
+    lastTestStatus: z.enum(CONNECTION_TEST_STATUSES),
+    lastTestedAt: z.date().nullable(),
+    lastTestError: z.string().nullable(),
+    updatedAt: z.date().nullable(),
+  })
+  .meta({ id: 'Integration' });
+
+export const mcpToolDto = z
+  .object({
+    id: z.uuid(),
+    name: z.string(),
+    description: z.string().nullable(),
+    inputSchema: z.record(z.string(), z.unknown()).nullable(),
+    mode: z.enum(MCP_TOOL_MODES),
+    enabled: z.boolean(),
+    available: z.boolean(),
+    enabledAt: z.date().nullable(),
+    discoveredAt: z.date(),
+  })
+  .meta({ id: 'McpTool' });
+
+export const mcpServerDto = z
+  .object({
+    id: z.uuid(),
+    name: z.string(),
+    url: z.string(),
+    description: z.string().nullable(),
+    enabled: z.boolean(),
+    token: z.object({ set: z.boolean(), last4: z.string().nullable(), updatedAt: z.date().nullable() }),
+    lastTestStatus: z.enum(CONNECTION_TEST_STATUSES),
+    lastTestedAt: z.date().nullable(),
+    lastTestError: z.string().nullable(),
+    lastDiscoveredAt: z.date().nullable(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+    tools: z.array(mcpToolDto),
+  })
+  .meta({ id: 'McpServer' });
+
+/** Kanban/list item: opportunity + contact, owner, short attribution and the latest conversation summary. */
+export const opportunityListItemDto = opportunityDto
+  .extend({
+    contact: z.object({ id: z.uuid(), name: z.string().nullable(), phoneE164: z.string() }),
+    owner: z.object({ id: z.uuid(), name: z.string().nullable() }).nullable(),
+    attribution: z
+      .object({ source: z.enum(ATTRIBUTION_SOURCES), campaign: z.string().nullable(), adHeadline: z.string().nullable() })
+      .nullable(),
+    summary: z.string().nullable(),
+  })
+  .meta({ id: 'OpportunityListItem' });
+
+export const pipelineStatsDto = z
+  .object({
+    leadsToday: z.number().int(),
+    qualifiedByAiToday: z.number().int(),
+    qualifiedRate: z.number().nullable(),
+    firstResponseMedianSeconds: z.number().int().nullable(),
+    awaitingHuman: z.number().int(),
+    oldestAwaitingSince: z.date().nullable(),
+  })
+  .meta({ id: 'PipelineStats' });

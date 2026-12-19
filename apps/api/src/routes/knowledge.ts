@@ -1,4 +1,7 @@
+import fastifyMultipart from '@fastify/multipart';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { AppError } from '../errors.js';
+import { extractFileText, UPLOAD_MAX_BYTES } from '../lib/extract-text.js';
 import { z } from 'zod';
 import { idParam, knowledgeDocDto, page, pagination } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
@@ -39,6 +42,39 @@ export const knowledgeRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async
     '/knowledge-docs',
     { preHandler: writers, schema: { ...meta, body: docBody, response: { 201: knowledgeDocDto, ...authErrors } } },
     async (req, reply) => reply.status(201).send(await createDoc(ctx, req.user.tenantId, req.body)),
+  );
+
+  // Multipart only in this plugin (encapsulated): one file per request.
+  await app.register(fastifyMultipart, { limits: { fileSize: UPLOAD_MAX_BYTES, files: 1, fields: 4 } });
+
+  app.post(
+    '/knowledge-docs/upload',
+    {
+      preHandler: writers,
+      schema: {
+        ...meta,
+        consumes: ['multipart/form-data'],
+        description:
+          'Envia um arquivo (campo `file`; PDF com texto, TXT, MD ou CSV; até 10 MB) e cria um documento da base com o texto extraído. Campo opcional `title` (padrão: nome do arquivo). 422 se o formato não for suportado ou não houver texto.',
+        response: { 201: knowledgeDocDto, ...authErrors },
+      },
+    },
+    async (req, reply) => {
+      if (!req.isMultipart()) throw new AppError('BAD_REQUEST', 'Envie multipart/form-data com o campo file');
+      const part = await req.file();
+      if (!part || part.fieldname !== 'file') throw new AppError('BAD_REQUEST', 'Campo file ausente');
+      let data: Buffer;
+      try {
+        data = await part.toBuffer();
+      } catch {
+        throw new AppError('PAYLOAD_TOO_LARGE', 'Arquivo maior que 10 MB');
+      }
+      const titleField = part.fields.title;
+      const rawTitle = titleField && 'value' in titleField && typeof titleField.value === 'string' ? titleField.value : '';
+      const title = (rawTitle.trim() || part.filename.replace(/\.[^.]+$/, '') || 'Documento').slice(0, 200);
+      const content = await extractFileText({ filename: part.filename, mimetype: part.mimetype, data });
+      return reply.status(201).send(await createDoc(ctx, req.user.tenantId, { title, content }));
+    },
   );
 
   app.patch(

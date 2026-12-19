@@ -10,8 +10,7 @@ const SECTION_8_TABLES = [
   'tenants',
   'users',
   'whatsapp_instances',
-  'whatsapp_sessions',
-  'instance_health_events',
+  'gateway_webhook_events',
   'contacts',
   'opportunities',
   'attributions',
@@ -67,7 +66,12 @@ describe('schema conventions', () => {
         const ref = fk.reference();
         if (getTableConfig(ref.foreignTable).name === 'tenants') continue;
         expect(ref.columns.map((c) => c.name)[0], `${cfg.name} → ${getTableConfig(ref.foreignTable).name}`).toBe('tenant_id');
-        expect(ref.foreignColumns.map((c) => c.name).slice(0, 2)).toEqual(['tenant_id', 'id']);
+        const target = ref.foreignColumns.map((c) => c.name);
+        expect(target[0]).toBe('tenant_id');
+        // The referenced columns are exactly a unique constraint of the parent.
+        const parent = getTableConfig(ref.foreignTable);
+        const uniques = parent.uniqueConstraints.map((u) => u.columns.map((c) => c.name).join(','));
+        expect(uniques, `${cfg.name} → ${parent.name}(${target.join(',')})`).toContain(target.join(','));
       }
     }
   });

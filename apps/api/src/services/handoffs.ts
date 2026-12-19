@@ -3,7 +3,7 @@ import { EVENTS, EVENT_QUEUE, type HandoffCreatedEvent, type HandoffReason, type
 import { AppError, conflict, forbidden, notFound } from '../errors.js';
 import { addOutboxEvent } from '../lib/outbox.js';
 import type { ServiceCtx } from './context.js';
-import { getConversation } from './conversations.js';
+import { getConversation, openOpportunityOf } from './conversations.js';
 import { addStageChangedEvent, getOpportunity } from './opportunities.js';
 
 export type HandoffScope = 'pending' | 'mine' | 'accepted' | 'all';
@@ -182,4 +182,18 @@ export async function acceptHandoff(
     if ('convs' in result) for (const c of result.convs ?? []) ctx.realtime.emitToTenant(tenantId, 'conversation.updated', c);
   }
   return result.handoff;
+}
+
+/** "Transferir para atendente" from the inbox: a handoff of the conversation's open opportunity. */
+export async function manualHandoff(ctx: ServiceCtx, tenantId: string, conversationId: string, summary?: string) {
+  const conv = await getConversation(ctx, tenantId, conversationId);
+  if (conv.status === 'closed') throw conflict('Conversa encerrada');
+  const opp = await openOpportunityOf(ctx.db, tenantId, conv.contactId);
+  if (!opp) throw conflict('O contato não tem oportunidade aberta');
+  return createHandoff(ctx, tenantId, {
+    opportunityId: opp.id,
+    conversationId,
+    reason: 'manual_takeover',
+    summary: summary?.trim() || conv.summary || 'Transferido manualmente pela equipe',
+  });
 }

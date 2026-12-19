@@ -24,6 +24,12 @@ export const QUEUES = {
   numberGuard: 'number-guard',
   /** Knowledge base ingestion (chunking + embeddings). */
   knowledge: 'knowledge',
+  /** Daily learning job (mining closed conversations into brain_entries). */
+  learning: 'learning',
+  /** Lead memory extraction at the end of each AI turn. */
+  memory: 'memory',
+  /** Onboarding form submitted: build the agent profile + approved facts. */
+  onboarding: 'onboarding',
 } as const;
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES];
 
@@ -36,6 +42,9 @@ export const EVENTS = {
   opportunityStageChanged: 'opportunity.stage_changed',
   instanceStatusChanged: 'instance.status_changed',
   leadFormReceived: 'lead_form.received',
+  learningMine: 'learning.mine',
+  memoryExtract: 'memory.extract',
+  onboardingSubmitted: 'onboarding.submitted',
 } as const;
 export type EventName = (typeof EVENTS)[keyof typeof EVENTS];
 
@@ -131,6 +140,52 @@ export const leadFormReceivedEventSchema = z.object({
 });
 export type LeadFormReceivedEvent = z.infer<typeof leadFormReceivedEventSchema>;
 
+/**
+ * Daily mining of one tenant's closed conversations (docs/agent-brain.md 7).
+ * Scheduled once a day per tenant; `day` is the tenant-local date mined.
+ * Use `learningMineJobId` as the BullMQ jobId so a day is never mined twice.
+ */
+export const learningMineEventSchema = z.object({
+  ...envelope,
+  type: z.literal(EVENTS.learningMine),
+  day: z.iso.date(),
+});
+export type LearningMineEvent = z.infer<typeof learningMineEventSchema>;
+export const learningMineJobId = (tenantId: string, day: string): string => `learning-mine__${tenantId}__${day}`;
+
+/**
+ * Extract lead memory (`contact_memories` + `qualifications`) after an AI turn.
+ * `upToMessageId` is the last message the extractor may read.
+ * Use `memoryExtractJobId` as the BullMQ jobId (one extraction per turn).
+ */
+export const memoryExtractEventSchema = z.object({
+  ...envelope,
+  type: z.literal(EVENTS.memoryExtract),
+  conversationId: uuid,
+  contactId: uuid,
+  opportunityId: uuid.optional(),
+  agentRunId: uuid.optional(),
+  upToMessageId: uuid,
+});
+export type MemoryExtractEvent = z.infer<typeof memoryExtractEventSchema>;
+export const memoryExtractJobId = (tenantId: string, upToMessageId: string): string =>
+  `memory-extract__${tenantId}__${upToMessageId}`;
+
+/**
+ * Onboarding form submitted (published through the outbox in the same tx as the
+ * submit). The worker turns the answers into a new agent profile version and
+ * approved facts. Use `onboardingSubmittedJobId` as the BullMQ jobId.
+ */
+export const onboardingSubmittedEventSchema = z.object({
+  ...envelope,
+  type: z.literal(EVENTS.onboardingSubmitted),
+  submissionId: uuid,
+  version: z.number().int().min(1),
+});
+export type OnboardingSubmittedEvent = z.infer<typeof onboardingSubmittedEventSchema>;
+export const onboardingSubmittedJobId = (tenantId: string, submissionId: string): string =>
+  `onboarding-submitted__${tenantId}__${submissionId}`;
+
 export const domainEventSchema = z.discriminatedUnion('type', [
   messageReceivedEventSchema,
   handoffCreatedEventSchema,
@@ -138,6 +193,9 @@ export const domainEventSchema = z.discriminatedUnion('type', [
   opportunityStageChangedEventSchema,
   instanceStatusChangedEventSchema,
   leadFormReceivedEventSchema,
+  learningMineEventSchema,
+  memoryExtractEventSchema,
+  onboardingSubmittedEventSchema,
 ]);
 export type DomainEvent = z.infer<typeof domainEventSchema>;
 
@@ -149,4 +207,7 @@ export const EVENT_QUEUE: Record<EventName, QueueName> = {
   'opportunity.stage_changed': QUEUES.conversions,
   'instance.status_changed': QUEUES.numberGuard,
   'lead_form.received': QUEUES.webhooks,
+  'learning.mine': QUEUES.learning,
+  'memory.extract': QUEUES.memory,
+  'onboarding.submitted': QUEUES.onboarding,
 };

@@ -8,11 +8,23 @@ import type { Db } from './db.js';
 import { AppError, registerErrorHandling } from './errors.js';
 import { CENSOR, scrubPii } from '@crm/shared';
 import { createOutboxRelay } from './lib/outbox.js';
+import { createGatewayClient, type GatewayClient } from './gateway/client.js';
+import { gatewayRoutingPublisher } from './gateway/relay.js';
+import { noteRejection } from './services/conversations.js';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    gateway: GatewayClient;
+  }
+}
 import type { JobPublisher } from './lib/queue.js';
 import { and, eq, users } from '@crm/db';
 import { authPlugin, type UserLookup } from './plugins/auth.js';
 import { realtimePlugin } from './plugins/realtime.js';
 import { swaggerPlugin } from './plugins/swagger.js';
+import type { ConnectionTester } from './lib/connection-tests.js';
+import type { McpClient } from './lib/mcp-client.js';
+import type { SandboxRunner } from './services/playground.js';
 import { registerRoutes } from './routes/index.js';
 import { healthRoutes, type HealthCheck } from './routes/health.js';
 
@@ -25,6 +37,12 @@ export interface AppDeps {
   logger?: FastifyServerOptions['logger'];
   /** Defaults to reading `users` from `db`. Tests without a database pass a stub. */
   userLookup?: UserLookup;
+  /** Connector probes (tests stub the network). */
+  connectorProbes?: { tester?: ConnectionTester; mcp?: McpClient };
+  /** "Testar o agente" runner (tests stub agent-core). */
+  sandboxRunner?: SandboxRunner;
+  /** WhatsApp gateway client (tests stub it). */
+  gateway?: GatewayClient;
 }
 
 /** Current role of an active user of the token's tenant, or null. */
@@ -53,6 +71,11 @@ export const LOG_REDACT_PATHS = [
   '*.phoneE164',
   '*.email',
   '*.text',
+  '*.apiKey',
+  '*.secrets',
+  '*.authorizationToken',
+  '*.accessToken',
+  '*.refreshToken',
 ];
 
 /** Logger options. Overrides (tests) keep the PII scrubber: it cannot be turned off. */
@@ -65,7 +88,7 @@ export function loggerOptions(config: Config, override?: AppDeps['logger']): Log
     redact: { paths: LOG_REDACT_PATHS, censor: CENSOR },
     serializers: {
       // Query strings may carry hub.verify_token and similar secrets: log only the path.
-      req: (req: { method: string; url: string; id: string }) => ({ id: req.id, method: req.method, path: req.url.split('?')[0] }),
+      req: (req: { method?: string; url?: string; id?: string; raw?: { url?: string } }) => ({ id: req.id, method: req.method, path: (req.url ?? req.raw?.url ?? '').split('?')[0] }),
     },
   };
   const extra: LoggerOpts = typeof override === 'object' && override ? override : {};
@@ -109,7 +132,19 @@ export async function buildApp(deps: AppDeps) {
   });
   await app.register(realtimePlugin, { corsOrigins: config.CORS_ORIGINS });
 
-  const outbox = createOutboxRelay({ db: deps.db, publisher: deps.publisher, log: app.log, intervalMs: config.OUTBOX_RELAY_INTERVAL_MS });
+  const gateway = deps.gateway ?? createGatewayClient({ baseUrl: config.GATEWAY_URL, token: config.GATEWAY_API_TOKEN });
+  app.decorate('gateway', gateway);
+  // Inside the relay's transaction: the message change and the outbox row commit together.
+  const relayPublisher = gatewayRoutingPublisher(deps.publisher, gateway, {
+    async blocked(req, reason, tx) {
+      const row = await noteRejection(tx ?? deps.db, req.tenantId, req.crmMessageId, { reason }, true);
+      if (row) app.realtime.emitToTenant(req.tenantId, 'message.updated', row);
+    },
+    async deferred(req, reason, retryAt, tx) {
+      await noteRejection(tx ?? deps.db, req.tenantId, req.crmMessageId, { reason, retryAt: retryAt.toISOString() }, false);
+    },
+  });
+  const outbox = createOutboxRelay({ db: deps.db, publisher: relayPublisher, log: app.log, intervalMs: config.OUTBOX_RELAY_INTERVAL_MS });
   app.decorate('outbox', outbox);
   app.addHook('onReady', async () => outbox.start());
   app.addHook('onClose', async () => outbox.stop());

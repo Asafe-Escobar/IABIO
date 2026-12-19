@@ -1,8 +1,8 @@
 import { hash } from 'argon2';
 import { eq } from 'drizzle-orm';
-import { DEFAULT_AGENT_CONFIG, DEFAULT_HANDOFF_THRESHOLD, DEFAULT_TIMEZONE } from '@crm/shared';
+import { DEFAULT_AGENT_CONFIG, DEFAULT_AGENT_PROFILE, DEFAULT_HANDOFF_THRESHOLD, DEFAULT_TIMEZONE } from '@crm/shared';
 import type { DbOrTx } from './client.js';
-import { tenants, users } from './schema/tables.js';
+import { agentProfiles, tenants, users } from './schema/tables.js';
 
 export interface SeedOptions {
   tenantName?: string;
@@ -51,6 +51,19 @@ export async function seed(db: DbOrTx, opts: SeedOptions = {}): Promise<SeedResu
   const tenant =
     insertedTenant[0] ?? (await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.slug, o.tenantSlug)))[0];
   if (!tenant) throw new Error('seed: tenant not found after insert');
+
+  // Template profile v1 (active) so the agent runs before onboarding fills the real one.
+  await db
+    .insert(agentProfiles)
+    .values({
+      tenantId: tenant.id,
+      version: 1,
+      profile: { ...DEFAULT_AGENT_PROFILE, companyName: o.tenantName },
+      isActive: true,
+      activatedAt: new Date(),
+      note: 'seed: modelo de exemplo',
+    })
+    .onConflictDoNothing({ target: [agentProfiles.tenantId, agentProfiles.version] });
 
   const existingUser = (await db.select({ id: users.id }).from(users).where(eq(users.email, email)))[0];
   if (existingUser) {

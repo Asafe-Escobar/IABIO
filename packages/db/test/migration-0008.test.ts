@@ -50,5 +50,6 @@ describe('migration 0008', () => {
     const old = await db.query(`select to_regclass('public.conversation_access_logs') as t`);
     expect((old.rows[0] as { t: unknown }).t).toBeNull();
     await expect(db.query(`update access_logs set action = 'view'`)).rejects.toThrow(/append-only/);
-  });
+    // Applies every migration on a fresh PGlite: slower than the default 5 s under a parallel run.
+  }, 60_000);
 });

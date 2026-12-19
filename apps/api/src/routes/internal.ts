@@ -5,8 +5,16 @@
  * Never exposed outside the internal network (reverse proxy must not route /internal).
  */
 import { BlockList, isIP, isIPv6 } from 'node:net';
-import { and, eq, whatsappInstances } from '@crm/db';
-import { DELIVERY_STATUSES, HANDOFF_REASONS, MESSAGE_TYPES, PIPELINE_STAGES, inboundMessageSchema } from '@crm/shared';
+import { and, eq, searchKnowledge, similarBrainExamples } from '@crm/db';
+import {
+  AGENT_RUN_STATUSES,
+  CONTACT_MEMORY_KEY_PATTERN,
+  DELIVERY_STATUSES,
+  HANDOFF_REASONS,
+  MESSAGE_TYPES,
+  PIPELINE_STAGES,
+  REVIEWER_VERDICTS,
+  } from '@crm/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { AppError, errorResponseSchema } from '../errors.js';
@@ -14,10 +22,17 @@ import { REALTIME_EVENTS, REALTIME_PAYLOADS } from '../plugins/realtime.js';
 import { conversationDto, handoffDto, messageDto, opportunityDetailDto, opportunityDto, qualificationDto, reasonText } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
 import { getContact } from '../services/contacts.js';
-import { getConversation, listMessages, recordInbound, recordOutbound, updateDelivery } from '../services/conversations.js';
+import { getConversation, listMessages, recordOutbound } from '../services/conversations.js';
 import { createHandoff } from '../services/handoffs.js';
+import { enqueueReplies, getConversationContext, recordAgentRun, updateSummary } from '../services/agent.js';
+import { upsertMemories } from '../services/brain.js';
+import { getAgentSettings, type ConnectorDeps } from '../services/connectors.js';
+import { applySubmission, getSubmissionForWorker } from '../services/onboarding.js';
+import { addEvidence, createMinedEntry, learningConversations, learningTenants, similarEntries } from '../services/learning.js';
+import { BRAIN_ENTRY_TYPES, BRAIN_EXAMPLE_OUTCOMES } from '@crm/shared';
+import { agentProfileBody } from '../schemas.js';
 import { changeStage, getOpportunityDetail, updateOpportunity, upsertQualification } from '../services/opportunities.js';
-import { contactDto } from '../schemas.js';
+import { contactDto, contactMemoryDto, idParam } from '../schemas.js';
 import { internalSecurity } from './common.js';
 import { qualificationField } from './opportunities.js';
 
@@ -38,7 +53,7 @@ export function buildAllowList(cidrs: string[]): BlockList | null {
   return list;
 }
 
-export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; allowedCidrs: string[] }> = async (app, { ctx, allowedCidrs }) => {
+export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; connectors: ConnectorDeps; allowedCidrs: string[] }> = async (app, { ctx, connectors, allowedCidrs }) => {
   const allow = buildAllowList(allowedCidrs);
   if (allow) {
     app.addHook('onRequest', async (req) => {
@@ -56,46 +71,11 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; allowedCid
   const meta = { tags: ['internal'], security: internalSecurity, hide: true };
 
   app.post(
-    '/inbound-messages',
-    {
-      schema: {
-        ...meta,
-        description:
-          'Gateway: mensagem recebida do lead. Deduplica contato, cria oportunidade com atribuição CTWA no primeiro contato, abre/reusa conversa, grava a mensagem (idempotente por wa message id) e aplica opt-out por palavra.',
-        body: tenant.extend({ message: inboundMessageSchema }),
-        response: {
-          200: z.object({
-            contactId: z.uuid(),
-            opportunityId: z.uuid(),
-            conversationId: z.uuid(),
-            messageId: z.uuid(),
-            created: z.boolean(),
-            optedOut: z.boolean(),
-            conversationStatus: z.enum(['ai', 'human', 'closed']),
-          }),
-          ...errors,
-        },
-      },
-    },
-    async (req) => {
-      const { tenantId, message } = req.body;
-      const instanceId = z.uuid().safeParse(message.instanceId).success ? message.instanceId : null;
-      if (!instanceId) throw new AppError('UNPROCESSABLE', 'instanceId precisa ser o id (uuid) da instância');
-      const [inst] = await ctx.db
-        .select({ id: whatsappInstances.id })
-        .from(whatsappInstances)
-        .where(and(eq(whatsappInstances.tenantId, tenantId), eq(whatsappInstances.id, instanceId)));
-      if (!inst) throw new AppError('UNPROCESSABLE', 'Instância não encontrada neste tenant');
-      return recordInbound(ctx, tenantId, message, inst.id);
-    },
-  );
-
-  app.post(
     '/messages',
     {
       schema: {
         ...meta,
-        description: 'Agent-worker/gateway: registra mensagem de saída já enfileirada na OutboundQueue.',
+        description: 'Agent-worker: registra mensagem de saída produzida fora da API.',
         body: tenant.extend({
           conversationId: z.uuid(),
           author: z.enum(['ai', 'human']),
@@ -118,20 +98,6 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; allowedCid
       }
       return reply.status(201).send(await recordOutbound(ctx, tenantId, input));
     },
-  );
-
-  app.patch(
-    '/messages/:id/delivery',
-    {
-      schema: {
-        ...meta,
-        description: 'Gateway: atualiza status de entrega (sent, delivered, read, failed, blocked).',
-        params: z.object({ id: z.uuid() }),
-        body: tenant.extend({ deliveryStatus: z.enum(DELIVERY_STATUSES), waMessageId: z.string().max(200).optional() }),
-        response: { 200: messageDto, ...errors },
-      },
-    },
-    async (req) => updateDelivery(ctx, req.body.tenantId, req.params.id, req.body),
   );
 
   app.get(
@@ -253,6 +219,278 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; allowedCid
       }
       ctx.realtime.emitToTenant(req.body.tenantId, req.body.event, req.body.payload);
       return reply.status(202).send({ ok: true as const });
+    },
+  );
+
+  // ------------------------------------------------------------------ agent-worker (docs/agent-brain.md)
+  const embedding = z.array(z.number().finite()).length(1024);
+
+  app.get(
+    '/conversations/:id/context',
+    { schema: { ...meta, description: 'Contexto do turno: perfil, playbook, contato e memórias, oportunidade, histórico e sinais.', params: idParam, querystring: tenant } },
+    async (req) => getConversationContext(ctx, req.query.tenantId, req.params.id),
+  );
+
+  app.post(
+    '/knowledge/search',
+    {
+      schema: {
+        ...meta,
+        description: 'search_knowledge: trechos de documentos ativos + fatos aprovados, por similaridade (embedding Voyage 1024).',
+        body: tenant.extend({ embedding, limit: z.number().int().min(1).max(10).default(5), minSimilarity: z.number().min(-1).max(1).optional() }),
+      },
+    },
+    async (req) => {
+      const { tenantId, embedding: e, limit, minSimilarity } = req.body;
+      const hits = await searchKnowledge(ctx.db, { tenantId, embedding: e, limit, ...(minSimilarity !== undefined ? { minSimilarity } : {}) });
+      return { items: hits.map((h) => ({ kind: h.kind, id: h.id, docId: h.docId, title: h.title, content: h.content, similarity: h.similarity })) };
+    },
+  );
+
+  app.post(
+    '/brain/examples/search',
+    { schema: { ...meta, description: 'Exemplos ativos mais parecidos com a conversa.', body: tenant.extend({ embedding, limit: z.number().int().min(1).max(5).default(3) }) } },
+    async (req) => {
+      const hits = await similarBrainExamples(ctx.db, { tenantId: req.body.tenantId, embedding: req.body.embedding, limit: req.body.limit });
+      return { items: hits.map((h) => ({ id: h.id, content: h.content, outcome: h.outcome, similarity: h.similarity })) };
+    },
+  );
+
+  app.post(
+    '/agent-runs',
+    {
+      schema: {
+        ...meta,
+        body: tenant.extend({
+          conversationId: z.uuid(),
+          opportunityId: z.uuid().optional(),
+          triggerMessageId: z.uuid().optional(),
+          kind: z.enum(['reply', 'followup']).default('reply'),
+          status: z.enum(AGENT_RUN_STATUSES),
+          model: z.string().max(100).optional(),
+          promptVersion: z.string().min(1).max(100),
+          brainVersion: z.number().int().min(1).nullable().optional(),
+          agentProfileVersion: z.number().int().min(1).nullable().optional(),
+          toolCalls: z
+            .array(
+              z.object({
+                name: z.string().min(1).max(200),
+                ok: z.boolean().optional(),
+                input: z.unknown().optional(),
+                output: z.unknown().optional(),
+                error: z.string().max(2000).optional(),
+                latencyMs: z.number().int().min(0).optional(),
+              }),
+            )
+            .max(50)
+            .default([]),
+          output: z.string().max(20_000).optional(),
+          thinking: z.string().max(50_000).optional(),
+          reviewerVerdict: z.enum(REVIEWER_VERDICTS).optional(),
+          reviewerReason: z.string().max(2000).optional(),
+          attempts: z.number().int().min(1).max(10).default(1),
+          error: z.string().max(5000).optional(),
+          inputTokens: z.number().int().min(0).default(0),
+          outputTokens: z.number().int().min(0).default(0),
+          cacheReadTokens: z.number().int().min(0).default(0),
+          cacheWriteTokens: z.number().int().min(0).default(0),
+          costUsd: z.number().min(0).default(0),
+          latencyMs: z.number().int().min(0).optional(),
+        }).refine((b) => b.status !== 'error' || !!b.error, { message: 'status error exige o campo error', path: ['error'] }),
+        response: { 201: z.object({ id: z.uuid() }), ...errors },
+      },
+    },
+    async (req, reply) => {
+      const { tenantId, toolCalls, ...input } = req.body;
+      const calls = toolCalls.map(({ ok, input: i, ...c }) => ({ ...c, input: i ?? null, ...(ok === false && !c.error ? { error: 'failed' } : {}) }));
+      return reply.status(201).send(await recordAgentRun(ctx, tenantId, { ...input, toolCalls: calls }));
+    },
+  );
+
+  app.put(
+    '/contacts/:id/memories',
+    {
+      schema: {
+        ...meta,
+        description: 'Extrator: upsert por key. Não sobrescreve o que um humano escreveu. Devolve a lista atualizada.',
+        params: idParam,
+        body: tenant.extend({
+          memories: z
+            .array(
+              z.object({
+                key: z.string().regex(CONTACT_MEMORY_KEY_PATTERN),
+                value: z.string().trim().min(1).max(1000),
+                confidence: z.number().min(0).max(1),
+                sourceMessageId: z.uuid().optional(),
+              }),
+            )
+            .min(1)
+            .max(50),
+        }),
+        response: { 200: z.object({ items: z.array(contactMemoryDto) }), ...errors },
+      },
+    },
+    async (req) => ({ items: await upsertMemories(ctx, req.body.tenantId, req.params.id, req.body.memories, 'extractor') }),
+  );
+
+  app.patch(
+    '/conversations/:id/summary',
+    {
+      schema: {
+        ...meta,
+        params: idParam,
+        body: tenant.extend({ summary: z.string().trim().min(1).max(20_000), summarizedUntilMessageId: z.uuid() }),
+        response: { 200: conversationDto, ...errors },
+      },
+    },
+    async (req) => updateSummary(ctx, req.body.tenantId, req.params.id, req.body),
+  );
+
+  app.post(
+    '/conversations/:id/replies',
+    {
+      schema: {
+        ...meta,
+        description:
+          'Resposta da IA (1 a 3 bolhas): grava como queued e enfileira no gateway via outbox; conta 1 turno. Mesmo dedupeKey = mesmas mensagens (created false). 409 conversa sem IA ou limite de turnos; 422 opt-out.',
+        params: idParam,
+        body: tenant.extend({
+          messages: z.array(z.string().trim().min(1).max(4096)).min(1).max(3),
+          dedupeKey: z.string().min(1).max(200),
+          agentRunId: z.uuid().optional(),
+          triggerMessageId: z.uuid().optional(),
+        }),
+        response: { 200: z.object({ messageIds: z.array(z.uuid()), created: z.boolean() }), ...errors },
+      },
+    },
+    async (req) => {
+      const { tenantId, ...input } = req.body;
+      return enqueueReplies(ctx, tenantId, req.params.id, input);
+    },
+  );
+
+  // ------------------------------------------------------------------ connectors / onboarding (agent-worker)
+  app.get(
+    '/tenants/:tenantId/agent-settings',
+    {
+      schema: {
+        ...meta,
+        description: 'Configuração de IA do tenant com credenciais DECIFRADAS (só rede interna; não logar). Só servidores MCP ligados e ferramentas ligadas.',
+        params: z.object({ tenantId: z.uuid() }),
+      },
+    },
+    async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      return getAgentSettings(ctx, connectors, req.params.tenantId);
+    },
+  );
+
+  app.get(
+    '/onboarding/submissions/:id',
+    { schema: { ...meta, description: 'Envio do formulário com as respostas (job onboarding.submitted).', params: idParam, querystring: tenant } },
+    async (req) => getSubmissionForWorker(ctx.db, req.query.tenantId, req.params.id),
+  );
+
+  const applyEntry = z.object({ title: z.string().trim().min(1).max(500), content: z.string().trim().min(1).max(10_000), embedding });
+  app.post(
+    '/onboarding/submissions/:id/apply',
+    {
+      schema: {
+        ...meta,
+        description:
+          'Aplica o envio numa transação: perfil n+1 ativo, fatos/playbook aprovados (aposenta os do envio anterior), versão do cérebro ativa e processed_at. Idempotente.',
+        params: idParam,
+        body: tenant.extend({
+          profile: agentProfileBody,
+          handoffThreshold: z.number().int().min(0).max(100).optional(),
+          timezone: z.string().min(1).max(64).optional(),
+          facts: z.array(applyEntry).max(500).default([]),
+          playbook: z.array(applyEntry).max(200).default([]),
+        }),
+      },
+    },
+    async (req) => {
+      const { tenantId, ...input } = req.body;
+      return applySubmission(ctx, tenantId, req.params.id, input);
+    },
+  );
+
+  // ------------------------------------------------------------------ learning (daily mining)
+  app.get(
+    '/learning/tenants',
+    { schema: { ...meta, description: 'Tenants com a IA ligada e suas configurações de aprendizado.' } },
+    async () => ({ items: await learningTenants(ctx.db) }),
+  );
+
+  app.get(
+    '/learning/conversations',
+    {
+      schema: {
+        ...meta,
+        description: 'Conversas do dia (fuso do tenant) encerradas ou com mudança de etapa, até 50, sem telefone/e-mail/nome.',
+        querystring: tenant.extend({ day: z.iso.date() }),
+      },
+    },
+    async (req) => learningConversations(ctx.db, req.query.tenantId, req.query.day),
+  );
+
+  const minedEvidence = z.object({
+    conversationIds: z.array(z.uuid()).max(500),
+    conversations: z.number().int().min(0),
+    positive: z.number().int().min(0),
+  });
+
+  app.post(
+    '/brain/entries/similar',
+    {
+      schema: {
+        ...meta,
+        description: 'Entradas propostas/aprovadas mais parecidas (deduplicação da mineração).',
+        body: tenant.extend({ embedding, types: z.array(z.enum(BRAIN_ENTRY_TYPES)).min(1), limit: z.number().int().min(1).max(5).default(5) }),
+      },
+    },
+    async (req) => ({ items: await similarEntries(ctx.db, req.body.tenantId, req.body.embedding, req.body.types, req.body.limit) }),
+  );
+
+  app.post(
+    '/brain/entries',
+    {
+      schema: {
+        ...meta,
+        description: 'Nova entrada minerada (status proposed). Com `example`, cria o exemplo ligado (ativo só após aprovação).',
+        body: tenant.extend({
+          type: z.enum(BRAIN_ENTRY_TYPES),
+          title: z.string().trim().min(1).max(500),
+          content: z.string().trim().min(1).max(10_000),
+          embedding,
+          evidence: minedEvidence,
+          example: z.object({ outcome: z.enum(BRAIN_EXAMPLE_OUTCOMES), sourceConversationId: z.uuid() }).optional(),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const { tenantId, ...input } = req.body;
+      return reply.code(201).send(await createMinedEntry(ctx, tenantId, input));
+    },
+  );
+
+  app.post(
+    '/brain/entries/:id/evidence',
+    {
+      schema: {
+        ...meta,
+        description: 'Soma evidência. `approve` só vale para playbook/example com aprendizado `auto` (mesmo caminho do painel, sem humano).',
+        params: idParam,
+        body: tenant.extend({
+          conversationIds: z.array(z.uuid()).max(500),
+          counts: z.object({ conversations: z.number().int().min(0), positive: z.number().int().min(0) }),
+          approve: z.boolean().optional(),
+        }),
+      },
+    },
+    async (req) => {
+      const { tenantId, ...input } = req.body;
+      return addEvidence(ctx, tenantId, req.params.id, input);
     },
   );
 };

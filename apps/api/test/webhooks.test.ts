@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createMemoryPublisher } from '../src/lib/queue.js';
 import { googleLeadFormKey, signMeta } from '../src/lib/signatures.js';
 import { buildApp } from '../src/app.js';
+import { recordInbound } from '../src/services/conversations.js';
 import { processLeadForm, PermanentJobError, type MetaLeadFetcher } from '../src/workers/lead-forms.js';
 import { TEST_GOOGLE_KEY, TEST_INTERNAL_TOKEN, TEST_META_SECRET, TEST_META_VERIFY, testConfig } from './helpers/config.js';
 import { createTestEnv, type TestEnv } from './helpers/app.js';
@@ -216,20 +217,17 @@ describe('internal routes', () => {
     message: { instanceId, messageId: id, fromPhone: '+5511933332222', timestamp: new Date().toISOString(), type: 'text', text: 'oi', raw: {}, ...extra },
   });
 
+  /** Inbound now arrives as a signed gateway webhook (gateway-events.test.ts); here the service is called directly. */
+  const receive = async (id: string, extra: Record<string, unknown> = {}) => recordInbound(env.ctx, env.tenantId, msg(id, extra).message as never, instanceId);
+
   it('requires the internal token (a user JWT is not enough)', async () => {
-    expect((await env.app.inject({ method: 'POST', url: '/internal/inbound-messages', payload: msg('w0') })).statusCode).toBe(401);
-    expect((await env.app.inject({ method: 'POST', url: '/internal/inbound-messages', headers: env.admin.auth, payload: msg('w0') })).statusCode).toBe(401);
+    const url = `/internal/conversations/00000000-0000-4000-8000-000000000001?tenantId=${env.tenantId}`;
+    expect((await env.app.inject({ url })).statusCode).toBe(401);
+    expect((await env.app.inject({ url, headers: env.admin.auth })).statusCode).toBe(401);
   });
 
   it('full agent-worker flow: inbound → context → qualification → score → outbound → handoff', async () => {
-    const inb = await env.app.inject({
-      method: 'POST',
-      url: '/internal/inbound-messages',
-      headers: auth,
-      payload: msg('w1', { adContext: { ctwaClid: 'clid-int', sourceId: 'src' } }),
-    });
-    expect(inb.statusCode).toBe(200);
-    const r = inb.json();
+    const r = await receive('w1', { adContext: { ctwaClid: 'clid-int', sourceId: 'src' } });
     expect(r).toMatchObject({ created: true, optedOut: false, conversationStatus: 'ai' });
 
     const ctxMsgs = await env.app.inject({ url: `/internal/conversations/${r.conversationId}/messages?tenantId=${env.tenantId}`, headers: auth });
@@ -244,8 +242,6 @@ describe('internal routes', () => {
 
     const out = await env.app.inject({ method: 'POST', url: '/internal/messages', headers: auth, payload: { tenantId: env.tenantId, conversationId: r.conversationId, author: 'ai', text: 'Olá! Sou a assistente virtual.' } });
     expect(out.statusCode).toBe(201);
-    const del = await env.app.inject({ method: 'PATCH', url: `/internal/messages/${out.json().id}/delivery`, headers: auth, payload: { tenantId: env.tenantId, deliveryStatus: 'delivered', waMessageId: 'wa-out-1' } });
-    expect(del.json()).toMatchObject({ deliveryStatus: 'delivered', waMessageId: 'wa-out-1' });
 
     const h = await env.app.inject({
       method: 'POST',
@@ -272,14 +268,14 @@ describe('internal routes', () => {
   });
 
   it('outbound with a repeated waMessageId is a 409, not a 500', async () => {
-    const r = (await env.app.inject({ method: 'POST', url: '/internal/inbound-messages', headers: auth, payload: { ...msg('w7'), message: { ...msg('w7').message, fromPhone: '+5511911110000' } } })).json();
+    const r = await receive('w7', { fromPhone: '+5511911110000' });
     const body = { tenantId: env.tenantId, conversationId: r.conversationId, author: 'ai', text: 'oi', waMessageId: 'dup-out' };
     expect((await env.app.inject({ method: 'POST', url: '/internal/messages', headers: auth, payload: body })).statusCode).toBe(201);
     expect((await env.app.inject({ method: 'POST', url: '/internal/messages', headers: auth, payload: body })).statusCode).toBe(409);
   });
 
   it('stage by the AI: disqualify needs a reason', async () => {
-    const r = (await env.app.inject({ method: 'POST', url: '/internal/inbound-messages', headers: auth, payload: { ...msg('w9'), message: { ...msg('w9').message, fromPhone: '+5511922221111' } } })).json();
+    const r = await receive('w9', { fromPhone: '+5511922221111' });
     const bad = await env.app.inject({ method: 'PATCH', url: `/internal/opportunities/${r.opportunityId}/stage`, headers: auth, payload: { tenantId: env.tenantId, stage: 'DISQUALIFIED' } });
     expect(bad.statusCode).toBe(400);
     const ok = await env.app.inject({ method: 'PATCH', url: `/internal/opportunities/${r.opportunityId}/stage`, headers: auth, payload: { tenantId: env.tenantId, stage: 'DISQUALIFIED', reason: 'Fora do perfil' } });
@@ -288,11 +284,9 @@ describe('internal routes', () => {
     expect(job?.data).toMatchObject({ changedBy: { type: 'ai' } });
   });
 
-  it('unknown instance or other tenant data → 422/404', async () => {
-    const bad = await env.app.inject({ method: 'POST', url: '/internal/inbound-messages', headers: auth, payload: { ...msg('w2'), message: { ...msg('w2').message, instanceId: '00000000-0000-4000-8000-0000000000cc' } } });
-    expect(bad.statusCode).toBe(422);
+  it('other tenant data → 404', async () => {
     const other = await env.newTenant('t-int');
-    const r = (await env.app.inject({ method: 'POST', url: '/internal/inbound-messages', headers: auth, payload: msg('w3') })).json();
+    const r = await receive('w3');
     expect((await env.app.inject({ url: `/internal/conversations/${r.conversationId}?tenantId=${other}`, headers: auth })).statusCode).toBe(404);
   });
 

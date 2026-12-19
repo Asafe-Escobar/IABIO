@@ -5,7 +5,11 @@ import {
   count,
   desc,
   eq,
+  handoffs,
+  isNull,
   leadTouches,
+  or,
+  tenants,
   opportunities,
   qualifications,
   sql,
@@ -33,22 +37,99 @@ export interface OpportunityFilter {
   contactId?: string | undefined;
   ownerUserId?: string | undefined;
   ownerType?: OwnerType | undefined;
+  /** Campaign id or utm_campaign of the attribution. */
+  campaign?: string | undefined;
   limit: number;
   offset: number;
 }
 
+/**
+ * Kanban/list: each item embeds the contact, the owner's name, a short attribution
+ * and the summary of the contact's latest conversation (one query, no N+1).
+ */
 export async function listOpportunities(ctx: ServiceCtx, tenantId: string, f: OpportunityFilter) {
   const conds = [eq(opportunities.tenantId, tenantId)];
   if (f.stage) conds.push(eq(opportunities.stage, f.stage));
   if (f.contactId) conds.push(eq(opportunities.contactId, f.contactId));
   if (f.ownerUserId) conds.push(eq(opportunities.ownerUserId, f.ownerUserId));
   if (f.ownerType) conds.push(eq(opportunities.ownerType, f.ownerType));
+  if (f.campaign) conds.push(or(eq(attributions.campaignId, f.campaign), eq(attributions.utmCampaign, f.campaign))!);
   const where = and(...conds);
-  const [items, [total]] = await Promise.all([
-    ctx.db.select().from(opportunities).where(where).orderBy(desc(opportunities.updatedAt)).limit(f.limit).offset(f.offset),
-    ctx.db.select({ n: count() }).from(opportunities).where(where),
+  const joinContact = and(eq(contacts.tenantId, opportunities.tenantId), eq(contacts.id, opportunities.contactId));
+  const joinAttr = and(eq(attributions.tenantId, opportunities.tenantId), eq(attributions.opportunityId, opportunities.id));
+  const joinOwner = and(eq(users.tenantId, opportunities.tenantId), eq(users.id, opportunities.ownerUserId));
+  const [rows, [total]] = await Promise.all([
+    ctx.db
+      .select({
+        opp: opportunities,
+        contact: { id: contacts.id, name: contacts.name, phoneE164: contacts.phoneE164 },
+        ownerName: users.name,
+        attrSource: attributions.source,
+        attrCampaign: sql<string | null>`coalesce(${attributions.utmCampaign}, ${attributions.campaignId})`,
+        attrHeadline: attributions.headline,
+        summary: sql<string | null>`(select c.summary from conversations c where c.tenant_id = ${opportunities.tenantId}
+          and c.contact_id = ${opportunities.contactId} order by c.created_at desc limit 1)`,
+      })
+      .from(opportunities)
+      .innerJoin(contacts, joinContact)
+      .leftJoin(attributions, joinAttr)
+      .leftJoin(users, joinOwner)
+      .where(where)
+      .orderBy(desc(opportunities.updatedAt))
+      .limit(f.limit)
+      .offset(f.offset),
+    ctx.db.select({ n: count() }).from(opportunities).leftJoin(attributions, joinAttr).where(where),
   ]);
-  return { items, total: total?.n ?? 0 };
+  return {
+    items: rows.map((r) => ({
+      ...r.opp,
+      contact: r.contact,
+      owner: r.opp.ownerUserId ? { id: r.opp.ownerUserId, name: r.ownerName ?? null } : null,
+      attribution: r.attrSource ? { source: r.attrSource, campaign: r.attrCampaign, adHeadline: r.attrHeadline } : null,
+      summary: r.summary,
+    })),
+    total: total?.n ?? 0,
+  };
+}
+
+/** Pipeline KPIs for the day (tenant time zone). */
+export async function opportunityStats(ctx: Pick<ServiceCtx, 'db'>, tenantId: string) {
+  const [t] = await ctx.db.select({ tz: tenants.timezone }).from(tenants).where(eq(tenants.id, tenantId));
+  const tz = t?.tz ?? 'America/Sao_Paulo';
+  const start = sql`(date_trunc('day', now() at time zone ${tz}) at time zone ${tz})`;
+  const [[leads], resp, [wait]] = await Promise.all([
+    ctx.db
+      .select({
+        today: sql<number>`count(*) filter (where ${opportunities.createdAt} >= ${start})::int`,
+        qualifiedByAi: sql<number>`count(*) filter (where ${opportunities.createdAt} >= ${start} and ${opportunities.stage} not in ('NEW', 'AI_ENGAGED', 'LOST', 'DISQUALIFIED', 'NURTURE'))::int`,
+      })
+      .from(opportunities)
+      .where(eq(opportunities.tenantId, tenantId)),
+    // Median seconds between a conversation's first inbound and first outbound, conversations created today.
+    ctx.db.execute(sql`
+      select percentile_cont(0.5) within group (order by extract(epoch from fo - fi)) as median
+      from (
+        select min(m.created_at) filter (where m.direction = 'inbound') as fi,
+               min(m.created_at) filter (where m.direction = 'outbound') as fo
+        from messages m join conversations c on c.tenant_id = m.tenant_id and c.id = m.conversation_id
+        where c.tenant_id = ${tenantId} and c.created_at >= ${start}
+        group by c.id
+      ) x where fi is not null and fo is not null and fo >= fi`),
+    ctx.db
+      .select({ n: count(), oldest: sql<string | null>`min(${handoffs.createdAt})` })
+      .from(handoffs)
+      .where(and(eq(handoffs.tenantId, tenantId), isNull(handoffs.acceptedAt))),
+  ]);
+  const median = (resp as unknown as { rows: { median: number | string | null }[] }).rows?.[0]?.median;
+  const today = leads?.today ?? 0;
+  return {
+    leadsToday: today,
+    qualifiedByAiToday: leads?.qualifiedByAi ?? 0,
+    qualifiedRate: today ? (leads?.qualifiedByAi ?? 0) / today : null,
+    firstResponseMedianSeconds: median === null || median === undefined ? null : Math.round(Number(median)),
+    awaitingHuman: wait?.n ?? 0,
+    oldestAwaitingSince: wait?.oldest ? new Date(wait.oldest) : null,
+  };
 }
 
 export async function getOpportunity(ctx: Pick<ServiceCtx, 'db'>, tenantId: string, id: string): Promise<Opportunity> {

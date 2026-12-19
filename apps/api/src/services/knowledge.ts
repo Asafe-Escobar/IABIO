@@ -53,17 +53,20 @@ export interface DocInput {
   active?: boolean | undefined;
 }
 
+/** Inserts a doc and its embedding job in the caller's transaction (flush `outboxId` after commit). */
+export async function addKnowledgeDoc(tx: DbOrTx, tenantId: string, input: DocInput): Promise<{ doc: KnowledgeDoc; outboxId: string | null }> {
+  const [doc] = await tx
+    .insert(knowledgeDocs)
+    .values({ tenantId, title: input.title, content: input.content, sourceUrl: input.sourceUrl ?? null, active: input.active ?? true })
+    .returning();
+  if (!doc) throw new Error('knowledge doc insert failed');
+  return { doc, outboxId: await notify(tx, { tenantId, docId: doc.id, action: 'upsert' }, doc.updatedAt) };
+}
+
 export async function createDoc(ctx: ServiceCtx, tenantId: string, input: DocInput): Promise<KnowledgeDoc> {
-  const { row, outboxId } = await ctx.db.transaction(async (tx) => {
-    const [row] = await tx
-      .insert(knowledgeDocs)
-      .values({ tenantId, title: input.title, content: input.content, sourceUrl: input.sourceUrl ?? null, active: input.active ?? true })
-      .returning();
-    if (!row) throw new Error('knowledge doc insert failed');
-    return { row, outboxId: await notify(tx, { tenantId, docId: row.id, action: 'upsert' }, row.updatedAt) };
-  });
+  const { doc, outboxId } = await ctx.db.transaction((tx) => addKnowledgeDoc(tx, tenantId, input));
   await ctx.outbox.flush([outboxId]);
-  return row;
+  return doc;
 }
 
 export async function updateDoc(ctx: ServiceCtx, tenantId: string, id: string, input: Partial<DocInput>): Promise<KnowledgeDoc> {
