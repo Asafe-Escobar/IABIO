@@ -1,0 +1,202 @@
+import {
+  and,
+  attributions,
+  contacts,
+  count,
+  desc,
+  eq,
+  opportunities,
+  qualifications,
+  sql,
+  users,
+  type Opportunity,
+  type Qualification,
+} from '@crm/db';
+import {
+  EVENTS,
+  EVENT_QUEUE,
+  stageRequiresReason,
+  type OpportunityStageChangedEvent,
+  type OwnerType,
+  type PipelineStage,
+} from '@crm/shared';
+import { AppError, notFound } from '../errors.js';
+import { safeJobId } from '../lib/queue.js';
+import type { Actor, ServiceCtx } from './context.js';
+
+export interface OpportunityFilter {
+  stage?: PipelineStage | undefined;
+  contactId?: string | undefined;
+  ownerUserId?: string | undefined;
+  ownerType?: OwnerType | undefined;
+  limit: number;
+  offset: number;
+}
+
+export async function listOpportunities(ctx: ServiceCtx, tenantId: string, f: OpportunityFilter) {
+  const conds = [eq(opportunities.tenantId, tenantId)];
+  if (f.stage) conds.push(eq(opportunities.stage, f.stage));
+  if (f.contactId) conds.push(eq(opportunities.contactId, f.contactId));
+  if (f.ownerUserId) conds.push(eq(opportunities.ownerUserId, f.ownerUserId));
+  if (f.ownerType) conds.push(eq(opportunities.ownerType, f.ownerType));
+  const where = and(...conds);
+  const [items, [total]] = await Promise.all([
+    ctx.db.select().from(opportunities).where(where).orderBy(desc(opportunities.updatedAt)).limit(f.limit).offset(f.offset),
+    ctx.db.select({ n: count() }).from(opportunities).where(where),
+  ]);
+  return { items, total: total?.n ?? 0 };
+}
+
+export async function getOpportunity(ctx: Pick<ServiceCtx, 'db'>, tenantId: string, id: string): Promise<Opportunity> {
+  const [row] = await ctx.db
+    .select()
+    .from(opportunities)
+    .where(and(eq(opportunities.tenantId, tenantId), eq(opportunities.id, id)));
+  if (!row) throw notFound('Oportunidade');
+  return row;
+}
+
+export async function getOpportunityDetail(ctx: ServiceCtx, tenantId: string, id: string) {
+  const opp = await getOpportunity(ctx, tenantId, id);
+  const [[contact], [attribution], quals] = await Promise.all([
+    ctx.db.select().from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, opp.contactId))),
+    ctx.db.select().from(attributions).where(and(eq(attributions.tenantId, tenantId), eq(attributions.opportunityId, id))),
+    listQualifications(ctx, tenantId, id),
+  ]);
+  if (!contact) throw notFound('Contato');
+  return { ...opp, contact, attribution: attribution ?? null, qualifications: quals };
+}
+
+export interface ChangeStageInput {
+  stage: PipelineStage;
+  reason?: string | undefined;
+}
+
+/**
+ * Moves an opportunity to another pipeline stage. LOST/DISQUALIFIED require a reason
+ * (also enforced by a CHECK constraint). Publishes `opportunity.stage_changed` so the
+ * conversions worker can report to Meta/Google (§10).
+ */
+export async function changeStage(
+  ctx: ServiceCtx,
+  tenantId: string,
+  id: string,
+  input: ChangeStageInput,
+  actor: Actor,
+): Promise<Opportunity> {
+  const reason = input.reason?.trim() || undefined;
+  if (stageRequiresReason(input.stage) && !reason) {
+    throw new AppError('VALIDATION_ERROR', `A etapa ${input.stage} exige um motivo`, { field: 'reason' });
+  }
+
+  const { before, after } = await ctx.db.transaction(async (tx) => {
+    const [current] = await tx
+      .select()
+      .from(opportunities)
+      .where(and(eq(opportunities.tenantId, tenantId), eq(opportunities.id, id)))
+      .for('update');
+    if (!current) throw notFound('Oportunidade');
+    if (current.stage === input.stage && (current.lostReason ?? undefined) === (stageRequiresReason(input.stage) ? reason : undefined)) {
+      return { before: current, after: current };
+    }
+    const takeOwnership = input.stage === 'WITH_HUMAN' && actor.type === 'human';
+    const [updated] = await tx
+      .update(opportunities)
+      .set({
+        stage: input.stage,
+        lostReason: stageRequiresReason(input.stage) ? (reason ?? null) : null,
+        stageChangedAt: sql`now()`,
+        updatedAt: sql`now()`,
+        ...(takeOwnership ? { ownerType: 'human' as const, ownerUserId: actor.userId } : {}),
+      })
+      .where(and(eq(opportunities.tenantId, tenantId), eq(opportunities.id, id)))
+      .returning();
+    if (!updated) throw notFound('Oportunidade');
+    return { before: current, after: updated };
+  });
+
+  if (before !== after) {
+    const event: OpportunityStageChangedEvent = {
+      type: EVENTS.opportunityStageChanged,
+      tenantId,
+      occurredAt: new Date().toISOString(),
+      opportunityId: id,
+      from: before.stage,
+      to: after.stage,
+      ...(reason ? { reason } : {}),
+      changedBy: actor.type === 'human' ? { type: 'human', userId: actor.userId } : { type: actor.type },
+    };
+    await ctx.publisher.publish(EVENT_QUEUE[event.type], event.type, event, {
+      jobId: safeJobId('stage', id, after.stage, String(after.stageChangedAt.getTime())),
+    });
+    ctx.realtime.emitToTenant(tenantId, 'opportunity.updated', after);
+  }
+  return after;
+}
+
+export interface UpdateOpportunityInput {
+  estimatedValue?: number | null | undefined;
+  ownerUserId?: string | null | undefined;
+  score?: number | undefined;
+}
+
+export async function updateOpportunity(ctx: ServiceCtx, tenantId: string, id: string, input: UpdateOpportunityInput) {
+  if (input.ownerUserId) await assertUserInTenant(ctx, tenantId, input.ownerUserId);
+  const set: Partial<typeof opportunities.$inferInsert> = {};
+  if (input.estimatedValue !== undefined) set.estimatedValue = input.estimatedValue;
+  if (input.score !== undefined) set.score = input.score;
+  if (input.ownerUserId !== undefined) {
+    set.ownerUserId = input.ownerUserId;
+    set.ownerType = input.ownerUserId ? 'human' : 'ai';
+  }
+  const [row] = await ctx.db
+    .update(opportunities)
+    .set({ ...set, updatedAt: sql`now()` })
+    .where(and(eq(opportunities.tenantId, tenantId), eq(opportunities.id, id)))
+    .returning();
+  if (!row) throw notFound('Oportunidade');
+  ctx.realtime.emitToTenant(tenantId, 'opportunity.updated', row);
+  return row;
+}
+
+export async function assertUserInTenant(ctx: Pick<ServiceCtx, 'db'>, tenantId: string, userId: string) {
+  const [u] = await ctx.db
+    .select({ id: users.id, active: users.active })
+    .from(users)
+    .where(and(eq(users.tenantId, tenantId), eq(users.id, userId)));
+  if (!u || !u.active) throw new AppError('UNPROCESSABLE', 'Usuário não encontrado ou inativo', { field: 'ownerUserId' });
+}
+
+// ---------------------------------------------------------------------------
+// qualifications
+// ---------------------------------------------------------------------------
+export async function listQualifications(ctx: Pick<ServiceCtx, 'db'>, tenantId: string, opportunityId: string): Promise<Qualification[]> {
+  return ctx.db
+    .select()
+    .from(qualifications)
+    .where(and(eq(qualifications.tenantId, tenantId), eq(qualifications.opportunityId, opportunityId)))
+    .orderBy(qualifications.field);
+}
+
+export async function upsertQualification(
+  ctx: ServiceCtx,
+  tenantId: string,
+  opportunityId: string,
+  input: { field: string; value: string; confidence?: number | undefined },
+): Promise<Qualification> {
+  await getOpportunity(ctx, tenantId, opportunityId);
+  const confidence = input.confidence ?? 1;
+  const [row] = await ctx.db
+    .insert(qualifications)
+    .values({ tenantId, opportunityId, field: input.field, value: input.value, confidence })
+    .onConflictDoUpdate({
+      target: [qualifications.opportunityId, qualifications.field],
+      set: { value: input.value, confidence, updatedAt: sql`now()` },
+      // opportunity is already tenant-checked; the composite FK also guarantees the tenant
+      setWhere: eq(qualifications.tenantId, tenantId),
+    })
+    .returning();
+  if (!row) throw notFound('Oportunidade');
+  ctx.realtime.emitToTenant(tenantId, 'qualification.updated', row);
+  return row;
+}

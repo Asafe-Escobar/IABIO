@@ -1,0 +1,180 @@
+/**
+ * Request/response schemas shared by the routes. Responses are Zod objects, so unknown
+ * columns (e.g. users.password_hash) are stripped by the serializer and never leak.
+ */
+import {
+  ATTRIBUTION_SOURCES,
+  CONSENT_SOURCES,
+  CONVERSATION_STATUSES,
+  DELIVERY_STATUSES,
+  HANDOFF_REASONS,
+  MESSAGE_AUTHORS,
+  MESSAGE_DIRECTIONS,
+  MESSAGE_TYPES,
+  OWNER_TYPES,
+  PIPELINE_STAGES,
+  USER_ROLES,
+} from '@crm/shared';
+import { z } from 'zod';
+
+export const idParam = z.object({ id: z.uuid() });
+export const pagination = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+export const page = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item), total: z.number().int() });
+
+export const userDto = z
+  .object({
+    id: z.uuid(),
+    tenantId: z.uuid(),
+    name: z.string(),
+    email: z.string(),
+    role: z.enum(USER_ROLES),
+    online: z.boolean(),
+    active: z.boolean(),
+    lastLoginAt: z.date().nullable(),
+    createdAt: z.date(),
+  })
+  .meta({ id: 'User' });
+
+export const contactDto = z
+  .object({
+    id: z.uuid(),
+    name: z.string().nullable(),
+    phoneE164: z.string(),
+    email: z.string().nullable(),
+    city: z.string().nullable(),
+    tags: z.array(z.string()),
+    consentContact: z.boolean(),
+    consentSource: z.enum(CONSENT_SOURCES).nullable(),
+    legalBasis: z.string().nullable(),
+    optedOut: z.boolean(),
+    optedOutAt: z.date().nullable(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+  })
+  .meta({ id: 'Contact' });
+
+export const attributionDto = z
+  .object({
+    id: z.uuid(),
+    opportunityId: z.uuid(),
+    source: z.enum(ATTRIBUTION_SOURCES),
+    campaignId: z.string().nullable(),
+    adsetId: z.string().nullable(),
+    adId: z.string().nullable(),
+    adgroupId: z.string().nullable(),
+    formId: z.string().nullable(),
+    keyword: z.string().nullable(),
+    gclid: z.string().nullable(),
+    ctwaClid: z.string().nullable(),
+    sourceId: z.string().nullable(),
+    sourceUrl: z.string().nullable(),
+    headline: z.string().nullable(),
+    body: z.string().nullable(),
+    utmSource: z.string().nullable(),
+    utmMedium: z.string().nullable(),
+    utmCampaign: z.string().nullable(),
+    utmTerm: z.string().nullable(),
+    utmContent: z.string().nullable(),
+    trackingCode: z.string().nullable(),
+    createdAt: z.date(),
+  })
+  .meta({ id: 'Attribution' });
+
+export const opportunityDto = z
+  .object({
+    id: z.uuid(),
+    contactId: z.uuid(),
+    stage: z.enum(PIPELINE_STAGES),
+    score: z.number().int(),
+    estimatedValue: z.number().nullable(),
+    ownerType: z.enum(OWNER_TYPES),
+    ownerUserId: z.uuid().nullable(),
+    lostReason: z.string().nullable(),
+    stageChangedAt: z.date(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+  })
+  .meta({ id: 'Opportunity' });
+
+export const qualificationDto = z
+  .object({
+    id: z.uuid(),
+    opportunityId: z.uuid(),
+    field: z.string(),
+    value: z.string(),
+    confidence: z.number(),
+    updatedAt: z.date(),
+  })
+  .meta({ id: 'Qualification' });
+
+export const opportunityDetailDto = opportunityDto
+  .extend({
+    contact: contactDto,
+    attribution: attributionDto.nullable(),
+    qualifications: z.array(qualificationDto),
+  })
+  .meta({ id: 'OpportunityDetail' });
+
+export const conversationDto = z
+  .object({
+    id: z.uuid(),
+    contactId: z.uuid(),
+    instanceId: z.uuid().nullable(),
+    status: z.enum(CONVERSATION_STATUSES),
+    lastInboundAt: z.date().nullable(),
+    lastOutboundAt: z.date().nullable(),
+    summary: z.string().nullable(),
+    aiTurnCount: z.number().int(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+  })
+  .meta({ id: 'Conversation' });
+
+export const messageDto = z
+  .object({
+    id: z.uuid(),
+    conversationId: z.uuid(),
+    direction: z.enum(MESSAGE_DIRECTIONS),
+    author: z.enum(MESSAGE_AUTHORS),
+    authorUserId: z.uuid().nullable(),
+    type: z.enum(MESSAGE_TYPES),
+    text: z.string().nullable(),
+    mediaUrl: z.string().nullable(),
+    transcription: z.string().nullable(),
+    deliveryStatus: z.enum(DELIVERY_STATUSES),
+    waMessageId: z.string().nullable(),
+    createdAt: z.date(),
+  })
+  .meta({ id: 'Message' });
+
+export const handoffDto = z
+  .object({
+    id: z.uuid(),
+    opportunityId: z.uuid(),
+    conversationId: z.uuid().nullable(),
+    reason: z.enum(HANDOFF_REASONS),
+    summary: z.string(),
+    assignedUserId: z.uuid().nullable(),
+    assignedAt: z.date().nullable(),
+    acceptedAt: z.date().nullable(),
+    createdAt: z.date(),
+  })
+  .meta({ id: 'Handoff' });
+
+export const knowledgeDocDto = z
+  .object({
+    id: z.uuid(),
+    title: z.string(),
+    content: z.string(),
+    sourceUrl: z.string().nullable(),
+    active: z.boolean(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+  })
+  .meta({ id: 'KnowledgeDoc' });
+
+/** Free-text reason for LOST / DISQUALIFIED. */
+export const reasonText = z.string().trim().min(3).max(500);

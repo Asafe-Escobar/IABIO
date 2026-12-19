@@ -1,4 +1,29 @@
 import type { FastifyPluginAsync } from 'fastify';
 import type { AppDeps } from '../app.js';
+import type { ServiceCtx } from '../services/context.js';
+import { authRoutes } from './auth.js';
+import { contactRoutes } from './contacts.js';
+import { conversationRoutes } from './conversations.js';
+import { handoffRoutes } from './handoffs.js';
+import { knowledgeRoutes } from './knowledge.js';
+import { opportunityRoutes } from './opportunities.js';
+import { userRoutes } from './users.js';
 
-export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async () => {};
+export const API_PREFIX = '/v1';
+
+export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app, { deps }) => {
+  const ctx: ServiceCtx = { db: deps.db, publisher: deps.publisher, realtime: app.realtime };
+
+  await app.register(
+    async (v1) => {
+      await v1.register(authRoutes, { ctx });
+      await v1.register(userRoutes, { ctx });
+      await v1.register(contactRoutes, { ctx });
+      await v1.register(opportunityRoutes, { ctx });
+      await v1.register(conversationRoutes, { ctx });
+      await v1.register(handoffRoutes, { ctx });
+      await v1.register(knowledgeRoutes, { ctx });
+    },
+    { prefix: API_PREFIX },
+  );
+};

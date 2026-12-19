@@ -1,0 +1,83 @@
+import { hashPassword, tenants, users } from '@crm/db';
+import { createSeededTestDb, type TestDb } from '@crm/db/testing';
+import type { UserRole } from '@crm/shared';
+import { buildApp, type App } from '../../src/app.js';
+import { createMemoryPublisher, type RecordedJob } from '../../src/lib/queue.js';
+import type { RealtimeEvent } from '../../src/plugins/realtime.js';
+import type { ServiceCtx } from '../../src/services/context.js';
+import { testConfig } from './config.js';
+
+export interface TestUser {
+  id: string;
+  tenantId: string;
+  role: UserRole;
+  token: string;
+  auth: { authorization: string };
+}
+
+export interface TestEnv {
+  app: App;
+  db: TestDb['db'];
+  jobs: RecordedJob[];
+  emitted: { tenantId: string; event: RealtimeEvent; payload: unknown }[];
+  ctx: ServiceCtx;
+  tenantId: string;
+  admin: TestUser;
+  /** Creates a user (and optionally a new tenant) and returns it with a token. */
+  user(role: UserRole, opts?: { tenantId?: string }): Promise<TestUser>;
+  newTenant(slug: string): Promise<string>;
+  close(): Promise<void>;
+}
+
+let seq = 0;
+
+export async function createTestEnv(configOverrides: Record<string, string> = {}): Promise<TestEnv> {
+  const tdb = await createSeededTestDb({ adminPassword: 'admin-password-123' });
+  const publisher = createMemoryPublisher();
+  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, healthChecks: { db: async () => true } });
+  await app.ready();
+
+  // record realtime emissions without needing a socket client
+  const emitted: TestEnv['emitted'] = [];
+  const original = app.realtime.emitToTenant;
+  app.realtime.emitToTenant = (tenantId, event, payload) => {
+    emitted.push({ tenantId, event, payload });
+    original(tenantId, event, payload);
+  };
+
+  const mk = (id: string, tenantId: string, role: UserRole): TestUser => {
+    const token = app.signAccessToken({ id, tenantId, role });
+    return { id, tenantId, role, token, auth: { authorization: `Bearer ${token}` } };
+  };
+  const passwordHash = await hashPassword('user-password-123');
+
+  const env: TestEnv = {
+    app,
+    db: tdb.db,
+    jobs: publisher.jobs,
+    emitted,
+    ctx: { db: tdb.db, publisher, realtime: app.realtime },
+    tenantId: tdb.seed.tenantId,
+    admin: mk(tdb.seed.adminUserId, tdb.seed.tenantId, 'admin'),
+    async user(role, opts = {}) {
+      const tenantId = opts.tenantId ?? tdb.seed.tenantId;
+      const n = ++seq;
+      const [u] = await tdb.db
+        .insert(users)
+        .values({ tenantId, name: `User ${n}`, email: `user${n}-${role}@example.com`, passwordHash, role })
+        .returning();
+      if (!u) throw new Error('user insert failed');
+      return mk(u.id, tenantId, role);
+    },
+    async newTenant(slug) {
+      const [t] = await tdb.db.insert(tenants).values({ name: slug, slug }).returning();
+      if (!t) throw new Error('tenant insert failed');
+      return t.id;
+    },
+    async close() {
+      await app.close();
+      await tdb.close();
+    },
+  };
+  return env;
+}

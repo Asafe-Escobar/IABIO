@@ -5,7 +5,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 import { registerErrorHandling } from './errors.js';
-import { CENSOR, scrubPii } from './lib/log-scrub.js';
+import { CENSOR, scrubPii } from '@crm/shared';
 import type { JobPublisher } from './lib/queue.js';
 import { authPlugin } from './plugins/auth.js';
 import { realtimePlugin } from './plugins/realtime.js';

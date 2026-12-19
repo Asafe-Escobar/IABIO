@@ -1,0 +1,83 @@
+import { CONVERSATION_STATUSES } from '@crm/shared';
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { conversationDto, idParam, messageDto, page, pagination } from '../schemas.js';
+import type { ServiceCtx } from '../services/context.js';
+import { getConversation, listConversations, listMessages, sendHumanMessage, setConversationStatus } from '../services/conversations.js';
+import { authErrors, bearer } from './common.js';
+
+export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app, { ctx }) => {
+  const meta = { tags: ['conversations'], security: bearer };
+
+  app.get(
+    '/conversations',
+    {
+      preHandler: app.authenticate,
+      schema: {
+        ...meta,
+        querystring: pagination.extend({ status: z.enum(CONVERSATION_STATUSES).optional(), contactId: z.uuid().optional() }),
+        response: { 200: page(conversationDto), ...authErrors },
+      },
+    },
+    async (req) => listConversations(ctx, req.user.tenantId, req.query),
+  );
+
+  app.get(
+    '/conversations/:id',
+    { preHandler: app.authenticate, schema: { ...meta, params: idParam, response: { 200: conversationDto, ...authErrors } } },
+    async (req) => {
+      const conv = await getConversation(ctx, req.user.tenantId, req.params.id);
+      // LGPD §11: access log of conversations (ids only).
+      req.log.info({ audit: 'conversation.read', conversationId: conv.id, userId: req.user.id }, 'conversation accessed');
+      return conv;
+    },
+  );
+
+  app.patch(
+    '/conversations/:id/status',
+    {
+      preHandler: app.authenticate,
+      schema: {
+        ...meta,
+        description: '`human` = atendente assume (IA silencia); `ai` = devolve para a IA; `closed` = encerra.',
+        params: idParam,
+        body: z.object({ status: z.enum(CONVERSATION_STATUSES) }),
+        response: { 200: conversationDto, ...authErrors },
+      },
+    },
+    async (req) => setConversationStatus(ctx, req.user.tenantId, req.params.id, req.body.status, { type: 'human', userId: req.user.id }),
+  );
+
+  app.get(
+    '/conversations/:id/messages',
+    {
+      preHandler: app.authenticate,
+      schema: {
+        ...meta,
+        description: 'Mensagens em ordem cronológica. Paginação para trás com `before` (createdAt da mais antiga recebida).',
+        params: idParam,
+        querystring: z.object({ limit: pagination.shape.limit, before: z.coerce.date().optional() }),
+        response: { 200: z.object({ items: z.array(messageDto) }), ...authErrors },
+      },
+    },
+    async (req) => {
+      req.log.info({ audit: 'conversation.messages.read', conversationId: req.params.id, userId: req.user.id }, 'messages accessed');
+      return { items: await listMessages(ctx, req.user.tenantId, req.params.id, req.query) };
+    },
+  );
+
+  app.post(
+    '/conversations/:id/messages',
+    {
+      preHandler: app.authenticate,
+      schema: {
+        ...meta,
+        description: 'Atendente envia texto. Vai para a OutboundQueue do gateway (regras da seção 3); nunca é enviado direto.',
+        params: idParam,
+        body: z.object({ text: z.string().trim().min(1).max(4096) }),
+        response: { 202: messageDto, ...authErrors },
+      },
+    },
+    async (req, reply) => reply.status(202).send(await sendHumanMessage(ctx, req.user.tenantId, req.params.id, req.user.id, req.body.text)),
+  );
+};
