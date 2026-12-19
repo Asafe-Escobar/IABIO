@@ -64,7 +64,11 @@ export function createMetaGraphFetcher(opts: { accessToken: string; apiVersion?:
 }
 
 // ------------------------------------------------------------------ mapping
-const CONSENT_FIELD_RE = /consent|consentimento|aceito|autorizo|lgpd|whatsapp_opt_in/i;
+/**
+ * A question counts as consent only if it is about being contacted (WhatsApp / contact /
+ * messages). Accepting terms of use or a privacy policy is not consent to be messaged (§6.4).
+ */
+const CONSENT_FIELD_RE = /whats\s*app|contato|contact|mensage(m|ns)|message/i;
 const YES_RE = /^(sim|yes|true|1|aceito|concordo|autorizo|s)$/i;
 
 interface MappedLead {
@@ -100,6 +104,37 @@ export function mapGoogleLead(p: GoogleLeadPayload): MappedLead {
 
 export function mapMetaLead(d: MetaLeadDetails): MappedLead {
   return mapAnswers(d.field_data.map((f) => ({ key: f.name, value: f.values[0] })));
+}
+
+// ------------------------------------------------------------------ raw metadata
+/*
+ * attributions.raw is immutable, so it keeps ids and the names of the questions only, never
+ * the answers: personal data lives in contacts/qualifications, where LGPD rectification works.
+ */
+export function googleRawMetadata(lead: GoogleLeadPayload) {
+  return {
+    lead_id: lead.lead_id,
+    api_version: lead.api_version ?? null,
+    form_id: lead.form_id ?? null,
+    campaign_id: lead.campaign_id ?? null,
+    adgroup_id: lead.adgroup_id ?? null,
+    creative_id: lead.creative_id ?? null,
+    gcl_id: lead.gcl_id ?? null,
+    columns: lead.user_column_data.map((c) => c.column_id ?? c.column_name ?? null),
+  };
+}
+
+export function metaRawMetadata(value: MetaLeadgenValue, details: MetaLeadDetails) {
+  return {
+    leadgen_id: value.leadgen_id,
+    page_id: value.page_id ?? null,
+    form_id: details.form_id ?? value.form_id ?? null,
+    ad_id: details.ad_id ?? value.ad_id ?? null,
+    adset_id: details.adset_id ?? value.adgroup_id ?? null,
+    campaign_id: details.campaign_id ?? null,
+    created_time: details.created_time ?? value.created_time ?? null,
+    fields: details.field_data.map((f) => f.name),
+  };
 }
 
 // ------------------------------------------------------------------ processor
@@ -140,6 +175,8 @@ async function processGoogle(deps: LeadFormDeps, event: LeadFormReceivedEvent): 
   const p = googleLeadPayloadSchema.safeParse(event.payload);
   if (!p.success) throw new PermanentJobError('invalid google lead payload');
   const lead = p.data;
+  // "Send test data" in Google Ads: never a real person.
+  if (lead.is_test) return { status: 'skipped', reason: 'test_lead' };
   return ingest(
     deps,
     event.tenantId,
@@ -152,7 +189,7 @@ async function processGoogle(deps: LeadFormDeps, event: LeadFormReceivedEvent): 
       adgroupId: lead.adgroup_id ?? null,
       adId: lead.creative_id ?? null,
       formId: lead.form_id ?? null,
-      raw: lead,
+      raw: googleRawMetadata(lead),
     },
     'google_leadform',
   );
@@ -175,7 +212,7 @@ async function processMeta(deps: LeadFormDeps, event: LeadFormReceivedEvent): Pr
       adsetId: details.adset_id ?? value.adgroup_id ?? null,
       campaignId: details.campaign_id ?? null,
       formId: details.form_id ?? value.form_id ?? null,
-      raw: { webhook: value, lead: details },
+      raw: metaRawMetadata(value, details),
     },
     'meta_leadform',
   );

@@ -12,7 +12,7 @@ import { z } from 'zod';
 import type { Config } from '../config.js';
 import { AppError, errorResponseSchema, unauthorized } from '../errors.js';
 import { safeJobId } from '../lib/queue.js';
-import { verifyMetaSignature, withTimeout } from '../lib/signatures.js';
+import { googleLeadFormKey, verifyMetaSignature, withTimeout } from '../lib/signatures.js';
 import { safeEqual } from '../plugins/auth.js';
 import type { ServiceCtx } from '../services/context.js';
 
@@ -69,11 +69,19 @@ export const googleLeadPayloadSchema = z
 export type GoogleLeadPayload = z.infer<typeof googleLeadPayloadSchema>;
 const googleLeadSchema = googleLeadPayloadSchema.extend({ google_key: z.string() });
 
-/** Which tenant owns a Meta page. Default tenant only in single-tenant mode (empty map). */
-export function resolveMetaTenant(config: Config, pageId: string | undefined): string | undefined {
-  if (pageId && config.META_PAGE_TENANTS.has(pageId)) return config.META_PAGE_TENANTS.get(pageId);
-  if (config.META_PAGE_TENANTS.size === 0) return config.DEFAULT_TENANT_ID;
-  return undefined;
+/**
+ * Which tenant owns a Meta page. Default tenant only in single-tenant mode (empty map).
+ * `unmapped`: map in use and page unknown → drop (never guess another client's tenant).
+ * `misconfigured`: no map and no default → nothing can be resolved; answer 503 so Meta retries.
+ */
+export function resolveMetaTenant(
+  config: Config,
+  pageId: string | undefined,
+): { tenantId: string } | { error: 'unmapped' | 'misconfigured' } {
+  const mapped = pageId ? config.META_PAGE_TENANTS.get(pageId) : undefined;
+  if (mapped) return { tenantId: mapped };
+  if (config.META_PAGE_TENANTS.size > 0) return { error: 'unmapped' };
+  return config.DEFAULT_TENANT_ID ? { tenantId: config.DEFAULT_TENANT_ID } : { error: 'misconfigured' };
 }
 
 const received = z.object({ received: z.number().int(), ignored: z.number().int() });
@@ -155,13 +163,18 @@ export const webhookRoutes: FastifyPluginAsync<{ ctx: ServiceCtx; config: Config
             continue;
           }
           const pageId = value.data.page_id ?? entry.id;
-          const tenantId = resolveMetaTenant(config, pageId);
-          if (!tenantId) {
+          const resolved = resolveMetaTenant(config, pageId);
+          if ('error' in resolved) {
+            if (resolved.error === 'misconfigured') {
+              req.log.error({ pageId }, 'META_PAGE_TENANTS empty and DEFAULT_TENANT_ID unset: cannot route meta leads');
+              throw new AppError('SERVICE_UNAVAILABLE', 'Roteamento de páginas não configurado');
+            }
             // Never guess: a lead from an unmapped page could belong to another client.
             ignored++;
             req.log.warn({ pageId, leadgenId: value.data.leadgen_id }, 'meta leadgen from unmapped page dropped');
             continue;
           }
+          const { tenantId } = resolved;
           await enqueue(
             { type: EVENTS.leadFormReceived, tenantId, occurredAt: new Date().toISOString(), platform: 'meta', payload: value.data },
             safeJobId('meta', tenantId, value.data.leadgen_id),
@@ -179,7 +192,8 @@ export const webhookRoutes: FastifyPluginAsync<{ ctx: ServiceCtx; config: Config
     {
       schema: {
         tags: ['webhooks'],
-        description: 'Webhook do formulário de lead do Google Ads. A URL cadastrada no Google inclui o tenant; `google_key` precisa bater.',
+        description:
+          'Webhook do formulário de lead do Google Ads. A URL inclui o tenant e `google_key` é a chave própria desse tenant (GET /v1/integrations/google-lead-form).',
         params: z.object({ tenantId: z.uuid() }),
         response: { 200: received, 400: errorResponseSchema, 401: errorResponseSchema, 404: errorResponseSchema, 503: errorResponseSchema },
       },
@@ -188,11 +202,11 @@ export const webhookRoutes: FastifyPluginAsync<{ ctx: ServiceCtx; config: Config
       if (!config.GOOGLE_LEADFORM_KEY) throw new AppError('SERVICE_UNAVAILABLE', 'Webhook do Google não configurado');
       const body = req.body as { google_key?: unknown } | undefined;
       const key = typeof body?.google_key === 'string' ? body.google_key : '';
-      if (!key || !safeEqual(key, config.GOOGLE_LEADFORM_KEY)) throw unauthorized('Chave inválida');
+      const { tenantId } = req.params;
+      if (!key || !safeEqual(key, googleLeadFormKey(config.GOOGLE_LEADFORM_KEY, tenantId))) throw unauthorized('Chave inválida');
 
       const parsed = googleLeadSchema.safeParse(req.body);
       if (!parsed.success) throw new AppError('BAD_REQUEST', 'Payload do Google inválido');
-      const { tenantId } = req.params;
       const [tenant] = await withTimeout(
         ctx.db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)),
         WEBHOOK_ENQUEUE_TIMEOUT_MS,

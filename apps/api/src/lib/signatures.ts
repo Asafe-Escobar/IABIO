@@ -17,6 +17,14 @@ export function signMeta(rawBody: Buffer | string, appSecret: string): string {
   return `sha256=${createHmac('sha256', appSecret).update(rawBody).digest('hex')}`;
 }
 
+/**
+ * Per-tenant Google lead-form key: HMAC(GOOGLE_LEADFORM_KEY, tenantId). Each tenant pastes its
+ * own key in Google Ads, so the key of one tenant can never post leads into another.
+ */
+export function googleLeadFormKey(masterKey: string, tenantId: string): string {
+  return createHmac('sha256', masterKey).update(`google-leadform:${tenantId}`).digest('base64url');
+}
+
 /** Resolves with the promise, or rejects after `ms` (keeps webhooks under Meta/Google's deadline). */
 export async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;

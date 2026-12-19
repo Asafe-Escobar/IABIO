@@ -4,6 +4,7 @@
  * the request; every query is still scoped by it, and resources of other tenants are 404.
  * Never exposed outside the internal network (reverse proxy must not route /internal).
  */
+import { BlockList, isIP, isIPv6 } from 'node:net';
 import { and, eq, whatsappInstances } from '@crm/db';
 import { DELIVERY_STATUSES, HANDOFF_REASONS, MESSAGE_TYPES, PIPELINE_STAGES, inboundMessageSchema } from '@crm/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -23,9 +24,35 @@ import { qualificationField } from './opportunities.js';
 const tenant = z.object({ tenantId: z.uuid() });
 const errors = { 400: errorResponseSchema, 401: errorResponseSchema, 404: errorResponseSchema, 409: errorResponseSchema, 422: errorResponseSchema };
 
-export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app, { ctx }) => {
+/** BlockList from "10.0.0.0/8,127.0.0.1,::1"; null when empty (token-only mode). */
+export function buildAllowList(cidrs: string[]): BlockList | null {
+  if (cidrs.length === 0) return null;
+  const list = new BlockList();
+  for (const entry of cidrs) {
+    const [addr, prefix] = entry.split('/');
+    const type = addr && isIPv6(addr) ? 'ipv6' : 'ipv4';
+    if (!addr || !isIP(addr)) throw new Error(`INTERNAL_ALLOWED_CIDRS: invalid entry "${entry}"`);
+    if (prefix === undefined) list.addAddress(addr, type);
+    else list.addSubnet(addr, Number(prefix), type);
+  }
+  return list;
+}
+
+export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; allowedCidrs: string[] }> = async (app, { ctx, allowedCidrs }) => {
+  const allow = buildAllowList(allowedCidrs);
+  if (allow) {
+    app.addHook('onRequest', async (req) => {
+      const ip = req.ip.replace(/^::ffff:/, '');
+      const ok = isIP(ip) !== 0 && allow.check(ip, isIPv6(ip) ? 'ipv6' : 'ipv4');
+      if (!ok) {
+        req.log.warn({ ip }, 'internal route from a non-allowed address');
+        throw new AppError('NOT_FOUND', 'Rota não encontrada');
+      }
+    });
+  }
   app.addHook('onRequest', app.requireInternal);
-  const meta = { tags: ['internal'], security: internalSecurity };
+  // Not part of the public API document.
+  const meta = { tags: ['internal'], security: internalSecurity, hide: true };
 
   app.post(
     '/inbound-messages',
@@ -83,6 +110,11 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async 
     },
     async (req, reply) => {
       const { tenantId, ...input } = req.body;
+      if (input.author === 'ai') {
+        // After a handoff the AI must stay silent: tell the agent-worker to stop.
+        const conv = await getConversation(ctx, tenantId, input.conversationId);
+        if (conv.status !== 'ai') throw new AppError('CONFLICT', 'Conversa não está com a IA', { status: conv.status });
+      }
       return reply.status(201).send(await recordOutbound(ctx, tenantId, input));
     },
   );

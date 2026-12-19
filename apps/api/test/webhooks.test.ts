@@ -1,7 +1,7 @@
 import { attributions, contacts, eq, sql } from '@crm/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createMemoryPublisher } from '../src/lib/queue.js';
-import { signMeta } from '../src/lib/signatures.js';
+import { googleLeadFormKey, signMeta } from '../src/lib/signatures.js';
 import { buildApp } from '../src/app.js';
 import { processLeadForm, PermanentJobError, type MetaLeadFetcher } from '../src/workers/lead-forms.js';
 import { TEST_GOOGLE_KEY, TEST_INTERNAL_TOKEN, TEST_META_SECRET, TEST_META_VERIFY, testConfig } from './helpers/config.js';
@@ -109,7 +109,8 @@ describe('meta webhook', () => {
 });
 
 describe('google lead form webhook', () => {
-  const payload = (leadId: string, key = TEST_GOOGLE_KEY) => ({
+  const tenantKey = () => googleLeadFormKey(TEST_GOOGLE_KEY, env.tenantId);
+  const payload = (leadId: string, key = tenantKey()) => ({
     lead_id: leadId,
     google_key: key,
     api_version: '1.0',
@@ -129,13 +130,13 @@ describe('google lead form webhook', () => {
     expect(res.statusCode).toBe(200);
     const job = env.jobs.find((j) => (j.data as { payload: { lead_id: string } }).payload.lead_id === 'G-1');
     expect(job?.data).toMatchObject({ tenantId: env.tenantId, platform: 'google' });
-    expect(JSON.stringify(job?.data)).not.toContain(TEST_GOOGLE_KEY);
+    expect(JSON.stringify(job?.data)).not.toContain(tenantKey());
   });
 
   it('wrong or missing key → 401; unknown tenant → 404', async () => {
     expect((await env.app.inject({ method: 'POST', url: `/webhooks/google/lead-form/${env.tenantId}`, payload: payload('G-2', 'nope') })).statusCode).toBe(401);
     expect((await env.app.inject({ method: 'POST', url: `/webhooks/google/lead-form/${env.tenantId}`, payload: { lead_id: 'G-3' } })).statusCode).toBe(401);
-    expect((await env.app.inject({ method: 'POST', url: '/webhooks/google/lead-form/00000000-0000-4000-8000-000000000000', payload: payload('G-4') })).statusCode).toBe(404);
+    expect((await env.app.inject({ method: 'POST', url: '/webhooks/google/lead-form/00000000-0000-4000-8000-000000000000', payload: payload('G-4', googleLeadFormKey(TEST_GOOGLE_KEY, '00000000-0000-4000-8000-000000000000')) })).statusCode).toBe(404);
   });
 
   it('worker ingests the lead with Google attribution; redelivery is a duplicate', async () => {
@@ -145,10 +146,22 @@ describe('google lead form webhook', () => {
     if (out.status !== 'ingested') return;
     expect(out.result.contact).toMatchObject({ phoneE164: '+5521977771234', name: 'Carla Souza', email: 'carla@example.com', consentContact: false });
     expect(out.result.attribution).toMatchObject({ source: 'google_leadform', gclid: 'gclid-abc', campaignId: '222', adgroupId: '333', formId: '111', externalLeadId: 'G-1' });
-    expect(JSON.stringify(out.result.attribution?.raw)).not.toContain(TEST_GOOGLE_KEY);
+    expect(JSON.stringify(out.result.attribution?.raw)).not.toContain(tenantKey());
+    expect(JSON.stringify(out.result.attribution?.raw)).not.toContain('carla@example.com');
 
     const again = await processLeadForm({ ctx: env.ctx }, job?.data);
     expect(again.status === 'ingested' && again.result.duplicate).toBe(true);
+  });
+});
+
+describe('google lead form integration settings', () => {
+  it('admin gets the per-tenant key; other roles are refused', async () => {
+    const res = await env.app.inject({ url: '/v1/integrations/google-lead-form', headers: env.admin.auth });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ webhookPath: `/webhooks/google/lead-form/${env.tenantId}`, key: googleLeadFormKey(TEST_GOOGLE_KEY, env.tenantId) });
+    expect(res.body).not.toContain(TEST_GOOGLE_KEY + '"');
+    const agent = await env.user('agent');
+    expect((await env.app.inject({ url: '/v1/integrations/google-lead-form', headers: agent.auth })).statusCode).toBe(403);
   });
 });
 
@@ -243,6 +256,19 @@ describe('internal routes', () => {
     expect(h.json()).toMatchObject({ created: true, handoff: { reason: 'score_threshold' } });
     const conv = await env.app.inject({ url: `/internal/conversations/${r.conversationId}?tenantId=${env.tenantId}`, headers: auth });
     expect(conv.json().status).toBe('human');
+
+    // after the handoff the AI must stay silent
+    const late = await env.app.inject({ method: 'POST', url: '/internal/messages', headers: auth, payload: { tenantId: env.tenantId, conversationId: r.conversationId, author: 'ai', text: 'ainda aqui' } });
+    expect(late.statusCode).toBe(409);
+  });
+
+  it('INTERNAL_ALLOWED_CIDRS: other addresses get 404 even with the token', async () => {
+    const app = await buildApp({ config: testConfig({ INTERNAL_ALLOWED_CIDRS: '10.0.0.0/8' }), db: env.db, publisher: createMemoryPublisher() });
+    const res = await app.inject({ method: 'POST', url: '/internal/realtime', headers: auth, remoteAddress: '192.168.1.5', payload: { tenantId: env.tenantId, event: 'instance.updated', payload: {} } });
+    expect(res.statusCode).toBe(404);
+    const ok = await app.inject({ method: 'POST', url: '/internal/realtime', headers: auth, remoteAddress: '10.1.2.3', payload: { tenantId: env.tenantId, event: 'instance.updated', payload: {} } });
+    expect(ok.statusCode).toBe(202);
+    await app.close();
   });
 
   it('outbound with a repeated waMessageId is a 409, not a 500', async () => {

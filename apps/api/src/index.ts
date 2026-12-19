@@ -42,7 +42,7 @@ async function main() {
       log: app.log,
       deps: {
         ctx: { db: database.db, realtime: app.realtime },
-        meta: config.META_PAGE_ACCESS_TOKEN ? createMetaGraphFetcher({ accessToken: config.META_PAGE_ACCESS_TOKEN }) : undefined,
+        meta: config.META_PAGE_ACCESS_TOKEN ? createMetaGraphFetcher({ accessToken: config.META_PAGE_ACCESS_TOKEN, apiVersion: config.META_GRAPH_VERSION }) : undefined,
       },
     });
   }

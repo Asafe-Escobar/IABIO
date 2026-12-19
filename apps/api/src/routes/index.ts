@@ -5,6 +5,7 @@ import { authRoutes } from './auth.js';
 import { contactRoutes } from './contacts.js';
 import { conversationRoutes } from './conversations.js';
 import { handoffRoutes } from './handoffs.js';
+import { integrationRoutes } from './integrations.js';
 import { internalRoutes } from './internal.js';
 import { knowledgeRoutes } from './knowledge.js';
 import { opportunityRoutes } from './opportunities.js';
@@ -25,9 +26,10 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
       await v1.register(conversationRoutes, { ctx });
       await v1.register(handoffRoutes, { ctx });
       await v1.register(knowledgeRoutes, { ctx });
+      await v1.register(integrationRoutes, { config: deps.config });
     },
     { prefix: API_PREFIX },
   );
-  await app.register(internalRoutes, { ctx, prefix: '/internal' });
+  await app.register(internalRoutes, { ctx, allowedCidrs: deps.config.INTERNAL_ALLOWED_CIDRS, prefix: '/internal' });
   await app.register(webhookRoutes, { ctx, config: deps.config });
 };

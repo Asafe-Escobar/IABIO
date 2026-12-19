@@ -71,7 +71,14 @@ export const configSchema = z
     META_PAGE_TENANTS: pageTenantMap,
     /** Page access token for the Graph API (fetches the answers of a Meta lead form). */
     META_PAGE_ACCESS_TOKEN: optionalSecret,
+    META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v21.0'),
+    /** Master secret; each tenant's key is derived from it (see googleLeadFormKey). */
     GOOGLE_LEADFORM_KEY: optionalSecret,
+    /**
+     * Optional allowlist (IPs/CIDRs, comma-separated) for /internal. Defense in depth on top of
+     * INTERNAL_API_TOKEN and the private network; empty = token only.
+     */
+    INTERNAL_ALLOWED_CIDRS: csv,
     /** Run the queue workers (lead forms) inside the API process. */
     RUN_WORKERS: z.preprocess(emptyToUndefined, z.stringbool().default(true)),
     /**
@@ -82,6 +89,13 @@ export const configSchema = z
   })
   .superRefine((cfg, ctx) => {
     if (cfg.NODE_ENV !== 'production') return;
+    if (cfg.META_APP_SECRET && cfg.META_PAGE_TENANTS.size === 0 && !cfg.DEFAULT_TENANT_ID) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['META_PAGE_TENANTS'],
+        message: 'with META_APP_SECRET set, map pages to tenants or set DEFAULT_TENANT_ID (leads would be lost)',
+      });
+    }
     for (const key of ['JWT_SECRET', 'INTERNAL_API_TOKEN'] as const) {
       const value = cfg[key];
       if (value.length < 32 || value === 'change-me') {

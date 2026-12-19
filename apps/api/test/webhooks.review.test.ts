@@ -69,7 +69,7 @@ describe('meta webhook hardening', () => {
 
   // [M] Single-tenant mode without DEFAULT_TENANT_ID: every lead is silently dropped with 200,
   // so Meta never retries and the leads are lost. Should fail at boot (config) or answer 503.
-  it.fails('empty META_PAGE_TENANTS and no DEFAULT_TENANT_ID does not silently drop leads', async () => {
+  it('empty META_PAGE_TENANTS and no DEFAULT_TENANT_ID does not silently drop leads', async () => {
     const { app, jobs } = await appWith({});
     const body = metaBody('L-lost', 'P9');
     const res = await app.inject({ method: 'POST', url: '/webhooks/meta', headers: { 'content-type': 'application/json', 'x-hub-signature-256': signMeta(body, TEST_META_SECRET) }, payload: body });
@@ -81,7 +81,7 @@ describe('meta webhook hardening', () => {
 describe('google webhook', () => {
   // [M] One global GOOGLE_LEADFORM_KEY + tenant in the URL: whoever configures the key in their
   // Google Ads account (any tenant) can inject leads into any other tenant by changing the URL.
-  it.fails('the key of one tenant cannot post leads into another tenant', async () => {
+  it('the key of one tenant cannot post leads into another tenant', async () => {
     const res = await env.app.inject({
       method: 'POST',
       url: `/webhooks/google/lead-form/${tenantB}`,
@@ -94,7 +94,7 @@ describe('google webhook', () => {
 
 describe('lead-form worker', () => {
   // [m] Google sends is_test=true for the "send test data" button; test leads become real contacts.
-  it.fails('Google test leads (is_test) are not ingested as real leads', async () => {
+  it('Google test leads (is_test) are not ingested as real leads', async () => {
     const out = await processLeadForm(
       { ctx: env.ctx },
       { type: 'lead_form.received', tenantId: env.tenantId, occurredAt: new Date().toISOString(), platform: 'google', payload: googleLead({ is_test: true }) },
@@ -104,7 +104,7 @@ describe('lead-form worker', () => {
 
   // [m] LGPD: attributions are immutable, but raw stores the form answers (name, phone, e-mail):
   // a rectification request can never be applied to them.
-  it.fails('immutable attribution.raw carries no personal data', async () => {
+  it('immutable attribution.raw carries no personal data', async () => {
     const lead = googleLead();
     const out = await processLeadForm(
       { ctx: env.ctx },
@@ -119,7 +119,7 @@ describe('lead-form worker', () => {
   });
 
   // [m] Consent detection is too broad: accepting the terms of use is not consent to be contacted on WhatsApp.
-  it.fails('accepting terms of use does not grant consent_contact', async () => {
+  it('accepting terms of use does not grant consent_contact', async () => {
     const out = await processLeadForm(
       { ctx: env.ctx },
       {
