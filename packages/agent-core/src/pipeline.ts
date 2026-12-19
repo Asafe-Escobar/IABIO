@@ -15,6 +15,7 @@ import {
   type TurnContext,
 } from './ports.js';
 import { extractLeadMemory, messagesToSummarize, RECENT_MESSAGES, summarizeConversation } from './memory.js';
+import { buildBrainFromOnboarding } from './onboarding.js';
 import { parseAgentProfile } from './profile.js';
 import { getPrompts, selectPromptVersion } from './prompts/index.js';
 import { DEFAULT_MODEL_SETTINGS, runTurn, type AgentModelSettings, type TurnDeps, type TurnResult } from './turn.js';
@@ -184,4 +185,50 @@ export async function processMemory(
     }
   }
   return { memoriesSaved: extraction.memories.length, qualificationsSaved, summarized, costUsd: Math.round(cost * 1e6) / 1e6 };
+}
+
+export interface OnboardingDeps {
+  client: ClaudeClient;
+  api: AgentApi;
+  embedder: Embedder;
+  settings?: Partial<AgentModelSettings>;
+}
+
+export interface OnboardingOutcome {
+  status: 'applied' | 'already_processed';
+  agentProfileVersion: number | null;
+  facts: number;
+  playbook: number;
+  costUsd: number;
+}
+
+/** `onboarding.submitted`: form answers -> new profile version + approved facts and playbook (with embeddings). */
+export async function processOnboarding(
+  deps: OnboardingDeps,
+  input: { tenantId: string; submissionId: string },
+): Promise<OnboardingOutcome> {
+  const settings = { ...DEFAULT_MODEL_SETTINGS, ...deps.settings };
+  const sub = await deps.api.getOnboardingSubmission(input.tenantId, input.submissionId);
+  if (sub.processedAt) {
+    return { status: 'already_processed', agentProfileVersion: sub.agentProfileVersion ?? null, facts: 0, playbook: 0, costUsd: 0 };
+  }
+  const { brain, usage } = await buildBrainFromOnboarding(deps.client, settings.fastModel, sub.answers);
+  const texts = [...brain.facts, ...brain.playbook].map((t) => `${t.title}\n${t.content}`);
+  const vectors = texts.length ? await deps.embedder.embed(texts, 'document') : [];
+  if (vectors.length !== texts.length) throw new Error('embedder returned a different number of vectors');
+  const withEmbedding = (items: typeof brain.facts, offset: number) => items.map((t, i) => ({ ...t, embedding: vectors[offset + i]! }));
+  const applied = await deps.api.applyOnboarding(input.tenantId, input.submissionId, {
+    profile: brain.profile,
+    ...(brain.handoffThreshold !== undefined ? { handoffThreshold: brain.handoffThreshold } : {}),
+    ...(brain.timezone ? { timezone: brain.timezone } : {}),
+    facts: withEmbedding(brain.facts, 0),
+    playbook: withEmbedding(brain.playbook, brain.facts.length),
+  });
+  return {
+    status: 'applied',
+    agentProfileVersion: applied.agentProfileVersion,
+    facts: brain.facts.length,
+    playbook: brain.playbook.length,
+    costUsd: costUsd(settings.fastModel, usage),
+  };
 }

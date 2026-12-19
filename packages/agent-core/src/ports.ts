@@ -161,6 +161,25 @@ export class LeadOptedOutError extends Error {
   }
 }
 
+export const onboardingSubmissionSchema = z.object({
+  id,
+  tenantId: id,
+  version: z.number().int().min(1),
+  answers: z.record(z.string(), z.record(z.string(), z.unknown())),
+  submittedBy: z.string().nullish(),
+  processedAt: z.string().nullish(),
+  agentProfileVersion: z.number().int().nullish(),
+});
+export type OnboardingSubmission = z.infer<typeof onboardingSubmissionSchema>;
+
+export interface OnboardingApply {
+  profile: unknown;
+  handoffThreshold?: number;
+  timezone?: string;
+  facts: { title: string; content: string; embedding: number[] }[];
+  playbook: { title: string; content: string; embedding: number[] }[];
+}
+
 export interface AgentApi {
   getContext(tenantId: string, conversationId: string): Promise<ConversationContext>;
   listMessages(tenantId: string, conversationId: string, limit: number): Promise<ContextMessage[]>;
@@ -178,6 +197,11 @@ export interface AgentApi {
   recordAgentRun(run: AgentRunRecord): Promise<{ id: string }>;
   upsertMemories(tenantId: string, contactId: string, memories: MemoryFact[]): Promise<void>;
   updateSummary(tenantId: string, conversationId: string, summary: string, summarizedUntilMessageId: string): Promise<void>;
+  /** Tenant AI settings (validated with `agentSettingsSchema`). */
+  getAgentSettings(tenantId: string): Promise<unknown>;
+  getOnboardingSubmission(tenantId: string, submissionId: string): Promise<OnboardingSubmission>;
+  /** New active profile version + approved facts/playbook from the form, in one transaction. Idempotent. */
+  applyOnboarding(tenantId: string, submissionId: string, input: OnboardingApply): Promise<{ agentProfileVersion: number }>;
 }
 
 export const handoffReasonSchema = z.enum(HANDOFF_REASONS);

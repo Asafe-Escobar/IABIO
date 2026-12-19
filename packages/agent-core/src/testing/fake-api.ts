@@ -11,6 +11,8 @@ import {
   type HandoffRequest,
   type KnowledgeHit,
   type MemoryFact,
+  type OnboardingApply,
+  type OnboardingSubmission,
 } from '../ports.js';
 
 export const IDS = {
@@ -153,5 +155,23 @@ export class FakeAgentApi implements AgentApi {
   }
   async updateSummary(_t: string, _c: string, summary: string, untilId: string) {
     this.summaries.push({ summary, untilId });
+  }
+
+  settings: unknown = { aiEnabled: true, anthropic: { keySource: 'platform' }, mcpServers: [] };
+  submissions = new Map<string, OnboardingSubmission>();
+  readonly applied: { submissionId: string; input: OnboardingApply }[] = [];
+  async getAgentSettings() {
+    return this.settings;
+  }
+  async getOnboardingSubmission(_t: string, id: string) {
+    const s = this.submissions.get(id);
+    if (!s) throw new Error(`submission ${id} not found`);
+    return s;
+  }
+  async applyOnboarding(_t: string, submissionId: string, input: OnboardingApply) {
+    this.applied.push({ submissionId, input });
+    const s = this.submissions.get(submissionId);
+    if (s) this.submissions.set(submissionId, { ...s, processedAt: '2026-12-19T00:00:00Z', agentProfileVersion: this.applied.length + 1 });
+    return { agentProfileVersion: this.applied.length + 1 };
   }
 }
