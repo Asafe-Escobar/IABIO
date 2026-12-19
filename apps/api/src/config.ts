@@ -1,3 +1,4 @@
+import { PII_HASH_PEPPER_ENV, assertPiiHashPepper } from '@crm/shared';
 import { z } from 'zod';
 
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
@@ -65,6 +66,16 @@ export const configSchema = z
     JWT_SECRET: z.string().min(1),
     JWT_EXPIRES_IN: z.string().default('12h'),
     INTERNAL_API_TOKEN: z.string().min(1),
+    /** HMAC pepper for phone hashes in LGPD erasure records. Required everywhere (fail-fast). */
+    PII_HASH_PEPPER: z.string().superRefine((v, ctx) => {
+      try {
+        assertPiiHashPepper(v);
+      } catch {
+        ctx.addIssue({ code: 'custom', message: `${PII_HASH_PEPPER_ENV} must be set (>= 32 chars)` });
+      }
+    }),
+    /** Background outbox relay poll interval (ms); 0 = only the post-commit flush. */
+    OUTBOX_RELAY_INTERVAL_MS: z.coerce.number().int().min(0).default(1_000),
 
     META_APP_SECRET: optionalSecret,
     META_VERIFY_TOKEN: optionalSecret,
@@ -76,7 +87,8 @@ export const configSchema = z
     GOOGLE_LEADFORM_KEY: optionalSecret,
     /**
      * Optional allowlist (IPs/CIDRs, comma-separated) for /internal. Defense in depth on top of
-     * INTERNAL_API_TOKEN and the private network; empty = token only.
+     * INTERNAL_API_TOKEN and the private network; empty = token only. Checked against the TCP
+     * peer address (never X-Forwarded-For), so list the proxy/sidecar address if one sits in front.
      */
     INTERNAL_ALLOWED_CIDRS: csv,
     /** Run the queue workers (lead forms) inside the API process. */

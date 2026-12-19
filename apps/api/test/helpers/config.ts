@@ -16,6 +16,8 @@ export function testConfig(overrides: Record<string, string> = {}): Config {
     META_APP_SECRET: TEST_META_SECRET,
     META_VERIFY_TOKEN: TEST_META_VERIFY,
     GOOGLE_LEADFORM_KEY: TEST_GOOGLE_KEY,
+    PII_HASH_PEPPER: 'test-pii-pepper-0123456789abcdef0123',
+    OUTBOX_RELAY_INTERVAL_MS: '0',
     ...overrides,
   });
 }

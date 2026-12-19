@@ -42,7 +42,8 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; allowedCid
   const allow = buildAllowList(allowedCidrs);
   if (allow) {
     app.addHook('onRequest', async (req) => {
-      const ip = req.ip.replace(/^::ffff:/, '');
+      // Socket peer, never req.ip: with TRUST_PROXY, req.ip comes from X-Forwarded-For (spoofable).
+      const ip = (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
       const ok = isIP(ip) !== 0 && allow.check(ip, isIPv6(ip) ? 'ipv6' : 'ipv4');
       if (!ok) {
         req.log.warn({ ip }, 'internal route from a non-allowed address');

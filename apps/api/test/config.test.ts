@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from '../src/config.js';
 
-const base = { DATABASE_URL: 'postgres://x/y', JWT_SECRET: 'dev', INTERNAL_API_TOKEN: 'dev' };
+const base = { DATABASE_URL: 'postgres://x/y', JWT_SECRET: 'dev', INTERNAL_API_TOKEN: 'dev', PII_HASH_PEPPER: 'p'.repeat(32) };
 const strong = 'x'.repeat(40);
 
 describe('loadConfig', () => {
@@ -30,7 +30,20 @@ describe('loadConfig', () => {
       const msg = (err as Error).message;
       expect(msg).toContain('DATABASE_URL');
       expect(msg).toContain('INTERNAL_API_TOKEN');
+      expect(msg).toContain('PII_HASH_PEPPER');
       expect(msg).not.toContain('super-secret-value');
+    }
+  });
+
+  it('PII_HASH_PEPPER is required and needs >= 32 chars (fail-fast, value never echoed)', () => {
+    const { PII_HASH_PEPPER: _p, ...noPepper } = base;
+    expect(() => loadConfig(noPepper)).toThrow(/PII_HASH_PEPPER/);
+    try {
+      loadConfig({ ...base, PII_HASH_PEPPER: 'short-pepper-secret' });
+      expect.unreachable();
+    } catch (err) {
+      expect((err as Error).message).toMatch(/PII_HASH_PEPPER/);
+      expect((err as Error).message).not.toContain('short-pepper-secret');
     }
   });
 
