@@ -5,6 +5,10 @@ import {
   count,
   desc,
   eq,
+  ilike,
+  inArray,
+  like,
+  or,
   lt,
   messages,
   ne,
@@ -38,26 +42,63 @@ import { ingestLead } from './leads.js';
 export interface ConversationFilter {
   status?: ConversationStatus | undefined;
   contactId?: string | undefined;
+  /** Contact name or phone, partial. */
+  q?: string | undefined;
   limit: number;
   offset: number;
 }
+
+const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 export async function listConversations(ctx: ServiceCtx, tenantId: string, f: ConversationFilter) {
   const conds = [eq(conversations.tenantId, tenantId)];
   if (f.status) conds.push(eq(conversations.status, f.status));
   if (f.contactId) conds.push(eq(conversations.contactId, f.contactId));
+  if (f.q) {
+    const term = `%${escapeLike(f.q)}%`;
+    const digits = f.q.replace(/\D/g, '');
+    conds.push(or(ilike(contacts.name, term), ...(digits.length >= 3 ? [like(contacts.phoneE164, `%${digits}%`)] : []))!);
+  }
   const where = and(...conds);
-  const [items, [total]] = await Promise.all([
+  const join = and(eq(contacts.tenantId, conversations.tenantId), eq(contacts.id, conversations.contactId));
+  const [rows, [total]] = await Promise.all([
     ctx.db
-      .select()
+      .select({
+        conversation: conversations,
+        contact: { id: contacts.id, name: contacts.name, phoneE164: contacts.phoneE164, optedOut: contacts.optedOut },
+      })
       .from(conversations)
+      .innerJoin(contacts, join)
       .where(where)
-      .orderBy(sql`coalesce(${conversations.lastInboundAt}, ${conversations.createdAt}) desc`)
+      .orderBy(sql`coalesce(greatest(${conversations.lastInboundAt}, ${conversations.lastOutboundAt}), ${conversations.createdAt}) desc`, desc(conversations.id))
       .limit(f.limit)
       .offset(f.offset),
-    ctx.db.select({ n: count() }).from(conversations).where(where),
+    ctx.db.select({ n: count() }).from(conversations).innerJoin(contacts, join).where(where),
   ]);
-  return { items, total: total?.n ?? 0 };
+
+  // Last message of each conversation on the page, in one query.
+  const ids = rows.map((r) => r.conversation.id);
+  const last = ids.length
+    ? await ctx.db
+        .selectDistinctOn([messages.conversationId], {
+          conversationId: messages.conversationId,
+          id: messages.id,
+          text: messages.text,
+          type: messages.type,
+          direction: messages.direction,
+          author: messages.author,
+          deliveryStatus: messages.deliveryStatus,
+          createdAt: messages.createdAt,
+        })
+        .from(messages)
+        .where(and(eq(messages.tenantId, tenantId), inArray(messages.conversationId, ids)))
+        .orderBy(messages.conversationId, desc(messages.createdAt), desc(messages.id))
+    : [];
+  const byConv = new Map(last.map(({ conversationId, ...m }) => [conversationId, m]));
+  return {
+    items: rows.map((r) => ({ ...r.conversation, contact: r.contact, lastMessage: byConv.get(r.conversation.id) ?? null })),
+    total: total?.n ?? 0,
+  };
 }
 
 export async function getConversation(ctx: Pick<ServiceCtx, 'db'>, tenantId: string, id: string): Promise<Conversation> {

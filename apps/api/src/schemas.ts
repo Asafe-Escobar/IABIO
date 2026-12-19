@@ -152,6 +152,34 @@ export const conversationDto = z
   })
   .meta({ id: 'Conversation' });
 
+/** Inbox list item: the conversation plus who it is with and the last message (no N+1). */
+export const conversationListItemDto = z
+  .object({
+    id: z.uuid(),
+    contactId: z.uuid(),
+    instanceId: z.uuid().nullable(),
+    status: z.enum(CONVERSATION_STATUSES),
+    lastInboundAt: z.date().nullable(),
+    lastOutboundAt: z.date().nullable(),
+    summary: z.string().nullable(),
+    aiTurnCount: z.number().int(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+    contact: z.object({ id: z.uuid(), name: z.string().nullable(), phoneE164: z.string(), optedOut: z.boolean() }),
+    lastMessage: z
+      .object({
+        id: z.uuid(),
+        text: z.string().nullable(),
+        type: z.enum(MESSAGE_TYPES),
+        direction: z.enum(MESSAGE_DIRECTIONS),
+        author: z.enum(MESSAGE_AUTHORS),
+        deliveryStatus: z.enum(DELIVERY_STATUSES),
+        createdAt: z.date(),
+      })
+      .nullable(),
+  })
+  .meta({ id: 'ConversationListItem' });
+
 export const messageDto = z
   .object({
     id: z.uuid(),
