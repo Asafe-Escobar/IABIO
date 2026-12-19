@@ -2,19 +2,19 @@
  * agent-worker: consumes message.received (inbound-messages), runs debounced AI turns (agent-turns)
  * and post-turn memory extraction (memory). Sends only through the API's /internal routes.
  */
-import Anthropic from '@anthropic-ai/sdk';
-import { VoyageEmbedder } from '@crm/agent-core';
 import { createLogger, QUEUES } from '@crm/shared';
 import { DelayedError, Queue, Worker, type Job, type JobsOptions } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
 import { loadConfig } from './config.js';
+import { CachedTenantRuntimes } from './runtime.js';
 import { HttpAgentApi } from './http-api.js';
 import {
   ConversationBusyError,
   handleAgentTurn,
   handleMemoryExtract,
   handleMessageReceived,
+  handleOnboardingSubmitted,
   type ConversationLock,
   type JobDeps,
   type Scheduler,
@@ -63,10 +63,10 @@ async function main() {
     },
   };
 
+  const api = new HttpAgentApi({ baseUrl: config.API_URL, token: config.INTERNAL_API_TOKEN });
   const deps: JobDeps = {
-    client: new Anthropic(),
-    api: new HttpAgentApi({ baseUrl: config.API_URL, token: config.INTERNAL_API_TOKEN }),
-    embedder: new VoyageEmbedder({ apiKey: config.VOYAGE_API_KEY }),
+    api,
+    runtimes: new CachedTenantRuntimes({ api, ...(config.VOYAGE_API_KEY ? { platformVoyageKey: config.VOYAGE_API_KEY } : {}) }),
     scheduler,
     lock: redisLock(connection),
     log,
@@ -92,6 +92,7 @@ async function main() {
     new Worker(QUEUES.inbound, (job) => handleMessageReceived(deps, job.data), { connection, concurrency: 16 }),
     turnWorker,
     new Worker(QUEUES.memory, (job) => handleMemoryExtract(deps, job.data), { connection, concurrency: 4 }),
+    new Worker(QUEUES.onboarding, (job) => handleOnboardingSubmitted(deps, job.data), { connection, concurrency: 2 }),
   ];
   for (const w of workers) {
     w.on('failed', (job, err) => log.error({ queue: w.name, jobId: job?.id, err: err.message }, 'job failed'));

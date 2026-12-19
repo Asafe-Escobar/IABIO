@@ -16,6 +16,8 @@ import {
   type HandoffRequest,
   type KnowledgeHit,
   type MemoryFact,
+  type OnboardingApply,
+  onboardingSubmissionSchema,
 } from '@crm/agent-core';
 import { z } from 'zod';
 
@@ -127,5 +129,20 @@ export class HttpAgentApi implements AgentApi {
 
   async updateSummary(tenantId: string, conversationId: string, summary: string, summarizedUntilMessageId: string) {
     await this.call('PATCH', `/conversations/${conversationId}/summary`, null, { tenantId, summary, summarizedUntilMessageId });
+  }
+
+  getAgentSettings(tenantId: string): Promise<unknown> {
+    return this.call('GET', `/tenants/${tenantId}/agent-settings`, z.unknown());
+  }
+
+  getOnboardingSubmission(tenantId: string, submissionId: string) {
+    return this.call('GET', `/onboarding/submissions/${submissionId}?${this.q(tenantId)}`, onboardingSubmissionSchema);
+  }
+
+  applyOnboarding(tenantId: string, submissionId: string, input: OnboardingApply): Promise<{ agentProfileVersion: number }> {
+    return this.call('POST', `/onboarding/submissions/${submissionId}/apply`, z.object({ agentProfileVersion: z.number().int() }), {
+      tenantId,
+      ...input,
+    });
   }
 }

@@ -4,18 +4,20 @@
  *  - agent-turns / agent.turn            -> processTurn (one at a time per conversation)
  *  - memory / memory.extract             -> processMemory
  */
-import { processMemory, processTurn, type AgentModelSettings, type ClaudeClient, type Embedder, type AgentApi } from '@crm/agent-core';
+import { canRunAgent, processMemory, processOnboarding, processTurn, type AgentApi } from '@crm/agent-core';
 import {
   EVENTS,
   INBOUND_DEBOUNCE_MS,
   memoryExtractJobId,
   messageReceivedEventSchema,
   memoryExtractEventSchema,
+  onboardingSubmittedEventSchema,
   QUEUES,
   type Logger,
   type MemoryExtractEvent,
 } from '@crm/shared';
 import { z } from 'zod';
+import type { TenantRuntimes } from './runtime.js';
 
 export const AGENT_TURN_JOB = 'agent.turn';
 
@@ -49,16 +51,18 @@ export class ConversationBusyError extends Error {
 }
 
 export interface JobDeps {
-  client: ClaudeClient;
   api: AgentApi;
-  embedder: Embedder;
+  /** Per-tenant client, embedder, models and AI switch (tenant connectors). */
+  runtimes: TenantRuntimes;
   scheduler: Scheduler;
   lock: ConversationLock;
   log: Logger;
   debounceMs?: number;
-  settings?: Partial<AgentModelSettings>;
   now?: () => Date;
 }
+
+export const SPEND_LIMIT_HANDOFF_SUMMARY =
+  'O limite mensal de gasto com IA deste tenant foi atingido; a assistente está pausada e a conversa precisa de um atendente.';
 
 export const TURN_LOCK_TTL_MS = 5 * 60_000;
 
@@ -78,11 +82,25 @@ export async function handleMessageReceived(deps: JobDeps, data: unknown): Promi
 
 export async function handleAgentTurn(deps: JobDeps, data: unknown) {
   const job = agentTurnJobSchema.parse(data);
+  const runtime = await deps.runtimes.get(job.tenantId);
+  const gate = canRunAgent(runtime.settings);
+  if (!gate.ok) {
+    deps.log.info({ tenantId: job.tenantId, conversationId: job.conversationId, reason: gate.reason }, 'agent turn not run');
+    if (gate.reason === 'spend_limit_reached') await handOffForSpendLimit(deps, job);
+    return { status: 'skipped' as const, skipReason: gate.reason };
+  }
   const token = await deps.lock.acquire(job.conversationId, TURN_LOCK_TTL_MS);
   if (!token) throw new ConversationBusyError(job.conversationId);
   try {
     const out = await processTurn(
-      { client: deps.client, api: deps.api, embedder: deps.embedder, ...(deps.settings ? { settings: deps.settings } : {}), ...(deps.now ? { now: deps.now } : {}) },
+      {
+        client: runtime.client,
+        api: deps.api,
+        embedder: runtime.embedder,
+        settings: runtime.modelSettings,
+        mcpServers: runtime.settings.mcpServers,
+        ...(deps.now ? { now: deps.now } : {}),
+      },
       job,
     );
     deps.log.info(
@@ -110,10 +128,28 @@ export async function handleAgentTurn(deps: JobDeps, data: unknown) {
   }
 }
 
+/** Over the spend cap the AI stays silent; the lead must not be left without anyone, so hand off. */
+async function handOffForSpendLimit(deps: JobDeps, job: AgentTurnJob) {
+  const ctx = await deps.api.getContext(job.tenantId, job.conversationId);
+  if (ctx.conversation.status !== 'ai' || !ctx.opportunity) return;
+  await deps.api.createHandoff(job.tenantId, {
+    opportunityId: ctx.opportunity.id,
+    conversationId: job.conversationId,
+    reason: 'other',
+    summary: SPEND_LIMIT_HANDOFF_SUMMARY,
+  });
+}
+
 export async function handleMemoryExtract(deps: JobDeps, data: unknown) {
   const event = memoryExtractEventSchema.parse(data);
+  const runtime = await deps.runtimes.get(event.tenantId);
+  const gate = canRunAgent(runtime.settings);
+  if (!gate.ok) {
+    deps.log.info({ tenantId: event.tenantId, reason: gate.reason }, 'memory extraction not run');
+    return null;
+  }
   const out = await processMemory(
-    { client: deps.client, api: deps.api, ...(deps.settings ? { settings: deps.settings } : {}) },
+    { client: runtime.client, api: deps.api, settings: runtime.modelSettings },
     {
       tenantId: event.tenantId,
       conversationId: event.conversationId,
@@ -122,5 +158,17 @@ export async function handleMemoryExtract(deps: JobDeps, data: unknown) {
     },
   );
   deps.log.info({ tenantId: event.tenantId, conversationId: event.conversationId, ...out }, 'memory extracted');
+  return out;
+}
+
+/** onboarding.submitted: runs even while the AI is off (the form is what allows turning it on). */
+export async function handleOnboardingSubmitted(deps: JobDeps, data: unknown) {
+  const event = onboardingSubmittedEventSchema.parse(data);
+  const runtime = await deps.runtimes.get(event.tenantId);
+  const out = await processOnboarding(
+    { client: runtime.client, api: deps.api, embedder: runtime.embedder, settings: runtime.modelSettings },
+    { tenantId: event.tenantId, submissionId: event.submissionId },
+  );
+  deps.log.info({ tenantId: event.tenantId, submissionId: event.submissionId, ...out }, 'onboarding processed');
   return out;
 }

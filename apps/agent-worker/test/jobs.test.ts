@@ -10,7 +10,9 @@ import {
   handleMessageReceived,
   type ConversationLock,
   type JobDeps,
+  handleOnboardingSubmitted,
 } from '../src/jobs.js';
+import { CachedTenantRuntimes } from '../src/runtime.js';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
 const CONVERSATION = '44444444-4444-4444-8444-444444444444';
@@ -32,16 +34,17 @@ function setup() {
       held.delete(id);
     },
   };
+  const embedder = new FakeEmbedder(8);
+  const runtimes = new CachedTenantRuntimes({ api, makeClient: () => client, makeEmbedder: () => embedder, platformVoyageKey: 'k' });
   const deps: JobDeps = {
-    client,
     api,
-    embedder: new FakeEmbedder(8),
+    runtimes,
     scheduler: { schedule: async (queue, name, data, opts) => void scheduled.push({ queue, name, data, opts }) },
     lock,
     log: createLogger('test', { level: 'silent' }),
     now: () => new Date('2026-12-18T15:30:00Z'),
   };
-  return { ctx, api, client, scheduled, held, deps };
+  return { ctx, api, client, scheduled, held, deps, runtimes };
 }
 
 const received = {
@@ -94,7 +97,7 @@ describe('agent-worker jobs (message.received -> turn -> replies enqueued)', () 
     expect(mem).toMatchObject({ queue: QUEUES.memory, name: EVENTS.memoryExtract, data: { upToMessageId: INBOUND_ID } });
     client.queueFast(jsonResponse({ memories: [{ key: 'main_need', value: 'clareamento', confidence: 0.9 }], qualifications: [] }));
     const memOut = await handleMemoryExtract(deps, mem.data);
-    expect(memOut.memoriesSaved).toBe(1);
+    expect(memOut?.memoriesSaved).toBe(1);
     expect(api.memories[0]).toMatchObject({ key: 'main_need', value: 'clareamento' });
   });
 
@@ -123,5 +126,50 @@ describe('agent-worker jobs (message.received -> turn -> replies enqueued)', () 
     expect(await handleMessageReceived(deps, noConversation)).toEqual({ scheduled: false });
     await expect(handleMessageReceived(deps, { ...received, tenantId: 'x' })).rejects.toThrow();
     expect(scheduled).toHaveLength(0);
+  });
+
+  it('does not answer when the AI is off, and hands off when the spend cap is reached', async () => {
+    const off = setup();
+    off.api.settings = { aiEnabled: false, anthropic: {}, mcpServers: [] };
+    const job = { tenantId: TENANT, conversationId: CONVERSATION, waMessageId: 'WA.1:abc' };
+    expect(await handleAgentTurn(off.deps, job)).toMatchObject({ status: 'skipped', skipReason: 'ai_disabled' });
+    expect(off.client.betaRequests).toHaveLength(0);
+    expect(off.api.handoffs).toHaveLength(0);
+
+    const cap = setup();
+    cap.api.settings = { aiEnabled: true, anthropic: { monthlySpendLimitUsd: 10, monthSpendUsd: 10 }, mcpServers: [] };
+    expect(await handleAgentTurn(cap.deps, job)).toMatchObject({ status: 'skipped', skipReason: 'spend_limit_reached' });
+    expect(cap.client.betaRequests).toHaveLength(0);
+    expect(cap.api.handoffs[0]).toMatchObject({ reason: 'other' });
+  });
+
+  it('uses the tenant models and effort', async () => {
+    const { api, client, deps } = setup();
+    api.settings = { aiEnabled: true, anthropic: { mainModel: 'claude-opus-5-5', effort: 'medium' }, mcpServers: [] };
+    client.queueTurn(finalResponse({ messages: ['Oi! Me conta mais?'] })).queueFast(approve());
+    await handleAgentTurn(deps, { tenantId: TENANT, conversationId: CONVERSATION, waMessageId: 'WA.1:abc' });
+    expect(client.betaRequests[0]).toMatchObject({ model: 'claude-opus-5-5', output_config: { effort: 'medium' } });
+  });
+
+  it('processes onboarding.submitted even with the AI off', async () => {
+    const { api, client, deps } = setup();
+    api.settings = { aiEnabled: false, anthropic: {}, mcpServers: [] };
+    api.submissions.set('77777777-7777-4777-8777-777777777777', {
+      id: '77777777-7777-4777-8777-777777777777',
+      tenantId: TENANT,
+      version: 1,
+      answers: { company: { name: 'Loja' }, persona: { name: 'Leo', tone: 'casual' } },
+      processedAt: null,
+    });
+    client.queueFast(jsonResponse({ offer: 'Loja de roupas.', audience: 'Adultos.', tone: 'leve', businessHours: null }));
+    const out = await handleOnboardingSubmitted(deps, {
+      type: EVENTS.onboardingSubmitted,
+      tenantId: TENANT,
+      occurredAt: '2026-12-19T10:00:00.000Z',
+      submissionId: '77777777-7777-4777-8777-777777777777',
+      version: 1,
+    });
+    expect(out.status).toBe('applied');
+    expect(api.applied).toHaveLength(1);
   });
 });
