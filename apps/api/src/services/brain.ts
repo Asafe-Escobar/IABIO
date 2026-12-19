@@ -26,6 +26,7 @@ import {
   or,
   sql,
   tenants,
+  notInArray,
   type DbOrTx,
 } from '@crm/db';
 import {
@@ -351,14 +352,43 @@ export async function promoteBrainVersion(ctx: ServiceCtx, tenantId: string, ver
 }
 
 /** Stops a canary (metrics got worse): conversations go back to the active version. */
+/**
+ * Discards a canary and, in the same transaction, retires the approved entries it brought
+ * (in the canary, not in the active version): otherwise the next cut copies them back.
+ */
 export async function discardBrainVersion(ctx: ServiceCtx, tenantId: string, version: number) {
-  const [row] = await ctx.db
-    .update(brainVersions)
-    .set({ status: 'retired', retiredAt: sql`now()`, updatedAt: sql`now()` })
-    .where(and(eq(brainVersions.tenantId, tenantId), eq(brainVersions.version, version), eq(brainVersions.status, 'canary')))
-    .returning();
-  if (!row) throw conflict('Só uma versão em canary pode ser descartada');
-  return row;
+  return ctx.db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(brainVersions)
+      .set({ status: 'retired', retiredAt: sql`now()`, updatedAt: sql`now()` })
+      .where(and(eq(brainVersions.tenantId, tenantId), eq(brainVersions.version, version), eq(brainVersions.status, 'canary')))
+      .returning();
+    if (!row) throw conflict('Só uma versão em canary pode ser descartada');
+    const [active] = await tx
+      .select({ version: brainVersions.version })
+      .from(brainVersions)
+      .where(and(eq(brainVersions.tenantId, tenantId), eq(brainVersions.status, 'active')));
+    const inActive = tx
+      .select({ id: brainVersionEntries.entryId })
+      .from(brainVersionEntries)
+      .where(and(eq(brainVersionEntries.tenantId, tenantId), eq(brainVersionEntries.brainVersion, active?.version ?? -1)));
+    const inCanary = tx
+      .select({ id: brainVersionEntries.entryId })
+      .from(brainVersionEntries)
+      .where(and(eq(brainVersionEntries.tenantId, tenantId), eq(brainVersionEntries.brainVersion, version)));
+    await tx
+      .update(brainEntries)
+      .set({ status: 'retired', retiredAt: sql`now()`, retiredReason: 'canary discarded', updatedAt: sql`now()` })
+      .where(
+        and(
+          eq(brainEntries.tenantId, tenantId),
+          eq(brainEntries.status, 'approved'),
+          inArray(brainEntries.id, inCanary),
+          notInArray(brainEntries.id, inActive),
+        ),
+      );
+    return row;
+  });
 }
 
 /**
@@ -383,12 +413,13 @@ export function bucketOf(id: string): number {
   return h % 100;
 }
 
+/** Playbook of a version; an entry retired after the cut leaves it at once. */
 export async function playbookOf(db: DbOrTx, tenantId: string, version: number) {
   return db
     .select({ id: brainEntries.id, title: brainEntries.title, content: brainEntries.content })
     .from(brainVersionEntries)
     .innerJoin(brainEntries, and(eq(brainEntries.tenantId, brainVersionEntries.tenantId), eq(brainEntries.id, brainVersionEntries.entryId)))
-    .where(and(eq(brainVersionEntries.tenantId, tenantId), eq(brainVersionEntries.brainVersion, version), eq(brainEntries.type, 'playbook')))
+    .where(and(eq(brainVersionEntries.tenantId, tenantId), eq(brainVersionEntries.brainVersion, version), eq(brainEntries.type, 'playbook'), eq(brainEntries.status, 'approved')))
     .orderBy(brainEntries.createdAt);
 }
 

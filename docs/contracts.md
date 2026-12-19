@@ -52,6 +52,10 @@ Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não 
 - Versões: cada aprovação/aposentadoria gera a versão n+1. A primeira entra ativa; as seguintes em
   `canary` (percentual `promptRolloutPercent`, padrão 10%). `GET /v1/brain/versions`,
   `POST /v1/brain/versions/{version}/promote` e `.../discard`.
+- Descartar um canary aposenta (`retired_reason = 'canary discarded'`) as entradas que só ele trazia.
+  Aposentar uma entrada tira do playbook da versão ativa na hora.
+- Decisão: só o playbook passa pelo canary. Fatos (aprovados por humano) e exemplos entram na busca
+  assim que aprovados (`status = approved`), sem versão.
 - Memória do lead na ficha: `GET /v1/contacts/{id}/memories` (qualquer atendente);
   `PUT/DELETE /v1/contacts/{id}/memories/{key}` (gestor; o extrator nunca sobrescreve o que um humano escreveu).
 
@@ -80,7 +84,7 @@ Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não 
   (nunca X-Forwarded-For): liste o endereço do proxy/sidecar se houver um na frente.
 
 ## Agent-worker / workers
-- Gatilho: a API publica `message.received` (fila `inbound-messages`, via outbox, jobId `msg__<waId>`)
+- Gatilho: a API publica `message.received` (fila `inbound-messages`, via outbox, jobId `msg__<tenantId>__<waId>`)
   para mensagem nova de conversa com a IA e lead sem opt-out; `message.raw` vai `null`.
 - Rotas do turno (todas com `tenantId`, token interno):
   - `GET /internal/conversations/{id}/context?tenantId=`: formato validado pelo agent-worker

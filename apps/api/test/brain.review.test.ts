@@ -37,7 +37,7 @@ describe('brain versions', () => {
   // discarded playbook back (now in canary, later active). "Esquecimento" (agent-brain.md 7.5) never
   // happens. Suggested fix: in discard, retire (status = 'retired', retired_reason = 'canary discarded')
   // the entries that are in the discarded version and not in the active one, in the same tx.
-  it.fails('a discarded canary does not come back in the next version', async () => {
+  it('a discarded canary does not come back in the next version', async () => {
     const base = await entry('playbook', 'Base aprovada');
     await approve(base.id); // v1 active
     const bad = await entry('playbook', 'Abordagem que piorou as métricas');
@@ -54,7 +54,7 @@ describe('brain versions', () => {
   // to ~90% of conversations until someone promotes it (playbookOf does not filter by status). A
   // manager retiring a harmful entry expects it gone. Suggested fix: playbookOf (and fact search)
   // filter brain_entries.status = 'approved'.
-  it.fails('a retired playbook entry leaves the active version immediately', async () => {
+  it('a retired playbook entry leaves the active version immediately', async () => {
     const e = await entry('playbook', 'Frase que o gestor vai aposentar');
     await approve(e.id);
     const [active] = await env.db

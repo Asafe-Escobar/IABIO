@@ -394,7 +394,7 @@ export async function recordInbound(
         queue: EVENT_QUEUE[event.type],
         name: event.type,
         payload: event,
-        jobId: safeJobId('msg', msg.messageId),
+        jobId: safeJobId('msg', tenantId, msg.messageId),
       });
     }
     return { conversation, message, created: !!inserted, optedOut, outboxId };
