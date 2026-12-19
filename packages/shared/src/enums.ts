@@ -186,5 +186,15 @@ export type ConversionStatus = (typeof CONVERSION_STATUSES)[number];
 export const CONSENT_SOURCES = ['inbound_message', 'meta_leadform', 'google_leadform', 'manual'] as const;
 export type ConsentSource = (typeof CONSENT_SOURCES)[number];
 
+/** Actions recorded in `conversation_access_logs` (LGPD access log, section 11). */
+export const CONVERSATION_ACCESS_ACTIONS = [
+  'view',
+  'export',
+  'takeover',
+  'send_message',
+  'delete',
+] as const;
+export type ConversationAccessAction = (typeof CONVERSATION_ACCESS_ACTIONS)[number];
+
 /** Opt-out keywords (section 3.1 item 4). Compare against normalized text. */
 export const OPT_OUT_KEYWORDS = ['parar', 'sair', 'não quero', 'pare', 'remover'] as const;

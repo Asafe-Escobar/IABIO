@@ -3,6 +3,7 @@ import {
   agentRuns,
   attributions,
   contacts,
+  conversationAccessLogs,
   conversations,
   conversionEvents,
   followups,
@@ -108,4 +109,9 @@ export const knowledgeChunksRelations = relations(knowledgeChunks, ({ one }) => 
 
 export const conversionEventsRelations = relations(conversionEvents, ({ one }) => ({
   opportunity: one(opportunities, { fields: [conversionEvents.opportunityId], references: [opportunities.id] }),
+}));
+
+export const conversationAccessLogsRelations = relations(conversationAccessLogs, ({ one }) => ({
+  conversation: one(conversations, { fields: [conversationAccessLogs.conversationId], references: [conversations.id] }),
+  user: one(users, { fields: [conversationAccessLogs.userId], references: [users.id] }),
 }));

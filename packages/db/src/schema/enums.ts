@@ -2,6 +2,7 @@ import { pgEnum } from 'drizzle-orm/pg-core';
 import {
   ATTRIBUTION_SOURCES,
   CONSENT_SOURCES,
+  CONVERSATION_ACCESS_ACTIONS,
   CONVERSATION_STATUSES,
   CONVERSION_EVENT_NAMES,
   CONVERSION_PLATFORMS,
@@ -42,3 +43,4 @@ export const followupStatusEnum = pgEnum('followup_status', FOLLOWUP_STATUSES);
 export const conversionPlatformEnum = pgEnum('conversion_platform', CONVERSION_PLATFORMS);
 export const conversionEventNameEnum = pgEnum('conversion_event_name', CONVERSION_EVENT_NAMES);
 export const conversionStatusEnum = pgEnum('conversion_status', CONVERSION_STATUSES);
+export const conversationAccessActionEnum = pgEnum('conversation_access_action', CONVERSATION_ACCESS_ACTIONS);

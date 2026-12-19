@@ -33,6 +33,7 @@ import { id, timestamps, tstz } from './columns.js';
 import {
   attributionSourceEnum,
   consentSourceEnum,
+  conversationAccessActionEnum,
   conversationStatusEnum,
   conversionEventNameEnum,
   conversionPlatformEnum,
@@ -374,6 +375,34 @@ export const qualifications = pgTable('qualifications', {
   }).onDelete('cascade'),
   uniqueIndex('qualifications_opportunity_field_key').on(t.opportunityId, t.field),
   check('qualifications_confidence_range', sql`${t.confidence} between 0 and 1`),
+]);
+
+/**
+ * LGPD access log (section 11): who opened/exported/took over a conversation.
+ * Insert-only by convention; rows go away with the conversation (retention job / erasure).
+ */
+export const conversationAccessLogs = pgTable('conversation_access_logs', {
+  id: id(),
+  tenantId: tenantId(),
+  userId: uuid('user_id').notNull(),
+  conversationId: uuid('conversation_id').notNull(),
+  action: conversationAccessActionEnum('action').notNull(),
+  ip: text('ip'),
+  userAgent: text('user_agent'),
+  ...timestamps(),
+}, (t) => [
+  foreignKey({
+    name: 'conversation_access_logs_user_fk',
+    columns: [t.tenantId, t.userId],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  foreignKey({
+    name: 'conversation_access_logs_conversation_fk',
+    columns: [t.tenantId, t.conversationId],
+    foreignColumns: [conversations.tenantId, conversations.id],
+  }).onDelete('cascade'),
+  index('conversation_access_logs_conversation_idx').on(t.tenantId, t.conversationId, t.createdAt),
+  index('conversation_access_logs_user_idx').on(t.tenantId, t.userId, t.createdAt),
 ]);
 
 // ---------------------------------------------------------------------------

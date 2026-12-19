@@ -238,3 +238,22 @@ describe('opt-out permanence', () => {
     );
   });
 });
+
+describe('conversation_access_logs', () => {
+  it('records access and rejects cross-tenant users', async () => {
+    const { conversationAccessLogs } = await import('../src/schema/tables.js');
+    const [admin] = await t.db.select().from(users).where(eq(users.email, DEFAULT_SEED.adminEmail));
+    const [c] = await t.db.insert(contacts).values({ tenantId: tenantA, phoneE164: '+5598991234567' }).returning();
+    const [conv] = await t.db.insert(conversations).values({ tenantId: tenantA, contactId: c!.id }).returning();
+    const [log] = await t.db
+      .insert(conversationAccessLogs)
+      .values({ tenantId: tenantA, userId: admin!.id, conversationId: conv!.id, action: 'view', ip: '10.0.0.1' })
+      .returning();
+    expect(log!.action).toBe('view');
+    expect(
+      await pgError(
+        t.db.insert(conversationAccessLogs).values({ tenantId: tenantB, userId: admin!.id, conversationId: conv!.id, action: 'view' }),
+      ),
+    ).toMatch(/conversation_access_logs_(user|conversation)_fk/);
+  });
+});

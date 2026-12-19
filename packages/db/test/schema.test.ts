@@ -24,6 +24,7 @@ const SECTION_8_TABLES = [
   'knowledge_docs',
   'knowledge_chunks',
   'conversion_events',
+  'conversation_access_logs',
 ];
 
 describe('schema conventions', () => {

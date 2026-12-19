@@ -43,6 +43,13 @@
       "when": 1797643083152,
       "tag": "0005_optout_and_updated_at_triggers",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797643199623,
+      "tag": "0006_conversation_access_logs",
+      "breakpoints": true
     }
   ]
 }
