@@ -5,8 +5,17 @@
  * Never exposed outside the internal network (reverse proxy must not route /internal).
  */
 import { BlockList, isIP, isIPv6 } from 'node:net';
-import { and, eq, whatsappInstances } from '@crm/db';
-import { DELIVERY_STATUSES, HANDOFF_REASONS, MESSAGE_TYPES, PIPELINE_STAGES, inboundMessageSchema } from '@crm/shared';
+import { and, eq, searchKnowledge, similarBrainExamples, whatsappInstances } from '@crm/db';
+import {
+  AGENT_RUN_STATUSES,
+  CONTACT_MEMORY_KEY_PATTERN,
+  DELIVERY_STATUSES,
+  HANDOFF_REASONS,
+  MESSAGE_TYPES,
+  PIPELINE_STAGES,
+  REVIEWER_VERDICTS,
+  inboundMessageSchema,
+} from '@crm/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { AppError, errorResponseSchema } from '../errors.js';
@@ -16,8 +25,10 @@ import type { ServiceCtx } from '../services/context.js';
 import { getContact } from '../services/contacts.js';
 import { getConversation, listMessages, recordInbound, recordOutbound, updateDelivery } from '../services/conversations.js';
 import { createHandoff } from '../services/handoffs.js';
+import { enqueueReplies, getConversationContext, recordAgentRun, updateSummary } from '../services/agent.js';
+import { upsertMemories } from '../services/brain.js';
 import { changeStage, getOpportunityDetail, updateOpportunity, upsertQualification } from '../services/opportunities.js';
-import { contactDto } from '../schemas.js';
+import { contactDto, contactMemoryDto, idParam } from '../schemas.js';
 import { internalSecurity } from './common.js';
 import { qualificationField } from './opportunities.js';
 
@@ -253,6 +264,152 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; allowedCid
       }
       ctx.realtime.emitToTenant(req.body.tenantId, req.body.event, req.body.payload);
       return reply.status(202).send({ ok: true as const });
+    },
+  );
+
+  // ------------------------------------------------------------------ agent-worker (docs/agent-brain.md)
+  const embedding = z.array(z.number().finite()).length(1024);
+
+  app.get(
+    '/conversations/:id/context',
+    { schema: { ...meta, description: 'Contexto do turno: perfil, playbook, contato e memórias, oportunidade, histórico e sinais.', params: idParam, querystring: tenant } },
+    async (req) => getConversationContext(ctx, req.query.tenantId, req.params.id),
+  );
+
+  app.post(
+    '/knowledge/search',
+    {
+      schema: {
+        ...meta,
+        description: 'search_knowledge: trechos de documentos ativos + fatos aprovados, por similaridade (embedding Voyage 1024).',
+        body: tenant.extend({ embedding, limit: z.number().int().min(1).max(10).default(5), minSimilarity: z.number().min(-1).max(1).optional() }),
+      },
+    },
+    async (req) => {
+      const { tenantId, embedding: e, limit, minSimilarity } = req.body;
+      const hits = await searchKnowledge(ctx.db, { tenantId, embedding: e, limit, ...(minSimilarity !== undefined ? { minSimilarity } : {}) });
+      return { items: hits.map((h) => ({ kind: h.kind, id: h.id, docId: h.docId, title: h.title, content: h.content, similarity: h.similarity })) };
+    },
+  );
+
+  app.post(
+    '/brain/examples/search',
+    { schema: { ...meta, description: 'Exemplos ativos mais parecidos com a conversa.', body: tenant.extend({ embedding, limit: z.number().int().min(1).max(5).default(3) }) } },
+    async (req) => {
+      const hits = await similarBrainExamples(ctx.db, { tenantId: req.body.tenantId, embedding: req.body.embedding, limit: req.body.limit });
+      return { items: hits.map((h) => ({ id: h.id, content: h.content, outcome: h.outcome, similarity: h.similarity })) };
+    },
+  );
+
+  app.post(
+    '/agent-runs',
+    {
+      schema: {
+        ...meta,
+        body: tenant.extend({
+          conversationId: z.uuid(),
+          opportunityId: z.uuid().optional(),
+          triggerMessageId: z.uuid().optional(),
+          status: z.enum(AGENT_RUN_STATUSES),
+          model: z.string().max(100).optional(),
+          promptVersion: z.string().min(1).max(100),
+          brainVersion: z.number().int().min(1).nullable().optional(),
+          agentProfileVersion: z.number().int().min(1).nullable().optional(),
+          toolCalls: z
+            .array(
+              z.object({
+                name: z.string().min(1).max(200),
+                ok: z.boolean().optional(),
+                input: z.unknown().optional(),
+                output: z.unknown().optional(),
+                error: z.string().max(2000).optional(),
+                latencyMs: z.number().int().min(0).optional(),
+              }),
+            )
+            .max(50)
+            .default([]),
+          output: z.string().max(20_000).optional(),
+          thinking: z.string().max(50_000).optional(),
+          reviewerVerdict: z.enum(REVIEWER_VERDICTS).optional(),
+          reviewerReason: z.string().max(2000).optional(),
+          attempts: z.number().int().min(1).max(10).default(1),
+          error: z.string().max(5000).optional(),
+          inputTokens: z.number().int().min(0).default(0),
+          outputTokens: z.number().int().min(0).default(0),
+          cacheReadTokens: z.number().int().min(0).default(0),
+          cacheWriteTokens: z.number().int().min(0).default(0),
+          costUsd: z.number().min(0).default(0),
+          latencyMs: z.number().int().min(0).optional(),
+        }).refine((b) => b.status !== 'error' || !!b.error, { message: 'status error exige o campo error', path: ['error'] }),
+        response: { 201: z.object({ id: z.uuid() }), ...errors },
+      },
+    },
+    async (req, reply) => {
+      const { tenantId, toolCalls, ...input } = req.body;
+      const calls = toolCalls.map(({ ok, input: i, ...c }) => ({ ...c, input: i ?? null, ...(ok === false && !c.error ? { error: 'failed' } : {}) }));
+      return reply.status(201).send(await recordAgentRun(ctx, tenantId, { ...input, toolCalls: calls }));
+    },
+  );
+
+  app.put(
+    '/contacts/:id/memories',
+    {
+      schema: {
+        ...meta,
+        description: 'Extrator: upsert por key. Não sobrescreve o que um humano escreveu. Devolve a lista atualizada.',
+        params: idParam,
+        body: tenant.extend({
+          memories: z
+            .array(
+              z.object({
+                key: z.string().regex(CONTACT_MEMORY_KEY_PATTERN),
+                value: z.string().trim().min(1).max(1000),
+                confidence: z.number().min(0).max(1),
+                sourceMessageId: z.uuid().optional(),
+              }),
+            )
+            .min(1)
+            .max(50),
+        }),
+        response: { 200: z.object({ items: z.array(contactMemoryDto) }), ...errors },
+      },
+    },
+    async (req) => ({ items: await upsertMemories(ctx, req.body.tenantId, req.params.id, req.body.memories, 'extractor') }),
+  );
+
+  app.patch(
+    '/conversations/:id/summary',
+    {
+      schema: {
+        ...meta,
+        params: idParam,
+        body: tenant.extend({ summary: z.string().trim().min(1).max(20_000), summarizedUntilMessageId: z.uuid() }),
+        response: { 200: conversationDto, ...errors },
+      },
+    },
+    async (req) => updateSummary(ctx, req.body.tenantId, req.params.id, req.body),
+  );
+
+  app.post(
+    '/conversations/:id/replies',
+    {
+      schema: {
+        ...meta,
+        description:
+          'Resposta da IA (1 a 3 bolhas): grava como queued e enfileira no gateway via outbox; conta 1 turno. Mesmo dedupeKey = mesmas mensagens (created false). 409 conversa sem IA ou limite de turnos; 422 opt-out.',
+        params: idParam,
+        body: tenant.extend({
+          messages: z.array(z.string().trim().min(1).max(4096)).min(1).max(3),
+          dedupeKey: z.string().min(1).max(200),
+          agentRunId: z.uuid().optional(),
+          triggerMessageId: z.uuid().optional(),
+        }),
+        response: { 200: z.object({ messageIds: z.array(z.uuid()), created: z.boolean() }), ...errors },
+      },
+    },
+    async (req) => {
+      const { tenantId, ...input } = req.body;
+      return enqueueReplies(ctx, tenantId, req.params.id, input);
     },
   );
 };

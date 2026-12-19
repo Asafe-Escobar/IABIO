@@ -28,8 +28,9 @@ describe('public OpenAPI document (apps/api/openapi.json)', async () => {
     }
   });
 
-  it('exposes only output schemas, without untyped dates', () => {
-    expect(Object.keys(doc.components.schemas).some((n) => n.endsWith('Input'))).toBe(false);
+  it('no untyped dates; *Input schemas only for request bodies with defaults', () => {
+    const responses = JSON.stringify(Object.values(doc.paths).flatMap((m) => Object.values(m).map((op) => op.responses)));
+    expect(responses).not.toMatch(/schemas\/\w+Input"/);
     expect(JSON.stringify(doc.components.schemas)).not.toContain('"createdAt":{}');
   });
 

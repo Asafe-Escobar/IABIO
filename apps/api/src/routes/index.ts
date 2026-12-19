@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { AppDeps } from '../app.js';
 import type { ServiceCtx } from '../services/context.js';
 import { authRoutes } from './auth.js';
+import { brainRoutes } from './brain.js';
 import { contactRoutes } from './contacts.js';
 import { conversationRoutes } from './conversations.js';
 import { handoffRoutes } from './handoffs.js';
@@ -27,6 +28,7 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
       await v1.register(handoffRoutes, { ctx });
       await v1.register(knowledgeRoutes, { ctx });
       await v1.register(integrationRoutes, { config: deps.config });
+      await v1.register(brainRoutes, { ctx });
     },
     { prefix: API_PREFIX },
   );

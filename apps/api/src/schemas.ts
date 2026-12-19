@@ -15,6 +15,13 @@ import {
   PIPELINE_STAGES,
   USER_ROLES,
   INSTANCE_STATUSES,
+  BRAIN_ENTRY_SOURCES,
+  BRAIN_ENTRY_STATUSES,
+  BRAIN_ENTRY_TYPES,
+  BRAIN_VERSION_STATUSES,
+  CONTACT_MEMORY_SOURCES,
+  agentProfileSchema,
+  learningSettingsSchema,
 } from '@crm/shared';
 import { z } from 'zod';
 
@@ -205,3 +212,77 @@ export const instanceUpdatedDto = z
     qr: z.string().nullable().optional(),
   })
   .meta({ id: 'InstanceUpdated' });
+
+// ---------------------------------------------------------------------------
+// agent brain
+// ---------------------------------------------------------------------------
+export const agentProfileBody = agentProfileSchema.meta({ id: 'AgentProfile' });
+export const learningSettingsDto = learningSettingsSchema.meta({ id: 'LearningSettings' });
+
+export const agentProfileVersionDto = z
+  .object({
+    version: z.number().int(),
+    profile: agentProfileBody,
+    isActive: z.boolean(),
+    note: z.string().nullable(),
+    createdBy: z.uuid().nullable(),
+    createdAt: z.date(),
+    activatedAt: z.date().nullable(),
+  })
+  .meta({ id: 'AgentProfileVersion' });
+
+export const brainEntryEvidenceDto = z
+  .object({
+    conversationIds: z.array(z.string()).optional(),
+    counts: z.record(z.string(), z.number()).optional(),
+    metrics: z.record(z.string(), z.number()).optional(),
+    notes: z.string().optional(),
+  })
+  .meta({ id: 'BrainEntryEvidence' });
+
+export const brainEntryDto = z
+  .object({
+    id: z.uuid(),
+    type: z.enum(BRAIN_ENTRY_TYPES),
+    status: z.enum(BRAIN_ENTRY_STATUSES),
+    source: z.enum(BRAIN_ENTRY_SOURCES),
+    title: z.string().nullable(),
+    content: z.string(),
+    evidence: brainEntryEvidenceDto,
+    evidenceCount: z.number().int(),
+    approvedBy: z.uuid().nullable(),
+    approvedAt: z.date().nullable(),
+    brainVersion: z.number().int().nullable(),
+    retiredAt: z.date().nullable(),
+    retiredReason: z.string().nullable(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+  })
+  .meta({ id: 'BrainEntry' });
+
+export const brainVersionDto = z
+  .object({
+    version: z.number().int(),
+    status: z.enum(BRAIN_VERSION_STATUSES),
+    rolloutPercent: z.number().int(),
+    metrics: z.record(z.string(), z.number()),
+    note: z.string().nullable(),
+    createdBy: z.uuid().nullable(),
+    createdAt: z.date(),
+    activatedAt: z.date().nullable(),
+    retiredAt: z.date().nullable(),
+  })
+  .meta({ id: 'BrainVersion' });
+
+export const contactMemoryDto = z
+  .object({
+    id: z.uuid(),
+    contactId: z.uuid(),
+    key: z.string(),
+    value: z.string(),
+    confidence: z.number(),
+    source: z.enum(CONTACT_MEMORY_SOURCES),
+    sourceMessageId: z.uuid().nullable(),
+    updatedAt: z.date(),
+  })
+  .meta({ id: 'ContactMemory' });
