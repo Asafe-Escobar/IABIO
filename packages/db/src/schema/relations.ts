@@ -7,6 +7,8 @@ import {
   tenantIntegrations,
   agentRuns,
   agentStyleProfiles,
+  auditLog,
+  platformAdmins,
   brainEntries,
   brainExamples,
   brainVersionEntries,
@@ -41,6 +43,7 @@ export const tenantsRelations = relations(tenants, ({ many }) => ({
 
 export const usersRelations = relations(users, ({ one }) => ({
   tenant: one(tenants, { fields: [users.tenantId], references: [tenants.id] }),
+  platformAdmin: one(platformAdmins, { fields: [users.platformAdminId], references: [platformAdmins.id] }),
 }));
 
 export const whatsappInstancesRelations = relations(whatsappInstances, ({ one, many }) => ({
@@ -180,4 +183,14 @@ export const mcpServerToolsRelations = relations(mcpServerTools, ({ one }) => ({
 export const agentStyleProfilesRelations = relations(agentStyleProfiles, ({ one }) => ({
   tenant: one(tenants, { fields: [agentStyleProfiles.tenantId], references: [tenants.id] }),
   approvedByUser: one(users, { fields: [agentStyleProfiles.approvedBy], references: [users.id] }),
+}));
+
+export const platformAdminsRelations = relations(platformAdmins, ({ many }) => ({
+  proxyUsers: many(users),
+  auditLog: many(auditLog),
+}));
+
+export const auditLogRelations = relations(auditLog, ({ one }) => ({
+  tenant: one(tenants, { fields: [auditLog.tenantId], references: [tenants.id] }),
+  platformAdmin: one(platformAdmins, { fields: [auditLog.platformAdminId], references: [platformAdmins.id] }),
 }));

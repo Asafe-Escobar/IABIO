@@ -29,6 +29,9 @@ const SECTION_8_TABLES = [
   'data_subject_requests',
 ];
 
+/** Platform tables: not tenant-scoped (audit_log has a nullable tenant_id). */
+const PLATFORM_TABLES = new Set(['platform_admins', 'audit_log']);
+
 describe('schema conventions', () => {
   it('has every table of AGENTS.md section 8', () => {
     for (const name of SECTION_8_TABLES) expect(byName.has(name), name).toBe(true);
@@ -41,7 +44,7 @@ describe('schema conventions', () => {
     expect(id?.primary).toBe(true);
     expect(cols.get('created_at')?.notNull).toBe(true);
     expect(cols.get('updated_at')?.notNull).toBe(true);
-    if (name !== 'tenants') {
+    if (name !== 'tenants' && !PLATFORM_TABLES.has(name)) {
       expect(cols.get('tenant_id')?.getSQLType()).toBe('uuid');
       expect(cols.get('tenant_id')?.notNull).toBe(true);
     }
@@ -50,7 +53,7 @@ describe('schema conventions', () => {
   it('every tenant-scoped table references tenants', () => {
     for (const table of tables) {
       const cfg = getTableConfig(table);
-      if (cfg.name === 'tenants') continue;
+      if (cfg.name === 'tenants' || cfg.name === 'platform_admins') continue;
       const refsTenants = cfg.foreignKeys.some((fk) => {
         const ref = fk.reference();
         return getTableConfig(ref.foreignTable).name === 'tenants' && ref.columns[0]?.name === 'tenant_id';
@@ -64,7 +67,8 @@ describe('schema conventions', () => {
       const cfg = getTableConfig(table);
       for (const fk of cfg.foreignKeys) {
         const ref = fk.reference();
-        if (getTableConfig(ref.foreignTable).name === 'tenants') continue;
+        const parentName = getTableConfig(ref.foreignTable).name;
+        if (parentName === 'tenants' || PLATFORM_TABLES.has(parentName)) continue;
         expect(ref.columns.map((c) => c.name)[0], `${cfg.name} → ${getTableConfig(ref.foreignTable).name}`).toBe('tenant_id');
         const target = ref.foreignColumns.map((c) => c.name);
         expect(target[0]).toBe('tenant_id');

@@ -1,6 +1,7 @@
 import { pgEnum } from 'drizzle-orm/pg-core';
 import {
   AGENT_RUN_STATUSES,
+  TENANT_STATUSES,
   AGENT_STYLE_STATUSES,
   BUSINESS_SEGMENTS,
   CONNECTION_TEST_STATUSES,
@@ -72,3 +73,4 @@ export const onboardingStatusEnum = pgEnum('onboarding_status', ONBOARDING_STATU
 export const integrationProviderEnum = pgEnum('integration_provider', INTEGRATION_PROVIDERS);
 export const connectionTestStatusEnum = pgEnum('connection_test_status', CONNECTION_TEST_STATUSES);
 export const mcpToolModeEnum = pgEnum('mcp_tool_mode', MCP_TOOL_MODES);
+export const tenantStatusEnum = pgEnum('tenant_status', TENANT_STATUSES);

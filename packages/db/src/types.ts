@@ -44,3 +44,7 @@ export type DataSubjectRequest = InferSelectModel<typeof t.dataSubjectRequests>;
 export type NewDataSubjectRequest = InferInsertModel<typeof t.dataSubjectRequests>;
 export type AgentStyleProfile = InferSelectModel<typeof t.agentStyleProfiles>;
 export type NewAgentStyleProfile = InferInsertModel<typeof t.agentStyleProfiles>;
+export type PlatformAdmin = InferSelectModel<typeof t.platformAdmins>;
+export type NewPlatformAdmin = InferInsertModel<typeof t.platformAdmins>;
+export type AuditLogEntry = InferSelectModel<typeof t.auditLog>;
+export type NewAuditLogEntry = InferInsertModel<typeof t.auditLog>;

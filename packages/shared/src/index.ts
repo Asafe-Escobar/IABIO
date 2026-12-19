@@ -11,3 +11,4 @@ export * from './brain.js';
 export * from './crypto.js';
 export * from './connectors.js';
 export * from './onboarding.js';
+export * from './platform.js';

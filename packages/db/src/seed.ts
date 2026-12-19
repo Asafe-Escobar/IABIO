@@ -1,8 +1,8 @@
 import { hash } from 'argon2';
 import { eq } from 'drizzle-orm';
-import { DEFAULT_AGENT_CONFIG, DEFAULT_AGENT_PROFILE, DEFAULT_HANDOFF_THRESHOLD, DEFAULT_TIMEZONE } from '@crm/shared';
+import { DEFAULT_AGENT_CONFIG, DEFAULT_AGENT_PROFILE, DEFAULT_HANDOFF_THRESHOLD, DEFAULT_TIMEZONE, passwordProblems } from '@crm/shared';
 import type { DbOrTx } from './client.js';
-import { agentProfiles, tenants, users } from './schema/tables.js';
+import { agentProfiles, platformAdmins, tenants, users } from './schema/tables.js';
 
 export interface SeedOptions {
   tenantName?: string;
@@ -83,4 +83,32 @@ export async function seed(db: DbOrTx, opts: SeedOptions = {}): Promise<SeedResu
   if (!admin) throw new Error('seed: admin insert failed');
 
   return { tenantId: tenant.id, adminUserId: admin.id, created: { tenant: !!insertedTenant[0], admin: true } };
+}
+
+export interface SuperAdminSeed {
+  email?: string | undefined;
+  password?: string | undefined;
+  name?: string | undefined;
+}
+
+/**
+ * Platform super admin from SUPER_ADMIN_EMAIL / SUPER_ADMIN_PASSWORD (never
+ * hardcoded). Skipped when either is empty; an existing admin (by e-mail) is
+ * never overwritten. Must change the password and enroll TOTP on first login.
+ */
+export async function seedSuperAdmin(db: DbOrTx, o: SuperAdminSeed): Promise<{ id: string; created: boolean } | null> {
+  const email = o.email?.trim().toLowerCase();
+  if (!email || !o.password) return null;
+  const [existing] = await db.select({ id: platformAdmins.id }).from(platformAdmins).where(eq(platformAdmins.email, email));
+  if (existing) return { id: existing.id, created: false };
+  const problems = passwordProblems(o.password);
+  if (problems.length) throw new Error(`SUPER_ADMIN_PASSWORD is too weak: needs ${problems.join(', ')}`);
+  const [row] = await db
+    .insert(platformAdmins)
+    .values({ email, name: o.name ?? 'Super admin', passwordHash: await hashPassword(o.password), mustChangePassword: true })
+    .onConflictDoNothing({ target: platformAdmins.email })
+    .returning({ id: platformAdmins.id });
+  if (row) return { id: row.id, created: true };
+  const [again] = await db.select({ id: platformAdmins.id }).from(platformAdmins).where(eq(platformAdmins.email, email));
+  return again ? { id: again.id, created: false } : null;
 }

@@ -1,6 +1,6 @@
 import { createLogger } from '@crm/shared';
 import { createDb } from '../client.js';
-import { seed } from '../seed.js';
+import { seed, seedSuperAdmin } from '../seed.js';
 
 const log = createLogger('db-seed');
 
@@ -22,7 +22,14 @@ const opts = {
 };
 
 seed(handle.db, opts)
-  .then((r) => log.info(r, 'seed done'))
+  .then(async (r) => {
+    const superAdmin = await seedSuperAdmin(handle.db, {
+      email: process.env.SUPER_ADMIN_EMAIL,
+      password: process.env.SUPER_ADMIN_PASSWORD,
+      name: process.env.SUPER_ADMIN_NAME,
+    });
+    log.info({ ...r, superAdmin: superAdmin ?? 'skipped (SUPER_ADMIN_EMAIL/SUPER_ADMIN_PASSWORD empty)' }, 'seed done');
+  })
   .catch((err: unknown) => {
     log.error({ err }, 'seed failed');
     process.exitCode = 1;

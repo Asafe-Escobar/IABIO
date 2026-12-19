@@ -3,7 +3,8 @@
  *
  * Conventions
  * - Every table has `id uuid`, `tenant_id uuid NOT NULL`, `created_at`, `updated_at`.
- *   Exception: `tenants`, whose `id` *is* the tenant id.
+ *   Exceptions: `tenants`, whose `id` *is* the tenant id; the platform tables
+ *   `platform_admins` (no tenant) and `audit_log` (tenant_id nullable).
  * - Every tenant-scoped table has `UNIQUE (tenant_id, id)`, and child → parent
  *   foreign keys are composite `(tenant_id, parent_id) → parent (tenant_id, id)`,
  *   so the database itself refuses links across tenants.
@@ -27,9 +28,11 @@ import {
   uniqueIndex,
   uuid,
   vector,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import type {
   AccessLogAction,
+  AuditAction,
   AccessLogResourceType,
   AgentConfig,
   AgentProfile,
@@ -50,6 +53,7 @@ import {
   attributionSourceEnum,
   brainEntrySourceEnum,
   agentStyleStatusEnum,
+  tenantStatusEnum,
   brainEntryStatusEnum,
   brainEntryTypeEnum,
   brainExampleOutcomeEnum,
@@ -110,9 +114,14 @@ export const tenants = pgTable('tenants', {
    * has a submitted onboarding form (trigger `tenants_ai_requires_onboarding`).
    */
   aiEnabled: boolean('ai_enabled').notNull().default(false),
+  /** `suspended`: users cannot log in, the agent and sending stop (super admin only). */
+  status: tenantStatusEnum('status').notNull().default('active'),
+  suspendedAt: tstz('suspended_at'),
+  suspendedReason: text('suspended_reason'),
   ...timestamps(),
 }, (t) => [
   check('tenants_handoff_threshold_range', sql`${t.handoffThreshold} between 0 and 100`),
+  check('tenants_suspended_has_suspended_at', sql`${t.status} <> 'suspended' or ${t.suspendedAt} is not null`),
 ]).enableRLS();
 
 export const users = pgTable('users', {
@@ -125,10 +134,19 @@ export const users = pgTable('users', {
   role: userRoleEnum('role').notNull().default('agent'),
   online: boolean('online').notNull().default(false),
   active: boolean('active').notNull().default(true),
+  /** Set for invited users / masters created by the super admin: change on first login. */
+  mustChangePassword: boolean('must_change_password').notNull().default(false),
+  passwordChangedAt: tstz('password_changed_at'),
+  /**
+   * Set on the proxy user (role admin, no login) the super admin acts as inside
+   * this tenant, so FKs like approved_by / access_logs.user_id keep working.
+   */
+  platformAdminId: uuid('platform_admin_id').references((): AnyPgColumn => platformAdmins.id),
   lastLoginAt: tstz('last_login_at'),
   ...timestamps(),
 }, (t) => [
   unique('users_tenant_id_id_key').on(t.tenantId, t.id),
+  unique('users_tenant_platform_admin_key').on(t.tenantId, t.platformAdminId),
   uniqueIndex('users_email_key').on(t.email),
   check('users_email_lowercase', sql`${t.email} = lower(${t.email})`),
   index('users_tenant_role_idx').on(t.tenantId, t.role, t.online),
@@ -1150,4 +1168,62 @@ export const agentStyleProfiles = pgTable('agent_style_profiles', {
   check('agent_style_profiles_examples_array', sql`jsonb_typeof(${t.examples}) = 'array'`),
   check('agent_style_profiles_active_has_activated_at', sql`${t.status} <> 'active' or ${t.activatedAt} is not null`),
   check('agent_style_profiles_no_pii', sql`${noPii(sql`${t.summary}`)} and ${noPii(sql`${t.examples}::text`)}`),
+]).enableRLS();
+
+// ---------------------------------------------------------------------------
+// platform (super admin) — not tenant-scoped
+// ---------------------------------------------------------------------------
+/**
+ * Platform super admins (the owner only). No tenant: they enter any institution
+ * through the tenant selector (as a proxy user, `users.platform_admin_id`), and
+ * every entry and action goes to `audit_log`. TOTP is mandatory: `totp_secret`
+ * (AES-GCM, encrypted by the API) is null until enrolled. Bootstrapped by the
+ * seed from SUPER_ADMIN_EMAIL / SUPER_ADMIN_PASSWORD.
+ */
+export const platformAdmins = pgTable('platform_admins', {
+  id: id(),
+  name: text('name').notNull(),
+  /** Lower-cased, unique. */
+  email: text('email').notNull(),
+  passwordHash: text('password_hash').notNull(),
+  totpSecret: text('totp_secret'),
+  /** When the first TOTP code was confirmed. */
+  totpEnabledAt: tstz('totp_enabled_at'),
+  mustChangePassword: boolean('must_change_password').notNull().default(true),
+  active: boolean('active').notNull().default(true),
+  lastLoginAt: tstz('last_login_at'),
+  ...timestamps(),
+}, (t) => [
+  uniqueIndex('platform_admins_email_key').on(t.email),
+  check('platform_admins_email_lowercase', sql`${t.email} = lower(${t.email})`),
+  check('platform_admins_totp_enabled_has_secret', sql`${t.totpEnabledAt} is null or ${t.totpSecret} is not null`),
+]).enableRLS();
+
+/**
+ * Audit trail: super admin entries and actions, master/user administration,
+ * logins. `tenant_id` = the institution acted on (null for platform-wide
+ * actions); no actor for e.g. a failed login with an unknown e-mail. Survives
+ * user/tenant deletion (no FK on user_id; tenant_id set null). Append-only
+ * (trigger `audit_log_append_only`).
+ */
+export const auditLog = pgTable('audit_log', {
+  id: id(),
+  tenantId: uuid('tenant_id').references(() => tenants.id, { onDelete: 'set null' }),
+  platformAdminId: uuid('platform_admin_id').references(() => platformAdmins.id, { onDelete: 'set null' }),
+  userId: uuid('user_id'),
+  action: text('action').$type<AuditAction | (string & {})>().notNull(),
+  targetType: text('target_type'),
+  targetId: text('target_id'),
+  method: text('method'),
+  path: text('path'),
+  statusCode: integer('status_code'),
+  ip: text('ip'),
+  userAgent: text('user_agent'),
+  /** What changed (no secrets, no message text). */
+  metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+  ...timestamps(),
+}, (t) => [
+  check('audit_log_action_not_empty', sql`length(${t.action}) > 0`),
+  index('audit_log_tenant_idx').on(t.tenantId, t.createdAt),
+  index('audit_log_platform_admin_idx').on(t.platformAdminId, t.createdAt),
 ]).enableRLS();
