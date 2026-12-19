@@ -1,7 +1,7 @@
 import { CONVERSATION_STATUSES } from '@crm/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { conversationDto, conversationListItemDto, handoffDto, idParam, messageDto, page, pagination } from '../schemas.js';
+import { conversationDto, conversationListItemDto, handoffDto, idParam, messageDto, messageView, page, pagination } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
 import { manualHandoff } from '../services/handoffs.js';
 import { suggestReply, type PlaygroundDeps } from '../services/playground.js';
@@ -123,7 +123,7 @@ export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; playgr
     async (req) => {
       const items = await listMessages(ctx, req.user.tenantId, req.params.id, req.query);
       await logAccess(ctx.db, req.user.tenantId, accessClient(req), 'view', 'conversation', req.params.id);
-      return { items };
+      return { items: items.map(messageView) };
     },
   );
 
@@ -142,6 +142,6 @@ export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; playgr
     async (req, reply) =>
       reply
         .status(202)
-        .send(await sendHumanMessage(ctx, req.user.tenantId, req.params.id, { type: 'human', userId: req.user.id, role: req.user.role }, req.body.text, accessClient(req))),
+        .send(messageView(await sendHumanMessage(ctx, req.user.tenantId, req.params.id, { type: 'human', userId: req.user.id, role: req.user.role }, req.body.text, accessClient(req)))),
   );
 };

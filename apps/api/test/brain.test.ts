@@ -1,4 +1,4 @@
-import { and, brainEntries, brainVersionEntries, conversations, eq, knowledgeDocs, sql } from '@crm/db';
+import { and, brainEntries, brainVersionEntries, conversations, eq, knowledgeChunks, knowledgeDocs, sql } from '@crm/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { recordInbound } from '../src/services/conversations.js';
 import { isOutsideHours } from '../src/services/agent.js';
@@ -139,7 +139,10 @@ describe('brain entries and versions', () => {
     expect(body.gap).toMatchObject({ status: 'retired', retiredReason: `answered:${body.fact.id}` });
     const [doc] = await env.db.select().from(knowledgeDocs).where(eq(knowledgeDocs.id, body.knowledgeDocId));
     expect(doc?.content).toContain('Sim, Unimed e Bradesco.');
-    expect(env.jobs.some((j) => j.queue === 'knowledge' && (j.data as { docId: string }).docId === body.knowledgeDocId)).toBe(true);
+    // indexed in-process (chunks + embedding) and the fact embedded
+    expect((await env.db.select().from(knowledgeChunks).where(eq(knowledgeChunks.docId, body.knowledgeDocId))).length).toBeGreaterThan(0);
+    const [fact] = await env.db.select({ e: brainEntries.embedding }).from(brainEntries).where(eq(brainEntries.id, body.fact.id));
+    expect(fact?.e).toHaveLength(1024);
 
     expect((await env.app.inject({ method: 'POST', url: `/v1/brain/entries/${gap.id}/answer`, headers: manager.auth, payload: { answer: 'x' } })).statusCode).toBe(409);
   });

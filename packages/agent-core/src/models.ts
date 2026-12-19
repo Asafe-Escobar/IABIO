@@ -21,6 +21,9 @@ const PRICES: Record<string, Price> = {
   // Fallback target of Sonnet 5.5 refusals.
   'claude-sonnet-5': { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
   'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+  // OpenAI standard tier (openai.com/api/pricing, checked 2026-12): no cache-write surcharge.
+  'gpt-5.5': { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 5 },
+  'gpt-5.4-mini': { input: 0.75, output: 4.5, cacheRead: 0.075, cacheWrite: 0.75 },
 };
 
 export interface TokenUsage {
@@ -58,7 +61,8 @@ export function usageFrom(u: {
 
 /** Cost in USD; unknown models are priced as Sonnet 5.5 so cost is never silently zero. */
 export function costUsd(model: string, u: TokenUsage): number {
-  const p = PRICES[model] ?? PRICES[TURN_MODEL]!;
+  // Dated snapshots (gpt-5.5-2026-..) are priced as their base model.
+  const p = PRICES[model] ?? PRICES[Object.keys(PRICES).find((k) => model.startsWith(`${k}-`)) ?? ''] ?? PRICES[TURN_MODEL]!;
   const total =
     u.inputTokens * p.input + u.outputTokens * p.output + u.cacheReadTokens * p.cacheRead + u.cacheWriteTokens * p.cacheWrite;
   return Math.round((total / 1_000_000) * 1e6) / 1e6;

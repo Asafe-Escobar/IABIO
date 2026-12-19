@@ -11,10 +11,13 @@ import { createOutboxRelay } from './lib/outbox.js';
 import { createGatewayClient, type GatewayClient } from './gateway/client.js';
 import { gatewayRoutingPublisher } from './gateway/relay.js';
 import { noteRejection } from './services/conversations.js';
+import { knowledgeIndexPublisher, openaiEmbedderFor, type EmbedderFor } from './services/embeddings.js';
+import { loadEncryptionKeys } from '@crm/shared';
 
 declare module 'fastify' {
   interface FastifyInstance {
     gateway: GatewayClient;
+    embedderFor: EmbedderFor;
   }
 }
 import type { JobPublisher } from './lib/queue.js';
@@ -43,6 +46,8 @@ export interface AppDeps {
   sandboxRunner?: SandboxRunner;
   /** WhatsApp gateway client (tests stub it). */
   gateway?: GatewayClient;
+  /** Embedder of the knowledge index (tests: a fake); default OpenAI. */
+  embedderFor?: EmbedderFor;
 }
 
 /** Current role of an active user of the token's tenant, or null. */
@@ -135,7 +140,7 @@ export async function buildApp(deps: AppDeps) {
   const gateway = deps.gateway ?? createGatewayClient({ baseUrl: config.GATEWAY_URL, token: config.GATEWAY_API_TOKEN });
   app.decorate('gateway', gateway);
   // Inside the relay's transaction: the message change and the outbox row commit together.
-  const relayPublisher = gatewayRoutingPublisher(deps.publisher, gateway, {
+  const gatewayPublisher = gatewayRoutingPublisher(deps.publisher, gateway, {
     async blocked(req, reason, tx) {
       const row = await noteRejection(tx ?? deps.db, req.tenantId, req.crmMessageId, { reason }, true);
       if (row) app.realtime.emitToTenant(req.tenantId, 'message.updated', row);
@@ -144,6 +149,16 @@ export async function buildApp(deps: AppDeps) {
       await noteRejection(tx ?? deps.db, req.tenantId, req.crmMessageId, { reason, retryAt: retryAt.toISOString() }, false);
     },
   });
+  const embedderFor =
+    deps.embedderFor ??
+    openaiEmbedderFor(
+      deps.db,
+      loadEncryptionKeys({ INTEGRATIONS_ENCRYPTION_KEY: config.INTEGRATIONS_ENCRYPTION_KEY, INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS: config.INTEGRATIONS_ENCRYPTION_KEY_PREVIOUS }),
+      config.OPENAI_API_KEY,
+    );
+  // Queue `knowledge` is indexed here (chunks + embeddings), also inside the relay's transaction.
+  app.decorate('embedderFor', embedderFor);
+  const relayPublisher = knowledgeIndexPublisher(gatewayPublisher, deps.db, embedderFor);
   const outbox = createOutboxRelay({ db: deps.db, publisher: relayPublisher, log: app.log, intervalMs: config.OUTBOX_RELAY_INTERVAL_MS });
   app.decorate('outbox', outbox);
   app.addHook('onReady', async () => outbox.start());

@@ -4,11 +4,11 @@
  * MCP side-effect tools are not offered (read tools only).
  */
 import { randomUUID } from 'node:crypto';
-import type { ClaudeClient } from './client.js';
+import { asProvider, type AiClient } from './ai/provider.js';
 import type { Embedder } from './embedder.js';
 import { emptyUsage } from './models.js';
 import { conversationContextSchema, type AgentApi, type ExampleHit, type KnowledgeHit, type TurnContext } from './ports.js';
-import { canRunAgent, disabledHandoffReasons, modelSettingsFrom, type AgentSettings } from './settings.js';
+import { canRunAgent, disabledHandoffReasons, modelSettingsFrom, resolveProvider, type AgentSettings } from './settings.js';
 import { runTurn, type TurnResult } from './turn.js';
 
 export interface SandboxTurnInput {
@@ -25,7 +25,7 @@ export interface SandboxTurnInput {
 }
 
 export interface SandboxTurnDeps {
-  client: ClaudeClient;
+  client: AiClient;
   embedder: Embedder;
   searchKnowledge(embedding: number[], limit: number): Promise<KnowledgeHit[]>;
   searchExamples?(embedding: number[], limit: number): Promise<ExampleHit[]>;
@@ -92,7 +92,7 @@ export async function runSandboxTurn(deps: SandboxTurnDeps, input: SandboxTurnIn
     .filter((s) => s.tools.length > 0);
 
   const res = await runTurn(
-    { client: deps.client, api, embedder: deps.embedder, settings: modelSettingsFrom(input.settings), mcpServers, disabledHandoffs: disabledHandoffReasons(input.settings), now: () => now },
+    { client: deps.client, api, embedder: deps.embedder, settings: modelSettingsFrom(input.settings, resolveProvider(input.settings)), mcpServers, disabledHandoffs: disabledHandoffReasons(input.settings), now: () => now },
     ctx,
   );
   const { status, skipReason, replies, handoff, reviewerVerdict, reviewerReason, toolCalls, usage, costUsd, model } = res;

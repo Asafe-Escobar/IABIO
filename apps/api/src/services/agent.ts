@@ -34,6 +34,7 @@ import { gatewaySendEvent } from './conversations.js';
 import { brainVersionFor, profileFor, listMemories, playbookOf } from './brain.js';
 import type { ServiceCtx } from './context.js';
 import { getConversation } from './conversations.js';
+import { activeStyleForContext } from './style.js';
 
 /** Conversation limit of AI turns (section 7.1); at the limit the worker must hand off. */
 export const MAX_AI_TURNS = 40;
@@ -143,6 +144,8 @@ export async function getConversationContext(ctx: ServiceCtx, tenantId: string, 
       aiEnabled: tenant.aiEnabled,
     },
     brain: { version: brain?.version ?? null, status: brain?.status ?? null, playbook: playbook.map((p) => ({ id: p.id, title: p.title, content: p.content })) },
+    /** Active attendant style (agent_style_profiles), or null. */
+    style: await activeStyleForContext(ctx.db, tenantId),
     contact: {
       id: contact.id,
       name: contact.name,

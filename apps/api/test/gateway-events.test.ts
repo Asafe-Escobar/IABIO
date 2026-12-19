@@ -53,6 +53,12 @@ describe('POST /internal/gateway/events', () => {
     expect(st.statusCode).toBe(200);
     const [m] = await env.db.select().from(messages).where(eq(messages.id, id));
     expect(m).toMatchObject({ deliveryStatus: 'delivered', waMessageId: 'wa-out-g1' });
+
+    // failed with a reason: exposed as failureReason (raw code)
+    await post(event('message.status', { crmMessageId: id, instanceId, status: 'failed', reason: 'meta_130497' }));
+    const list = (await env.app.inject({ url: `/v1/conversations/${conv}/messages`, headers: env.admin.auth })).json().items;
+    expect(list.find((x: { id: string }) => x.id === id)).toMatchObject({ deliveryStatus: 'failed', failureReason: 'meta_130497' });
+    expect(list.find((x: { id: string }) => x.id !== id)?.failureReason).toBeNull();
   });
 
   it('instance.updated fills the cache; contact.opted_out flags the contact; keyword opt-out goes to the gateway', async () => {

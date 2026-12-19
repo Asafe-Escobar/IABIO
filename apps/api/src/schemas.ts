@@ -190,6 +190,15 @@ export const conversationListItemDto = z
   })
   .meta({ id: 'ConversationListItem' });
 
+/** raw.failureReason (gateway message.status) or, when blocked at send, raw.gatewayRejection.reason. */
+export function failureReasonOf(row: unknown): string | null {
+  const r = row as { deliveryStatus?: string; raw?: { failureReason?: unknown; gatewayRejection?: { reason?: unknown } } | null; failureReason?: unknown };
+  if (typeof r.failureReason === 'string' || r.failureReason === null) return r.failureReason;
+  if (r.deliveryStatus !== 'failed' && r.deliveryStatus !== 'blocked') return null;
+  const v = r.raw?.failureReason ?? (r.deliveryStatus === 'blocked' ? r.raw?.gatewayRejection?.reason : undefined);
+  return typeof v === 'string' ? v : null;
+}
+
 export const messageDto = z
   .object({
     id: z.uuid(),
@@ -202,10 +211,16 @@ export const messageDto = z
     mediaUrl: z.string().nullable(),
     transcription: z.string().nullable(),
     deliveryStatus: z.enum(DELIVERY_STATUSES),
+    /** Raw failure code when failed/blocked (e.g. 'meta_130497', 'opted_out'); null otherwise. */
+    failureReason: z.string().nullable().optional(),
     waMessageId: z.string().nullable(),
     createdAt: z.date(),
   })
   .meta({ id: 'Message' });
+/** Message row as the API returns it (adds failureReason). */
+export function messageView<T extends object>(row: T): T & { failureReason: string | null } {
+  return { ...row, failureReason: failureReasonOf(row) };
+}
 
 export const handoffDto = z
   .object({
@@ -259,6 +274,24 @@ export const instanceUpdatedDto = z
 // agent brain
 // ---------------------------------------------------------------------------
 export const agentProfileBody = agentProfileSchema.meta({ id: 'AgentProfile' });
+const styleExample = z.object({ lead: z.string(), reply: z.string() });
+export const styleProfileDto = z
+  .object({
+    id: z.uuid(),
+    version: z.number().int(),
+    status: z.enum(['proposed', 'active', 'rejected', 'retired']),
+    summary: z.string(),
+    traits: z.record(z.string(), z.unknown()),
+    examples: z.array(styleExample),
+    sourceConversationIds: z.array(z.uuid()),
+    approvedBy: z.uuid().nullable(),
+    activatedAt: z.date().nullable(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+  })
+  .meta({ id: 'StyleProfile' });
+export const styleProfilesDto = z.object({ active: styleProfileDto.nullable(), proposed: styleProfileDto.nullable() }).meta({ id: 'StyleProfiles' });
+
 export const learningSettingsDto = learningSettingsSchema.meta({ id: 'LearningSettings' });
 
 export const agentProfileVersionDto = z
@@ -421,6 +454,8 @@ export const aiSettingsDto = z
     handoffThreshold: z.number().int(),
     /** The 4 checkboxes of "Quando passar para o atendente" (besides the score). */
     handoffTriggers: handoffTriggersDto,
+    /** AI of the agent; null = platform default (env AI_PROVIDER). */
+    aiProvider: z.enum(['openai', 'anthropic']).nullable(),
     onboardingSubmitted: z.boolean(),
     canEnable: z.boolean(),
   })

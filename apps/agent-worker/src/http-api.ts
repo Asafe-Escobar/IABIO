@@ -22,6 +22,8 @@ import {
   type LearningApi,
   type LearningDay,
   type SimilarEntry,
+  type StoredStyle,
+  type StyleApi,
 } from '@crm/agent-core';
 import { BRAIN_ENTRY_TYPES, type BrainEntryType } from '@crm/shared';
 import { z } from 'zod';
@@ -55,7 +57,7 @@ const messageItems = z.object({ items: z.array(contextMessageSchema) });
 const replies = z.object({ messageIds: z.array(z.string()), created: z.boolean() });
 const created = z.object({ id: z.string() });
 
-export class HttpAgentApi implements AgentApi, LearningApi {
+export class HttpAgentApi implements AgentApi, LearningApi, StyleApi {
   constructor(
     private readonly opts: { baseUrl: string; token: string; fetch?: FetchLike; timeoutMs?: number },
   ) {}
@@ -172,6 +174,22 @@ export class HttpAgentApi implements AgentApi, LearningApi {
 
   addBrainEntryEvidence(tenantId: string, entryId: string, input: Parameters<LearningApi['addBrainEntryEvidence']>[2]) {
     return this.call('POST', `/brain/entries/${entryId}/evidence`, z.object({ evidenceCount: z.number(), status: z.string() }), { tenantId, ...input });
+  }
+
+  getStyleProfile(tenantId: string): Promise<{ active: StoredStyle | null; proposed: StoredStyle | null }> {
+    const style = z
+      .object({
+        id: z.string(),
+        version: z.number().int(),
+        summary: z.string(),
+        examples: z.array(z.object({ lead: z.string(), reply: z.string() })).default([]),
+      })
+      .nullable();
+    return this.call('GET', `/brain/style-profile?${this.q(tenantId)}`, z.object({ active: style.default(null), proposed: style.default(null) }));
+  }
+
+  saveStyleProfile(tenantId: string, input: Parameters<StyleApi['saveStyleProfile']>[1]) {
+    return this.call('POST', '/brain/style-profile', z.object({ id: z.string(), version: z.number().int(), status: z.string() }), { tenantId, ...input });
   }
 }
 

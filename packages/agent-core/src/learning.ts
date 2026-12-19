@@ -14,10 +14,11 @@ import {
   type LearningSettings,
 } from '@crm/shared';
 import { z } from 'zod';
-import type { ClaudeClient } from './client.js';
+import { asProvider, type AiClient } from './ai/provider.js';
 import type { Embedder } from './embedder.js';
 import { addUsage, costUsd, emptyUsage, FAST_MODEL, usageFrom, type TokenUsage } from './models.js';
 import { moneyAmounts } from './output.js';
+import { updateStyleFromDay, type StyleApi } from './style.js';
 
 export const POSITIVE_OUTCOMES: readonly BrainExampleOutcome[] = ['qualified', 'scheduled', 'won'];
 /** Cosine similarity above which a candidate is the same entry (only evidence is added). */
@@ -53,7 +54,7 @@ export interface EntryEvidence {
   positive: number;
 }
 
-export interface LearningApi {
+export interface LearningApi extends Partial<StyleApi> {
   getLearningConversations(tenantId: string, day: string): Promise<LearningDay>;
   similarBrainEntries(tenantId: string, embedding: number[], types: BrainEntryType[]): Promise<SimilarEntry[]>;
   createBrainEntry(
@@ -125,20 +126,22 @@ function renderConversation(c: LearningConversation): string {
 }
 
 export async function mineBatch(
-  client: ClaudeClient,
+  client: AiClient,
   model: string,
   conversations: readonly LearningConversation[],
 ): Promise<{ candidates: MinedCandidate[]; usage: TokenUsage }> {
-  const res: Anthropic.Message = await client.messages.create({
+  const res = await asProvider(client).structured({
     model,
-    max_tokens: 8000,
+    maxTokens: 8000,
     system: MINER_SYSTEM,
-    output_config: { effort: 'medium', format: { type: 'json_schema', schema: minedFormat.schema } },
-    messages: [{ role: 'user', content: conversations.map(renderConversation).join('\n\n') }],
+    effort: 'medium',
+    name: 'mined_entries',
+    schema: minedFormat.schema,
+    user: conversations.map(renderConversation).join('\n\n'),
   });
-  const usage = usageFrom(res.usage);
-  if (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens') return { candidates: [], usage };
-  const text = res.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text ?? '';
+  const usage = res.usage;
+  if (res.text === null) return { candidates: [], usage };
+  const text = res.text;
   let parsed: z.infer<typeof minedSchema> | null = null;
   try {
     parsed = minedSchema.parse(JSON.parse(text));
@@ -177,7 +180,7 @@ export function shouldAutoApprove(
 }
 
 export interface LearningDeps {
-  client: ClaudeClient;
+  client: AiClient;
   api: LearningApi;
   embedder: Embedder;
   fastModel?: string;
@@ -188,6 +191,8 @@ export interface LearningOutcome {
   created: number;
   reinforced: number;
   autoApproved: number;
+  /** Attendant style profile update (needs human replies). */
+  style?: string;
   costUsd: number;
 }
 
@@ -243,6 +248,14 @@ export async function processLearning(
       });
       out.created++;
     }
+  }
+  if (deps.api.getStyleProfile && deps.api.saveStyleProfile) {
+    const style = await updateStyleFromDay(
+      { client: deps.client, api: deps.api as StyleApi, model },
+      { tenantId: input.tenantId, conversations: day.items, settings },
+    );
+    usage = addUsage(usage, style.usage);
+    out.style = style.styleStatus ?? style.status;
   }
   out.costUsd = costUsd(model, usage);
   return out;

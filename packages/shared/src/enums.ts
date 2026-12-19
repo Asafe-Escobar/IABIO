@@ -229,6 +229,10 @@ export const HUMAN_APPROVAL_ONLY_ENTRY_TYPES = ['fact', 'gap'] as const satisfie
 export const BRAIN_ENTRY_STATUSES = ['proposed', 'approved', 'rejected', 'retired'] as const;
 export type BrainEntryStatus = (typeof BRAIN_ENTRY_STATUSES)[number];
 
+/** Mined style profile of the human attendant: at most one `active` per tenant. */
+export const AGENT_STYLE_STATUSES = ['proposed', 'active', 'rejected', 'retired'] as const;
+export type AgentStyleStatus = (typeof AGENT_STYLE_STATUSES)[number];
+
 /** `mined` by the daily learning job, or written `manual`ly by a manager. */
 export const BRAIN_ENTRY_SOURCES = ['mined', 'manual'] as const;
 export type BrainEntrySource = (typeof BRAIN_ENTRY_SOURCES)[number];

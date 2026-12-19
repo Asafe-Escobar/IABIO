@@ -43,6 +43,7 @@ import {
 import { AppError, conflict, notFound } from '../errors.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
 import { addKnowledgeDoc } from './knowledge.js';
+import { brainEntryEmbedEvent } from './embeddings.js';
 import type { ServiceCtx } from './context.js';
 
 export type BrainEntry = typeof brainEntries.$inferSelect;
@@ -403,10 +404,11 @@ export async function answerGap(ctx: ServiceCtx, tenantId: string, id: string, u
     const v = await cutBrainVersion(tx, tenantId, userId, `answer gap ${gap.id}`);
     await tx.update(brainEntries).set({ brainVersion: v.version }).where(eq(brainEntries.id, fact.id));
     const { doc, outboxId } = await addKnowledgeDoc(tx, tenantId, { title: question, content: `Pergunta: ${question}\nResposta: ${input.answer}` });
-    return { fact: await entryView(tx, tenantId, fact.id), gap: await entryView(tx, tenantId, gap.id), knowledgeDocId: doc.id, brainVersion: v.version, outboxId };
+    const embedId = await brainEntryEmbedEvent(tx, tenantId, fact.id);
+    return { fact: await entryView(tx, tenantId, fact.id), gap: await entryView(tx, tenantId, gap.id), knowledgeDocId: doc.id, brainVersion: v.version, outboxId, embedId };
   });
-  await ctx.outbox.flush([out.outboxId]);
-  const { outboxId: _o, ...rest } = out;
+  await ctx.outbox.flush([out.outboxId, out.embedId]);
+  const { outboxId: _o, embedId: _e, ...rest } = out;
   return rest;
 }
 

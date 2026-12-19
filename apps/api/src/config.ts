@@ -111,6 +111,10 @@ export const configSchema = z
     META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v21.0'),
     /** Platform Anthropic key: only used by "Testar conexão" when a tenant uses the platform key. */
     ANTHROPIC_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+    /** Default AI provider of tenants that did not choose one (tenants.agent_config.aiProvider). */
+    AI_PROVIDER: z.enum(['openai', 'anthropic']).default('openai'),
+    /** Platform OpenAI key: embeddings (knowledge index) and tenants on the platform key. */
+    OPENAI_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
     /** Platform Voyage key (knowledge search in "Testar o agente") when the tenant has none. */
     VOYAGE_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
     /** Master secret; each tenant's key is derived from it (see googleLeadFormKey). */

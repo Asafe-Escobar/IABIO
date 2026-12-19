@@ -12,7 +12,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { messageText, type ContextMessage, type ConversationContext, type ExampleHit, type TurnContext } from './ports.js';
 import type { AgentProfile } from './profile.js';
 import type { PromptSet } from './prompts/index.js';
-import type { ConnectedSystem } from './prompts/v1.js';
+import type { ConnectedSystem, StyleProfile } from './prompts/v1.js';
 import { TOOL_DEFINITIONS } from './tools.js';
 
 export const MAX_AI_TURNS = 40;
@@ -45,10 +45,11 @@ export function buildSystemBlocks(
   prompts: PromptSet,
   playbook: readonly { content: string }[],
   connectedSystems: readonly ConnectedSystem[] = [],
+  style: StyleProfile | null = null,
 ) {
   return [
     { type: 'text', text: prompts.systemBlockA(profile, connectedSystems), cache_control: EPHEMERAL },
-    { type: 'text', text: prompts.systemBlockB(playbook), cache_control: EPHEMERAL },
+    { type: 'text', text: prompts.systemBlockB(playbook, style), cache_control: EPHEMERAL },
   ] satisfies Anthropic.Beta.BetaTextBlockParam[];
 }
 
@@ -176,7 +177,7 @@ export function buildTurnRequest(input: BuildContextInput): TurnRequestParts | n
   if (!history) return null;
   return {
     tools: TOOL_DEFINITIONS,
-    system: buildSystemBlocks(input.profile, input.prompts, input.ctx.brain.playbook, input.connectedSystems ?? []),
+    system: buildSystemBlocks(input.profile, input.prompts, input.ctx.brain.playbook, input.connectedSystems ?? [], input.ctx.style ?? null),
     messages: [...history, { role: 'system', content: buildTurnSystemMessage(input) }],
   };
 }

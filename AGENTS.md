@@ -35,8 +35,10 @@ O agente NÃO é um chatbot de menu. É um loop de raciocínio com ferramentas, 
 | Fila | Redis + BullMQ |
 | Tempo real | Socket.IO |
 | Frontend | Next.js + Tailwind + shadcn/ui |
-| LLM principal | Claude Sonnet 5.5 (`claude-sonnet-5-5`) com tool use e extended thinking |
-| LLM rápido | Claude Haiku 5.5 (`claude-haiku-5-5`) para roteamento, revisão, resumos |
+| Provedor de IA | Configurável por tenant: **OpenAI (padrão)** ou Anthropic (Claude), decisão do dono (2026-12). Env `AI_PROVIDER` define o padrão da plataforma |
+| LLM principal | OpenAI `gpt-5.5` (Responses API, tool use com schema estrito); opção Claude Sonnet 5.5 (`claude-sonnet-5-5`) |
+| LLM rápido | OpenAI `gpt-5.4-mini` para revisão, extração, resumos e mineração; opção Claude Haiku 5.5 (`claude-haiku-5-5`) |
+| Embeddings | OpenAI `text-embedding-3-small` com 1024 dimensões, o mesmo na API e no worker; o modelo fica gravado no índice e trocar de modelo exige reindexar |
 | Transcrição de áudio | Whisper ou Deepgram |
 | Observabilidade | Langfuse (traces do agente) + Sentry |
 | Infra | Docker + Docker Compose; VPS com IP fixo no Brasil |
@@ -334,6 +336,8 @@ Enviar com `ctwa_clid` quando houver; validar em teste se o evento é aceito via
 - Dados sensíveis criptografados em repouso; RBAC; log de acesso a conversas.
 - Retenção: apagar conversas de leads `LOST`/`DISQUALIFIED` após 12 meses (job agendado). Rotina de exclusão a pedido do titular.
 - Segredos só em variáveis de ambiente. Nunca commitar `.env` nem sessões.
+- Provedores de IA como operadores/suboperadores: a **OpenAI** (padrão) e, quando o tenant escolher, a **Anthropic** recebem o texto das conversas para gerar respostas, resumos, embeddings e aprendizado. O dono precisa: (1) firmar DPA com a OpenAI (e com a Anthropic, se usada), incluindo transferência internacional; (2) atualizar a política de privacidade e o aviso da primeira mensagem citando esses operadores. As chamadas usam `store: false` (OpenAI) e nada é usado para treino.
+- Minimização mantida: o agente não pede CPF, documentos nem dados de saúde além do necessário para agendar; extração de memória e mineração descartam telefone, e-mail, CPF e documentos; aprendizado (fatos, exemplos e perfil de estilo) é anonimizado e não guarda valores nem dados de pacientes.
 
 ---
 

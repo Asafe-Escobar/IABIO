@@ -534,12 +534,18 @@ export async function updateDelivery(
   ctx: ServiceCtx,
   tenantId: string,
   messageId: string,
-  input: { deliveryStatus: DeliveryStatus; waMessageId?: string | undefined },
+  input: { deliveryStatus: DeliveryStatus; waMessageId?: string | undefined; reason?: string | undefined },
 ): Promise<Message> {
+  // Why it failed/was blocked (raw code, e.g. meta_130497) in raw.failureReason; cleared otherwise.
+  const failed = input.deliveryStatus === 'failed' || input.deliveryStatus === 'blocked';
   const [row] = await ctx.db
     .update(messages)
     .set({
       deliveryStatus: input.deliveryStatus,
+      raw:
+        failed && input.reason
+          ? sql`coalesce(${messages.raw}, '{}'::jsonb) || ${JSON.stringify({ failureReason: input.reason.slice(0, 200) })}::jsonb`
+          : sql`coalesce(${messages.raw}, '{}'::jsonb) - 'failureReason'`,
       ...(input.waMessageId ? { waMessageId: input.waMessageId } : {}),
       updatedAt: sql`now()`,
     })

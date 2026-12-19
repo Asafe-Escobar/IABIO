@@ -10,6 +10,7 @@ import { z } from 'zod';
 /** WhatsApp is not here: instances live in `whatsapp_instances` (gateway). */
 export const INTEGRATION_PROVIDERS = [
   'anthropic',
+  'openai',
   'voyage',
   'transcription',
   'meta',
@@ -20,6 +21,7 @@ export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
 
 export const INTEGRATION_GROUPS: Record<IntegrationProvider, 'ai' | 'ads' | 'calendar'> = {
   anthropic: 'ai',
+  openai: 'ai',
   voyage: 'ai',
   transcription: 'ai',
   meta: 'ads',
@@ -54,6 +56,21 @@ export const anthropicConfigSchema = z.object({
 });
 export type AnthropicConfig = z.infer<typeof anthropicConfigSchema>;
 
+export const DEFAULT_OPENAI_MAIN_MODEL = 'gpt-5.5';
+export const DEFAULT_OPENAI_FAST_MODEL = 'gpt-5.4-mini';
+const openaiModel = z.string().min(1);
+
+export const openaiConfigSchema = z.object({
+  /** `platform`: our key (env); `own`: the tenant's key, stored encrypted as secret `apiKey`. */
+  keySource: z.enum(['platform', 'own']).default('platform'),
+  mainModel: openaiModel.default(DEFAULT_OPENAI_MAIN_MODEL),
+  fastModel: openaiModel.default(DEFAULT_OPENAI_FAST_MODEL),
+  effort: z.enum(EFFORT_LEVELS).default('low'),
+  /** Monthly spend cap in USD; null = no cap. */
+  monthlySpendLimitUsd: z.number().positive().nullable().default(null),
+});
+export type OpenaiConfig = z.infer<typeof openaiConfigSchema>;
+
 export const voyageConfigSchema = z.object({
   model: z.string().min(1).default('voyage-3'),
   /** Must match `EMBEDDING_DIMENSIONS` of the vector columns (1024); changing model means reindexing. */
@@ -84,6 +101,7 @@ export const googleCalendarConfigSchema = z.object({
 
 export const INTEGRATION_CONFIG_SCHEMAS = {
   anthropic: anthropicConfigSchema,
+  openai: openaiConfigSchema,
   voyage: voyageConfigSchema,
   transcription: transcriptionConfigSchema,
   meta: metaConfigSchema,
@@ -98,6 +116,7 @@ export type IntegrationConfig<P extends IntegrationProvider = IntegrationProvide
 /** Secret names per provider (keys of the encrypted JSON object). */
 export const INTEGRATION_SECRET_KEYS = {
   anthropic: ['apiKey'],
+  openai: ['apiKey'],
   voyage: ['apiKey'],
   transcription: ['apiKey'],
   meta: ['appSecret', 'verifyToken', 'pageAccessToken', 'conversionsApiToken'],

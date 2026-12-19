@@ -42,3 +42,5 @@ export type OutboxEvent = InferSelectModel<typeof t.outboxEvents>;
 export type NewOutboxEvent = InferInsertModel<typeof t.outboxEvents>;
 export type DataSubjectRequest = InferSelectModel<typeof t.dataSubjectRequests>;
 export type NewDataSubjectRequest = InferInsertModel<typeof t.dataSubjectRequests>;
+export type AgentStyleProfile = InferSelectModel<typeof t.agentStyleProfiles>;
+export type NewAgentStyleProfile = InferInsertModel<typeof t.agentStyleProfiles>;

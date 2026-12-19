@@ -14,7 +14,7 @@ export interface ConnectionTestInput {
   config: Record<string, unknown>;
   secrets: Record<string, string>;
   /** Platform-level credentials (env) used when the tenant chose them. */
-  platform: { anthropicApiKey?: string | undefined; metaGraphVersion: string };
+  platform: { anthropicApiKey?: string | undefined; openaiApiKey?: string | undefined; metaGraphVersion: string };
   /** Secrets of other connectors of the same tenant (Google OAuth client for Calendar). */
   related: Partial<Record<IntegrationProvider, Record<string, string>>>;
 }
@@ -65,6 +65,18 @@ async function testAnthropic(input: ConnectionTestInput): Promise<ConnectionResu
   return { ok: true };
 }
 
+async function testOpenAI(input: ConnectionTestInput): Promise<ConnectionResult> {
+  const own = input.config.keySource === 'own';
+  const apiKey = own ? input.secrets.apiKey : input.platform.openaiApiKey;
+  if (!apiKey) return fail(own ? 'Informe a chave da OpenAI' : 'Chave da plataforma não configurada na API');
+  const models = [input.config.fastModel, input.config.mainModel].filter((m): m is string => typeof m === 'string');
+  for (const model of [...new Set(models)]) {
+    const r = await probe('OpenAI', `https://api.openai.com/v1/models/${encodeURIComponent(model)}`, { headers: { authorization: `Bearer ${apiKey}` } });
+    if (!r.ok) return r.error === 'OpenAI: recurso não encontrado' ? fail(`OpenAI: modelo não encontrado (${model})`) : r;
+  }
+  return { ok: true };
+}
+
 async function googleRefresh(service: string, clientId?: string, clientSecret?: string, refreshToken?: string): Promise<ConnectionResult> {
   if (!clientId || !clientSecret || !refreshToken) return fail(`${service}: credenciais OAuth incompletas`);
   const body = new URLSearchParams({ grant_type: 'refresh_token', client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken });
@@ -82,6 +94,8 @@ export const defaultConnectionTester: ConnectionTester = async (input) => {
   switch (input.provider) {
     case 'anthropic':
       return testAnthropic(input);
+    case 'openai':
+      return testOpenAI(input);
     case 'voyage':
       if (!secrets.apiKey) return fail('Informe a chave da Voyage');
       return probe('Voyage', 'https://api.voyageai.com/v1/embeddings', {
