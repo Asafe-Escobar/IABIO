@@ -121,6 +121,10 @@ Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não 
   com as ferramentas ligadas.
 - `GET /internal/onboarding/submissions/{id}?tenantId=` e `POST .../{id}/apply` (perfil n+1, fatos/playbook
   aprovados por quem enviou, versão do cérebro ativa, aposenta os do envio anterior; idempotente).
+- Mineração diária: `GET /internal/learning/tenants` (IA ligada), `GET /internal/learning/conversations?tenantId&day`
+  (até 50, anonimizadas, `outcome`, `positiveRate`), `POST /internal/brain/entries/similar`, `POST /internal/brain/entries`
+  (proposed; exemplo ligado só ativa na aprovação), `POST /internal/brain/entries/{id}/evidence` (`approve` só
+  playbook/example em modo `auto`).
 - `POST /internal/messages` com `author: "ai"` responde **409** se a conversa não estiver com a IA
   (houve handoff/takeover): parar o turno e não enviar.
 - Worker de conversões deduplica por `(opportunity, event, platform)`.

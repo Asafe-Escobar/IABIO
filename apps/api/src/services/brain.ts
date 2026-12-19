@@ -13,6 +13,7 @@ import {
   agentProfiles,
   and,
   brainEntries,
+  brainExamples,
   brainVersionEntries,
   brainVersions,
   contactMemories,
@@ -44,7 +45,7 @@ import { PG, pgErrorCode } from '../lib/pg-errors.js';
 import { addKnowledgeDoc } from './knowledge.js';
 import type { ServiceCtx } from './context.js';
 
-type BrainEntry = typeof brainEntries.$inferSelect;
+export type BrainEntry = typeof brainEntries.$inferSelect;
 type BrainVersion = typeof brainVersions.$inferSelect;
 export type ContactMemory = typeof contactMemories.$inferSelect;
 
@@ -252,17 +253,30 @@ export async function cutBrainVersion(tx: DbOrTx, tenantId: string, userId: stri
 export async function approveEntry(ctx: ServiceCtx, tenantId: string, id: string, userId: string) {
   return ctx.db.transaction(async (tx) => {
     const e = await lockEntry(tx, tenantId, id);
-    if (e.type === 'gap') throw conflict('Lacuna não se aprova: responda a pergunta (POST /v1/brain/entries/{id}/answer)');
-    if (e.status === 'approved') return { entry: await entryView(tx, tenantId, id), brainVersion: e.brainVersion };
-    if (e.status !== 'proposed') throw conflict(`Entrada em ${e.status} não pode ser aprovada`);
-    await tx
-      .update(brainEntries)
-      .set({ status: 'approved', approvedBy: userId, approvedAt: sql`now()`, updatedAt: sql`now()` })
-      .where(eq(brainEntries.id, id));
-    const v = await cutBrainVersion(tx, tenantId, userId, `approve ${e.type} ${id}`);
-    await tx.update(brainEntries).set({ brainVersion: v.version }).where(eq(brainEntries.id, id));
-    return { entry: await entryView(tx, tenantId, id), brainVersion: v.version };
+    const brainVersion = await approveLocked(tx, tenantId, e, userId);
+    return { entry: await entryView(tx, tenantId, id), brainVersion };
   });
+}
+
+/**
+ * Approves a locked entry: new brain version (canary) and its example goes live. `userId`
+ * null = automatic approval (only playbook/example; the DB refuses fact/gap without a human).
+ */
+export async function approveLocked(tx: DbOrTx, tenantId: string, e: BrainEntry, userId: string | null): Promise<number | null> {
+  if (e.type === 'gap') throw conflict('Lacuna não se aprova: responda a pergunta (POST /v1/brain/entries/{id}/answer)');
+  if (e.status === 'approved') return e.brainVersion;
+  if (e.status !== 'proposed') throw conflict(`Entrada em ${e.status} não pode ser aprovada`);
+  await tx
+    .update(brainEntries)
+    .set({ status: 'approved', approvedBy: userId, approvedAt: sql`now()`, updatedAt: sql`now()` })
+    .where(eq(brainEntries.id, e.id));
+  const v = await cutBrainVersion(tx, tenantId, userId, `${userId ? 'approve' : 'auto-approve'} ${e.type} ${e.id}`);
+  await tx.update(brainEntries).set({ brainVersion: v.version }).where(eq(brainEntries.id, e.id));
+  await tx
+    .update(brainExamples)
+    .set({ active: true, updatedAt: sql`now()` })
+    .where(and(eq(brainExamples.tenantId, tenantId), eq(brainExamples.entryId, e.id)));
+  return v.version;
 }
 
 export async function rejectEntry(ctx: ServiceCtx, tenantId: string, id: string, reason?: string) {
@@ -291,6 +305,10 @@ export async function retireEntry(ctx: ServiceCtx, tenantId: string, id: string,
       .update(brainEntries)
       .set({ status: 'retired', retiredAt: sql`now()`, retiredReason: reason, updatedAt: sql`now()` })
       .where(eq(brainEntries.id, id));
+    await tx
+      .update(brainExamples)
+      .set({ active: false, updatedAt: sql`now()` })
+      .where(and(eq(brainExamples.tenantId, tenantId), eq(brainExamples.entryId, id)));
     const v = await cutBrainVersion(tx, tenantId, userId, `retire ${e.type} ${id}`);
     return { entry: await entryView(tx, tenantId, id), brainVersion: v.version };
   });

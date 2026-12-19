@@ -29,6 +29,8 @@ import { enqueueReplies, getConversationContext, recordAgentRun, updateSummary }
 import { upsertMemories } from '../services/brain.js';
 import { getAgentSettings, type ConnectorDeps } from '../services/connectors.js';
 import { applySubmission, getSubmissionForWorker } from '../services/onboarding.js';
+import { addEvidence, createMinedEntry, learningConversations, learningTenants, similarEntries } from '../services/learning.js';
+import { BRAIN_ENTRY_TYPES, BRAIN_EXAMPLE_OUTCOMES } from '@crm/shared';
 import { agentProfileBody } from '../schemas.js';
 import { changeStage, getOpportunityDetail, updateOpportunity, upsertQualification } from '../services/opportunities.js';
 import { contactDto, contactMemoryDto, idParam } from '../schemas.js';
@@ -459,6 +461,85 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; connectors
     async (req) => {
       const { tenantId, ...input } = req.body;
       return applySubmission(ctx, tenantId, req.params.id, input);
+    },
+  );
+
+  // ------------------------------------------------------------------ learning (daily mining)
+  app.get(
+    '/learning/tenants',
+    { schema: { ...meta, description: 'Tenants com a IA ligada e suas configurações de aprendizado.' } },
+    async () => ({ items: await learningTenants(ctx.db) }),
+  );
+
+  app.get(
+    '/learning/conversations',
+    {
+      schema: {
+        ...meta,
+        description: 'Conversas do dia (fuso do tenant) encerradas ou com mudança de etapa, até 50, sem telefone/e-mail/nome.',
+        querystring: tenant.extend({ day: z.iso.date() }),
+      },
+    },
+    async (req) => learningConversations(ctx.db, req.query.tenantId, req.query.day),
+  );
+
+  const minedEvidence = z.object({
+    conversationIds: z.array(z.uuid()).max(500),
+    conversations: z.number().int().min(0),
+    positive: z.number().int().min(0),
+  });
+
+  app.post(
+    '/brain/entries/similar',
+    {
+      schema: {
+        ...meta,
+        description: 'Entradas propostas/aprovadas mais parecidas (deduplicação da mineração).',
+        body: tenant.extend({ embedding, types: z.array(z.enum(BRAIN_ENTRY_TYPES)).min(1), limit: z.number().int().min(1).max(5).default(5) }),
+      },
+    },
+    async (req) => ({ items: await similarEntries(ctx.db, req.body.tenantId, req.body.embedding, req.body.types, req.body.limit) }),
+  );
+
+  app.post(
+    '/brain/entries',
+    {
+      schema: {
+        ...meta,
+        description: 'Nova entrada minerada (status proposed). Com `example`, cria o exemplo ligado (ativo só após aprovação).',
+        body: tenant.extend({
+          type: z.enum(BRAIN_ENTRY_TYPES),
+          title: z.string().trim().min(1).max(500),
+          content: z.string().trim().min(1).max(10_000),
+          embedding,
+          evidence: minedEvidence,
+          example: z.object({ outcome: z.enum(BRAIN_EXAMPLE_OUTCOMES), sourceConversationId: z.uuid() }).optional(),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const { tenantId, ...input } = req.body;
+      return reply.code(201).send(await createMinedEntry(ctx, tenantId, input));
+    },
+  );
+
+  app.post(
+    '/brain/entries/:id/evidence',
+    {
+      schema: {
+        ...meta,
+        description: 'Soma evidência. `approve` só vale para playbook/example com aprendizado `auto` (mesmo caminho do painel, sem humano).',
+        params: idParam,
+        body: tenant.extend({
+          conversationIds: z.array(z.uuid()).max(500),
+          counts: z.object({ conversations: z.number().int().min(0), positive: z.number().int().min(0) }),
+          approve: z.boolean().optional(),
+        }),
+      },
+    },
+    async (req) => {
+      const { tenantId, ...input } = req.body;
+      return addEvidence(ctx, tenantId, req.params.id, input);
     },
   );
 };
