@@ -4,7 +4,7 @@
  *  - agent-turns / agent.turn            -> processTurn (one at a time per conversation)
  *  - memory / memory.extract             -> processMemory
  */
-import { canRunAgent, processMemory, processOnboarding, processTurn, type AgentApi } from '@crm/agent-core';
+import { canRunAgent, processLearning, processMemory, processOnboarding, processTurn, type AgentApi, type LearningApi } from '@crm/agent-core';
 import {
   EVENTS,
   INBOUND_DEBOUNCE_MS,
@@ -12,11 +12,15 @@ import {
   messageReceivedEventSchema,
   memoryExtractEventSchema,
   onboardingSubmittedEventSchema,
+  learningMineEventSchema,
+  learningMineJobId,
+  type LearningMineEvent,
   QUEUES,
   type Logger,
   type MemoryExtractEvent,
 } from '@crm/shared';
 import { z } from 'zod';
+import { ApiError, type LearningTenant } from './http-api.js';
 import type { TenantRuntimes } from './runtime.js';
 
 export const AGENT_TURN_JOB = 'agent.turn';
@@ -51,7 +55,7 @@ export class ConversationBusyError extends Error {
 }
 
 export interface JobDeps {
-  api: AgentApi;
+  api: AgentApi & LearningApi & { listLearningTenants(): Promise<LearningTenant[]> };
   /** Per-tenant client, embedder, models and AI switch (tenant connectors). */
   runtimes: TenantRuntimes;
   scheduler: Scheduler;
@@ -165,10 +169,53 @@ export async function handleMemoryExtract(deps: JobDeps, data: unknown) {
 export async function handleOnboardingSubmitted(deps: JobDeps, data: unknown) {
   const event = onboardingSubmittedEventSchema.parse(data);
   const runtime = await deps.runtimes.get(event.tenantId);
-  const out = await processOnboarding(
-    { client: runtime.client, api: deps.api, embedder: runtime.embedder, settings: runtime.modelSettings },
-    { tenantId: event.tenantId, submissionId: event.submissionId },
-  );
+  let out;
+  try {
+    out = await processOnboarding(
+      { client: runtime.client, api: deps.api, embedder: runtime.embedder, settings: runtime.modelSettings },
+      { tenantId: event.tenantId, submissionId: event.submissionId },
+    );
+  } catch (err) {
+    // A newer submission already exists: this one is superseded, do not retry.
+    if (err instanceof ApiError && err.status === 409) {
+      deps.log.info({ tenantId: event.tenantId, submissionId: event.submissionId }, 'onboarding superseded');
+      return { status: 'superseded' as const };
+    }
+    throw err;
+  }
   deps.log.info({ tenantId: event.tenantId, submissionId: event.submissionId, ...out }, 'onboarding processed');
+  return out;
+}
+
+export const LEARNING_SCAN_JOB = 'learning.scan';
+
+/** Calendar day before `now` in the tenant's timezone (YYYY-MM-DD). */
+export function previousDay(now: Date, timeZone: string): string {
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  return fmt.format(new Date(now.getTime() - 24 * 60 * 60 * 1000));
+}
+
+/** Daily scan: one learning.mine per tenant (with AI on) for its previous day; the jobId makes it once per day. */
+export async function handleLearningScan(deps: JobDeps) {
+  const now = deps.now?.() ?? new Date();
+  const tenants = await deps.api.listLearningTenants();
+  for (const t of tenants) {
+    const day = previousDay(now, t.timezone);
+    const event: LearningMineEvent = { type: EVENTS.learningMine, tenantId: t.tenantId, occurredAt: now.toISOString(), day };
+    await deps.scheduler.schedule(QUEUES.learning, EVENTS.learningMine, event, { jobId: learningMineJobId(t.tenantId, day) });
+  }
+  return { scheduled: tenants.length };
+}
+
+export async function handleLearningMine(deps: JobDeps, data: unknown) {
+  const event = learningMineEventSchema.parse(data);
+  const runtime = await deps.runtimes.get(event.tenantId);
+  if (!canRunAgent(runtime.settings).ok) return null;
+  const tenant = (await deps.api.listLearningTenants()).find((t) => t.tenantId === event.tenantId);
+  const out = await processLearning(
+    { client: runtime.client, api: deps.api, embedder: runtime.embedder, fastModel: runtime.modelSettings.fastModel },
+    { tenantId: event.tenantId, day: event.day, learning: tenant?.learning },
+  );
+  deps.log.info({ tenantId: event.tenantId, day: event.day, ...out }, 'learning mined');
   return out;
 }

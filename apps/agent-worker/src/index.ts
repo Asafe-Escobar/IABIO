@@ -15,6 +15,9 @@ import {
   handleMemoryExtract,
   handleMessageReceived,
   handleOnboardingSubmitted,
+  handleLearningMine,
+  handleLearningScan,
+  LEARNING_SCAN_JOB,
   type ConversationLock,
   type JobDeps,
   type Scheduler,
@@ -93,7 +96,13 @@ async function main() {
     turnWorker,
     new Worker(QUEUES.memory, (job) => handleMemoryExtract(deps, job.data), { connection, concurrency: 4 }),
     new Worker(QUEUES.onboarding, (job) => handleOnboardingSubmitted(deps, job.data), { connection, concurrency: 2 }),
+    new Worker(QUEUES.learning, (job) => (job.name === LEARNING_SCAN_JOB ? handleLearningScan(deps) : handleLearningMine(deps, job.data)), {
+      connection,
+      concurrency: 2,
+    }),
   ];
+  // Daily at 03:00 (Sao Paulo): mine each tenant's previous day.
+  await queue(QUEUES.learning).upsertJobScheduler(LEARNING_SCAN_JOB, { pattern: '0 3 * * *', tz: 'America/Sao_Paulo' }, { name: LEARNING_SCAN_JOB });
   for (const w of workers) {
     w.on('failed', (job, err) => log.error({ queue: w.name, jobId: job?.id, err: err.message }, 'job failed'));
   }

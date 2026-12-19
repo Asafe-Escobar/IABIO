@@ -13,6 +13,31 @@ import {
   handleOnboardingSubmitted,
 } from '../src/jobs.js';
 import { CachedTenantRuntimes } from '../src/runtime.js';
+import { handleLearningScan, handleLearningMine, previousDay } from '../src/jobs.js';
+
+class WorkerFakeApi extends FakeAgentApi {
+  tenants = [{ tenantId: TENANT, timezone: 'America/Sao_Paulo', learning: { mode: 'manual' } }];
+  created: unknown[] = [];
+  async listLearningTenants() {
+    return this.tenants;
+  }
+  async getLearningConversations() {
+    return {
+      items: [{ id: 'c1', outcome: 'scheduled' as const, hadHandoff: true, messages: [{ direction: 'inbound' as const, author: 'lead', text: 'Tem estacionamento?' }] }],
+      positiveRate: 0.5,
+    };
+  }
+  async similarBrainEntries() {
+    return [];
+  }
+  async createBrainEntry(_t: string, input: unknown) {
+    this.created.push(input);
+    return { id: 'e1' };
+  }
+  async addBrainEntryEvidence() {
+    return { evidenceCount: 1, status: 'proposed' };
+  }
+}
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
 const CONVERSATION = '44444444-4444-4444-8444-444444444444';
@@ -20,7 +45,7 @@ const INBOUND_ID = '66666666-6666-4666-8666-666666666666';
 
 function setup() {
   const ctx = makeContext({ messages: [msg(INBOUND_ID, 'inbound', 'Oi! Quanto custa o clareamento?', { waMessageId: 'WA.1:abc' })] });
-  const api = new FakeAgentApi(ctx);
+  const api = new WorkerFakeApi(ctx);
   const client = new FakeAnthropic();
   const scheduled: { queue: string; name: string; data: unknown; opts: { jobId: string; delayMs?: number } }[] = [];
   const held = new Set<string>();
@@ -171,5 +196,19 @@ describe('agent-worker jobs (message.received -> turn -> replies enqueued)', () 
     });
     expect(out.status).toBe('applied');
     expect(api.applied).toHaveLength(1);
+  });
+
+  it('daily scan schedules one learning.mine per tenant for its previous day, and mining proposes entries', async () => {
+    const { api, client, deps, scheduled } = setup();
+    deps.now = () => new Date('2026-12-19T06:00:00Z');
+    expect(previousDay(new Date('2026-12-19T02:00:00Z'), 'America/Sao_Paulo')).toBe('2026-12-17');
+    await handleLearningScan(deps);
+    const job = scheduled.find((j) => j.queue === QUEUES.learning)!;
+    expect(job.opts.jobId).toBe(`learning-mine__${TENANT}__2026-12-18`);
+    client.queueFast(
+      jsonResponse({ entries: [{ type: 'gap', title: 'Estacionamento', content: 'Tem estacionamento?', conversationIds: ['c1'], risky: false }] }),
+    );
+    expect(await handleLearningMine(deps, job.data)).toMatchObject({ created: 1 });
+    expect(api.created).toHaveLength(1);
   });
 });

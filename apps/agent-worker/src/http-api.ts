@@ -18,7 +18,12 @@ import {
   type MemoryFact,
   type OnboardingApply,
   onboardingSubmissionSchema,
+  learningDaySchema,
+  type LearningApi,
+  type LearningDay,
+  type SimilarEntry,
 } from '@crm/agent-core';
+import { BRAIN_ENTRY_TYPES, type BrainEntryType } from '@crm/shared';
 import { z } from 'zod';
 
 export class ApiError extends Error {
@@ -50,7 +55,7 @@ const messageItems = z.object({ items: z.array(contextMessageSchema) });
 const replies = z.object({ messageIds: z.array(z.string()), created: z.boolean() });
 const created = z.object({ id: z.string() });
 
-export class HttpAgentApi implements AgentApi {
+export class HttpAgentApi implements AgentApi, LearningApi {
   constructor(
     private readonly opts: { baseUrl: string; token: string; fetch?: FetchLike; timeoutMs?: number },
   ) {}
@@ -145,4 +150,30 @@ export class HttpAgentApi implements AgentApi {
       ...input,
     });
   }
+
+  listLearningTenants(): Promise<LearningTenant[]> {
+    return this.call('GET', '/learning/tenants', z.object({ items: z.array(learningTenantSchema) })).then((r) => r.items);
+  }
+
+  getLearningConversations(tenantId: string, day: string): Promise<LearningDay> {
+    return this.call('GET', `/learning/conversations?${this.q(tenantId)}&day=${day}`, learningDaySchema);
+  }
+
+  similarBrainEntries(tenantId: string, embedding: number[], types: BrainEntryType[]): Promise<SimilarEntry[]> {
+    const item = z.object({ id: z.string(), type: z.enum(BRAIN_ENTRY_TYPES), status: z.string(), similarity: z.number(), evidence: z.unknown() });
+    return this.call('POST', '/brain/entries/similar', z.object({ items: z.array(item) }), { tenantId, embedding, types, limit: 5 }).then((r) =>
+      r.items.map((i) => ({ ...i, evidence: i.evidence ?? null })),
+    );
+  }
+
+  createBrainEntry(tenantId: string, input: Parameters<LearningApi['createBrainEntry']>[1]): Promise<{ id: string }> {
+    return this.call('POST', '/brain/entries', z.object({ id: z.string() }), { tenantId, ...input });
+  }
+
+  addBrainEntryEvidence(tenantId: string, entryId: string, input: Parameters<LearningApi['addBrainEntryEvidence']>[2]) {
+    return this.call('POST', `/brain/entries/${entryId}/evidence`, z.object({ evidenceCount: z.number(), status: z.string() }), { tenantId, ...input });
+  }
 }
+
+export const learningTenantSchema = z.object({ tenantId: z.string(), timezone: z.string(), learning: z.unknown() });
+export type LearningTenant = z.infer<typeof learningTenantSchema>;
