@@ -95,8 +95,9 @@ Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não 
 ## Gateway (serviço separado, docs/gateway-split.md)
 Contrato: `@iabio/gateway-contract` 1.0.0, copiado em `apps/api/src/gateway/contract/` (iabio-whatsapp 1a66fcb).
 - CRM → gateway (Bearer `GATEWAY_API_TOKEN`, `GATEWAY_URL`): envios saem pelo outbox (fila `gateway.send`) e o relay faz
-  `POST /v1/messages`; 5xx/rede = retentativa com backoff; 409 é final e marca a mensagem `blocked` com
-  `raw.gatewayRejection {reason, retryAt?}`. Opt-out decidido no CRM vai por `POST /v1/contacts/opt-out` (fila `gateway.opt-out`).
+  `POST /v1/messages`; 5xx/rede = retentativa com backoff. 409 temporário (outside_hours, ramp_full,
+  instance_paused, instance_unavailable): mensagem segue `queued` e o outbox tenta de novo em `retryAt` (ou 5 min),
+  via `payload.notBefore`; 409 final: `blocked` + `message.updated`. Motivo em `raw.gatewayRejection {reason, retryAt?}`. Opt-out decidido no CRM vai por `POST /v1/contacts/opt-out` (fila `gateway.opt-out`).
   A tela Números lê `GET /v1/instances` e `/health-events` (cache de 15 s, cópia antiga se o gateway cair).
 - Gateway → CRM: `POST /internal/gateway/events`, header `x-gateway-signature: t=<unix>,v1=<hmac>` com
   `GATEWAY_WEBHOOK_SECRET` (tolerância 300 s), allowlist `INTERNAL_ALLOWED_CIDRS`, idempotente por `eventId`

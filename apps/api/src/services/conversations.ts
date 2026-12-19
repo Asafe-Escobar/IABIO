@@ -550,13 +550,22 @@ export async function updateDelivery(
   return row;
 }
 
-/** Gateway refused the send (409: opt-out, outside hours, ramp full, paused). Final: no retry. */
-export async function markBlocked(db: DbOrTx, tenantId: string, messageId: string, reason: string, retryAt?: string): Promise<Message | null> {
+/**
+ * Gateway refused the send (409). Final refusals mark the message `blocked`; temporary ones only
+ * record why it waits (`raw.gatewayRejection`), the message stays `queued` and is retried.
+ */
+export async function noteRejection(
+  db: DbOrTx,
+  tenantId: string,
+  messageId: string,
+  rejection: { reason: string; retryAt?: string },
+  final: boolean,
+): Promise<Message | null> {
   const [row] = await db
     .update(messages)
     .set({
-      deliveryStatus: 'blocked',
-      raw: sql`coalesce(${messages.raw}, '{}'::jsonb) || ${JSON.stringify({ gatewayRejection: { reason, ...(retryAt ? { retryAt } : {}) } })}::jsonb`,
+      ...(final ? { deliveryStatus: 'blocked' as const } : {}),
+      raw: sql`coalesce(${messages.raw}, '{}'::jsonb) || ${JSON.stringify({ gatewayRejection: rejection })}::jsonb`,
       updatedAt: sql`now()`,
     })
     .where(and(eq(messages.tenantId, tenantId), eq(messages.id, messageId)))

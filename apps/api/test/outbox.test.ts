@@ -109,16 +109,33 @@ describe('transactional outbox', () => {
     expect(env.gateway.sent.some((x) => x.crmMessageId === msg.id)).toBe(false);
     env.gateway.down = false;
     const { gatewayRoutingPublisher } = await import('../src/gateway/relay.js');
-    const relay = createOutboxRelay({ db: env.db, publisher: gatewayRoutingPublisher(createMemoryPublisher(), env.gateway, async () => {}), log: env.app.log, intervalMs: 0, backoffBaseSeconds: 0 });
+    const relay = createOutboxRelay({ db: env.db, publisher: gatewayRoutingPublisher(createMemoryPublisher(), env.gateway, { blocked: async () => {}, deferred: async () => {} }), log: env.app.log, intervalMs: 0, backoffBaseSeconds: 0 });
     while ((await relay.drain()) > 0 && !env.gateway.sent.some((x) => x.crmMessageId === msg.id));
     expect(env.gateway.sent.find((x) => x.crmMessageId === msg.id)).toMatchObject({ kind: 'human', text: 'Oi!', instanceId });
 
-    env.gateway.nextSend = () => ({ ok: false, reason: 'outside_hours', retryAt: '2026-12-20T11:00:00.000Z' });
+    // temporary refusal: stays queued, retried at retryAt without counting an attempt
+    const retryAt = new Date(Date.now() + 3_600_000).toISOString();
+    env.gateway.nextSend = () => ({ ok: false, reason: 'outside_hours', retryAt });
     const late = await sendHumanMessage(env.ctx, env.tenantId, r.conversationId, actor, 'Ainda aí?');
-    const [row] = await env.db.select().from(messages).where(eq(messages.id, late.id));
-    expect(row).toMatchObject({ deliveryStatus: 'blocked', raw: { gatewayRejection: { reason: 'outside_hours', retryAt: '2026-12-20T11:00:00.000Z' } } });
+    const [waiting] = await env.db.select().from(messages).where(eq(messages.id, late.id));
+    expect(waiting).toMatchObject({ deliveryStatus: 'queued', raw: { gatewayRejection: { reason: 'outside_hours', retryAt } } });
     const [ev] = await env.db.select().from(outboxEvents).where(eq(outboxEvents.jobId, late.id));
-    expect(ev?.publishedAt).toBeInstanceOf(Date); // final: not retried
+    expect(ev).toMatchObject({ publishedAt: null, attempts: 0, payload: { notBefore: retryAt } });
+    const sentBefore = env.gateway.sent.length;
+    await relay.drain(); // not due yet
+    expect(env.gateway.sent.length).toBe(sentBefore);
+    await env.db.execute(sql`update outbox_events set payload = jsonb_set(payload, '{notBefore}', to_jsonb((now() - interval '1 minute')::text)) where id = ${ev!.id}`);
+    await relay.drain();
+    expect(env.gateway.sent.at(-1)).toMatchObject({ crmMessageId: late.id });
+
+    // final refusal: blocked, not retried, panel told
+    env.gateway.nextSend = () => ({ ok: false, reason: 'link_in_first_reply' });
+    const bad = await sendHumanMessage(env.ctx, env.tenantId, r.conversationId, actor, 'veja http://x.y');
+    const [blocked] = await env.db.select().from(messages).where(eq(messages.id, bad.id));
+    expect(blocked).toMatchObject({ deliveryStatus: 'blocked', raw: { gatewayRejection: { reason: 'link_in_first_reply' } } });
+    const [ev2] = await env.db.select().from(outboxEvents).where(eq(outboxEvents.jobId, bad.id));
+    expect(ev2?.publishedAt).toBeInstanceOf(Date);
+    expect(env.emitted.some((e) => e.event === 'message.updated' && (e.payload as { id: string }).id === bad.id)).toBe(true);
   });
 });
 
