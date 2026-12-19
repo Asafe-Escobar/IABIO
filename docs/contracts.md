@@ -83,12 +83,13 @@ Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não 
 - Gatilho: a API publica `message.received` (fila `inbound-messages`, via outbox, jobId `msg__<waId>`)
   para mensagem nova de conversa com a IA e lead sem opt-out; `message.raw` vai `null`.
 - Rotas do turno (todas com `tenantId`, token interno):
-  - `GET /internal/conversations/{id}/context?tenantId=`: tenant (fuso, `handoffThreshold`, `agentConfig` cru),
-    perfil ativo (versão), cérebro (versão do canary ou ativa, estável por conversa, + playbook),
-    contato sem telefone/e-mail + memórias, oportunidade (atribuição, qualificações, `missingFields`),
-    conversa (`summary`, cursor, `aiTurnCount`, `maxAiTurns` 40), até 20 mensagens após o resumo em ordem
-    crescente, `latestInboundMessageId` (debounce) e sinais (`firstMessage`, `daysSinceLastInbound`,
-    `outsideBusinessHours`, `now`).
+  - `GET /internal/conversations/{id}/context?tenantId=`: formato validado pelo agent-worker
+    (`packages/agent-core/src/ports.ts`, `conversationContextSchema`): `tenant` (fuso, `handoffThreshold`,
+    `promptRolloutPercent`, `profile` ativo e `profileVersion`), `brain` (versão do canary ou ativa, estável por
+    conversa, + playbook), `contact` sem telefone/e-mail + memórias, `opportunity` (atribuição resumida,
+    qualificações, `missingFields`), `conversation` (`summary`, cursor, `aiTurns`, `unsummarizedCount`),
+    até 20 mensagens após o resumo em ordem crescente (com `waMessageId`), `latestInboundMessageId`
+    (debounce) e `signals` (`firstMessage`, `daysSinceLastInbound`, `outsideBusinessHours`).
   - `POST /internal/knowledge/search` `{ embedding[1024], limit<=10 }` → `{ items: [{ kind: chunk|fact, id, docId, title, content, similarity }] }`.
   - `POST /internal/brain/examples/search` `{ embedding, limit<=5 }` → `{ items: [{ id, content, outcome, similarity }] }`.
   - `POST /internal/agent-runs` → `{ id }` (status `error` exige `error`; `triggerMessageId` precisa ser desta conversa).

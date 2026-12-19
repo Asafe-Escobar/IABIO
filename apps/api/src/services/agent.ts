@@ -65,6 +65,7 @@ const contextMessage = (m: Message) => ({
   text: m.text,
   mediaUrl: m.mediaUrl,
   transcription: m.transcription,
+  waMessageId: m.waMessageId,
   createdAt: m.createdAt,
 });
 
@@ -100,8 +101,9 @@ export async function getConversationContext(ctx: ServiceCtx, tenantId: string, 
   }
   const msgConds = [eq(messages.tenantId, tenantId), eq(messages.conversationId, conversationId)];
   if (after) msgConds.push(gt(messages.createdAt, after));
-  const [recent, inbound, [outbound], memories, playbook, oppExtras] = await Promise.all([
+  const [recent, [unsummarized], inbound, [outbound], memories, playbook, oppExtras] = await Promise.all([
     ctx.db.select().from(messages).where(and(...msgConds)).orderBy(desc(messages.createdAt), desc(messages.id)).limit(HISTORY_LIMIT),
+    ctx.db.select({ n: count() }).from(messages).where(and(...msgConds)),
     ctx.db
       .select({ id: messages.id, createdAt: messages.createdAt })
       .from(messages)
@@ -128,10 +130,19 @@ export async function getConversationContext(ctx: ServiceCtx, tenantId: string, 
   const filled = new Set(quals.map((q) => q.field));
   const [latest, previous] = inbound;
 
+  const attribution = oppExtras?.[0][0];
+  // Shape validated by the agent-worker (packages/agent-core/src/ports.ts, conversationContextSchema).
   return {
-    tenant: { id: tenant.id, timezone: tenant.timezone, handoffThreshold: tenant.handoffThreshold, agentConfig: tenant.agentConfig },
-    profile: profileRow ? { version: profileRow.version, profile: profileRow.profile } : null,
-    brain: { version: brain?.version ?? null, status: brain?.status ?? null, playbook },
+    tenant: {
+      id: tenant.id,
+      timezone: tenant.timezone,
+      handoffThreshold: tenant.handoffThreshold,
+      promptRolloutPercent: tenant.agentConfig.promptRolloutPercent ?? 10,
+      profile: profileRow?.profile ?? null,
+      profileVersion: profileRow?.version ?? null,
+      agentConfig: tenant.agentConfig,
+    },
+    brain: { version: brain?.version ?? null, status: brain?.status ?? null, playbook: playbook.map((p) => ({ id: p.id, title: p.title, content: p.content })) },
     contact: {
       id: contact.id,
       name: contact.name,
@@ -139,7 +150,7 @@ export async function getConversationContext(ctx: ServiceCtx, tenantId: string, 
       tags: contact.tags,
       optedOut: contact.optedOut,
       consentContact: contact.consentContact,
-      memories: memories.map((m) => ({ key: m.key, value: m.value, confidence: m.confidence, source: m.source, updatedAt: m.updatedAt })),
+      memories: memories.map((m) => ({ key: m.key, value: m.value, confidence: m.confidence, source: m.source })),
     },
     opportunity: opp
       ? {
@@ -147,19 +158,29 @@ export async function getConversationContext(ctx: ServiceCtx, tenantId: string, 
           stage: opp.stage,
           score: opp.score,
           ownerType: opp.ownerType,
-          attribution: oppExtras?.[0][0] ?? null,
+          attribution: attribution
+            ? {
+                source: attribution.source,
+                campaign: attribution.utmCampaign ?? attribution.campaignId,
+                adHeadline: attribution.headline,
+                adBody: attribution.body,
+                formId: attribution.formId,
+                ctwaClid: attribution.ctwaClid,
+              }
+            : null,
           qualifications: quals.map((q) => ({ field: q.field, value: q.value, confidence: q.confidence })),
           missingFields: criteria.filter((c) => c.required && !filled.has(c.field)).map((c) => c.field),
         }
       : null,
     conversation: {
       id: conv.id,
-      status: conv.status,
       instanceId: conv.instanceId,
+      status: conv.status,
       summary: conv.summary,
       summarizedUntilMessageId: conv.summarizedUntilMessageId,
-      aiTurnCount: conv.aiTurnCount,
+      aiTurns: conv.aiTurnCount,
       maxAiTurns: MAX_AI_TURNS,
+      unsummarizedCount: unsummarized?.n ?? 0,
       lastInboundAt: conv.lastInboundAt,
     },
     messages: recent.reverse().map(contextMessage),

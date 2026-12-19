@@ -188,15 +188,15 @@ describe('agent-worker internal routes', () => {
     const res = await env.app.inject({ url: `/internal/conversations/${conv.conversationId}/context?tenantId=${env.tenantId}`, headers: internal });
     expect(res.statusCode).toBe(200);
     const c = res.json();
-    expect(c.tenant).toMatchObject({ id: env.tenantId, timezone: expect.any(String), handoffThreshold: expect.any(Number), agentConfig: expect.any(Object) });
-    expect(c.profile).toMatchObject({ version: 2, profile: { companyName: 'Clínica Sorriso' } });
+    expect(c.tenant).toMatchObject({ id: env.tenantId, timezone: expect.any(String), handoffThreshold: expect.any(Number), promptRolloutPercent: expect.any(Number), profileVersion: 2, profile: { companyName: 'Clínica Sorriso' } });
     expect(c.brain.version).toEqual(expect.any(Number));
     expect(c.contact).toMatchObject({ id: conv.contactId, memories: [expect.objectContaining({ key: 'preferred_name', value: 'Lu' })] });
     expect(c.contact).not.toHaveProperty('phoneE164');
     expect(c.opportunity).toMatchObject({ id: conv.opportunityId, stage: 'NEW', missingFields: expect.arrayContaining(['budget']) });
-    expect(c.conversation).toMatchObject({ id: conv.conversationId, status: 'ai', instanceId, aiTurnCount: 0, maxAiTurns: 40 });
+    expect(c.conversation).toMatchObject({ id: conv.conversationId, status: 'ai', instanceId, aiTurns: 0, maxAiTurns: 40, unsummarizedCount: 2 });
     expect(c.messages.map((m: { text: string }) => m.text)).toEqual(['Oi, quero saber o preço', 'é para amanhã']);
     expect(c.messages[0]).not.toHaveProperty('raw');
+    expect(c.messages[0].waMessageId).toMatch(/^bw-/);
     expect(c.latestInboundMessageId).toBe(second.messageId);
     expect(c.signals).toMatchObject({ firstMessage: true, daysSinceLastInbound: 0 });
 
