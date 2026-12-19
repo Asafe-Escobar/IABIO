@@ -92,20 +92,16 @@ Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não 
   `OUTBOX_RELAY_INTERVAL_MS`). Mensagem humana fica `queued` até sair.
 - Aceitar um handoff que leva a oportunidade para `WITH_HUMAN` também gera `opportunity.stage_changed`.
 
-## Gateway
-- Consumir jobs `outbound.text` na fila `outbound-<instanceId>` (payload `OutboundText` + `messageId`).
-  A API nunca envia mensagem direto; só enfileira aqui.
-- Mensagens recebidas: chamar `POST /internal/inbound-messages` (token `INTERNAL_API_TOKEN`).
-  Reentrega do mesmo `messageId` (wa_message_id) é segura: a API devolve a mensagem já gravada
-  (`created: false`), mesmo que a conversa tenha sido encerrada.
-- Mandar `adContext` só quando a mensagem trouxer referral de anúncio: numa oportunidade aberta
-  ele vira um `lead_touch` (mensagem orgânica não registra nada).
-- Ler o código de rastreio do `wa.me` (Google landing) na primeira mensagem e ligar à `tracking_codes`.
-  Hoje ninguém lê esse código.
-- Antes de enviar: checar etapa terminal (`LOST`/`DISQUALIFIED`) e opt-out. A API não fecha a conversa
-  nem cancela follow-ups ao mudar para etapa terminal.
-- `/internal` pode ter allowlist de rede (`INTERNAL_ALLOWED_CIDRS`), checada contra o IP do socket
-  (nunca X-Forwarded-For): liste o endereço do proxy/sidecar se houver um na frente.
+## Gateway (serviço separado, docs/gateway-split.md)
+Contrato: `@iabio/gateway-contract` 1.0.0, copiado em `apps/api/src/gateway/contract/` (iabio-whatsapp 1a66fcb).
+- CRM → gateway (Bearer `GATEWAY_API_TOKEN`, `GATEWAY_URL`): envios saem pelo outbox (fila `gateway.send`) e o relay faz
+  `POST /v1/messages`; 5xx/rede = retentativa com backoff; 409 é final e marca a mensagem `blocked` com
+  `raw.gatewayRejection {reason, retryAt?}`. Opt-out decidido no CRM vai por `POST /v1/contacts/opt-out` (fila `gateway.opt-out`).
+  A tela Números lê `GET /v1/instances` e `/health-events` (cache de 15 s, cópia antiga se o gateway cair).
+- Gateway → CRM: `POST /internal/gateway/events`, header `x-gateway-signature: t=<unix>,v1=<hmac>` com
+  `GATEWAY_WEBHOOK_SECRET` (tolerância 300 s), allowlist `INTERNAL_ALLOWED_CIDRS`, idempotente por `eventId`
+  (`gateway_webhook_events`). Tipos: message.received, message.status, instance.updated, guard.event, contact.opted_out.
+- Removidas: `/internal/inbound-messages` e `PATCH /internal/messages/:id/delivery`.
 
 ## Agent-worker / workers
 - Gatilho: a API publica `message.received` (fila `inbound-messages`, via outbox, jobId `msg__<tenantId>__<waId>`)

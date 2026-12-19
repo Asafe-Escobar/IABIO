@@ -1,3 +1,5 @@
+import { addOutboxEvent } from '../lib/outbox.js';
+import { gatewayOptOutEvent } from './conversations.js';
 import { and, arrayContains, contacts, conversations, count, dataSubjectRequests, desc, eq, ilike, or, outboxEvents, sql, type Contact } from '@crm/db';
 import { hashPhoneForAudit } from '@crm/shared';
 import { conflict, notFound } from '../errors.js';
@@ -86,16 +88,21 @@ export async function updateContact(ctx: ServiceCtx, tenantId: string, id: strin
   if (input.city !== undefined) set.city = input.city?.trim() || null;
   if (input.tags !== undefined) set.tags = [...new Set(input.tags.map((t) => t.trim()).filter(Boolean))];
 
-  const [row] = await ctx.db
-    .update(contacts)
-    .set({
-      ...set,
-      ...(input.optedOut ? { optedOut: true, optedOutAt: sql`coalesce(${contacts.optedOutAt}, now())` } : {}),
-      updatedAt: sql`now()`,
-    })
-    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id)))
-    .returning();
-  if (!row) throw notFound('Contato');
+  const { row, optOutId } = await ctx.db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(contacts)
+      .set({
+        ...set,
+        ...(input.optedOut ? { optedOut: true, optedOutAt: sql`coalesce(${contacts.optedOutAt}, now())` } : {}),
+        updatedAt: sql`now()`,
+      })
+      .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id)))
+      .returning();
+    if (!row) throw notFound('Contato');
+    const optOutId = input.optedOut ? await addOutboxEvent(tx, gatewayOptOutEvent(tenantId, row.phoneE164)) : null;
+    return { row, optOutId };
+  });
+  await ctx.outbox.flush([optOutId]);
   ctx.realtime.emitToTenant(tenantId, 'contact.updated', row);
   return row;
 }

@@ -47,6 +47,9 @@ export async function buildOpenApiDocument(): Promise<OpenApiDoc> {
     GOOGLE_LEADFORM_KEY: FAKE_SECRET,
     OUTBOX_RELAY_INTERVAL_MS: '0',
     INTEGRATIONS_ENCRYPTION_KEY: 'f'.repeat(64),
+    GATEWAY_URL: 'http://gateway.invalid',
+    GATEWAY_API_TOKEN: FAKE_SECRET,
+    GATEWAY_WEBHOOK_SECRET: FAKE_SECRET,
   });
   const app = await buildApp({ config, db: noDb, publisher: createMemoryPublisher(), logger: false, userLookup: async () => null });
   try {

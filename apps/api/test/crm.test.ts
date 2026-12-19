@@ -316,12 +316,11 @@ describe('conversations, messages and handoffs', () => {
     expect((await env.app.inject({ method: 'POST', url: `/v1/handoffs/${handoff.id}/accept`, headers: otherTenantAdmin.auth })).statusCode).toBe(404);
   });
 
-  it('human message is stored queued and goes to the gateway OutboundQueue, never sent directly', async () => {
+  it('human message is stored queued and goes to the gateway (POST /v1/messages via outbox)', async () => {
     const res = await env.app.inject({ method: 'POST', url: `/v1/conversations/${conversationId}/messages`, headers: agent.auth, payload: { text: 'Olá! Sou a Ana.' } });
     expect(res.statusCode).toBe(202);
     expect(res.json()).toMatchObject({ author: 'human', authorUserId: agent.id, deliveryStatus: 'queued' });
-    const job = env.jobs.find((j) => j.opts.jobId === res.json().id);
-    expect(job).toMatchObject({ queue: `outbound-${instanceId}`, name: 'outbound.text', data: { toPhone: '+5511955554444', author: 'human', instanceId } });
+    expect(env.gateway.sent.find((s) => s.crmMessageId === res.json().id)).toMatchObject({ toPhone: '+5511955554444', kind: 'human', instanceId });
   });
 
   it('keyword opt-out flags the contact and blocks human sends', async () => {

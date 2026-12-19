@@ -248,6 +248,10 @@ export const instanceUpdatedDto = z
     phone: z.string().nullable().optional(),
     /** Pairing QR code (data URL or raw string) while status is PAIRING. */
     qr: z.string().nullable().optional(),
+    /** Number Guard summary from the gateway (ok, throttled, paused...). */
+    healthStatus: z.string().optional(),
+    /** Set when the update comes from a Number Guard action. */
+    guardEvent: z.object({ signal: z.string(), action: z.string(), value: z.number().nullable(), threshold: z.number().nullable() }).optional(),
   })
   .meta({ id: 'InstanceUpdated' });
 

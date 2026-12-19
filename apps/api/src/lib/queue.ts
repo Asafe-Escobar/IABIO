@@ -5,6 +5,8 @@ export interface PublishOptions {
   /** Deterministic id → BullMQ ignores duplicates (webhook idempotency). Must not contain ':'. */
   jobId?: string;
   delayMs?: number;
+  /** Set by the outbox relay: its transaction, for publishers that also write (gateway relay). */
+  tx?: import('@crm/db').DbOrTx;
 }
 
 /** What the API needs from the queue layer. BullMQ in production, a recorder in tests. */

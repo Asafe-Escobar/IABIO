@@ -107,7 +107,7 @@ export function createOutboxRelay(opts: OutboxRelayOptions): OutboxRelay {
       for (const row of rows) {
         try {
           await withTimeout(
-            opts.publisher.publish(row.queue, row.name, row.payload, { jobId: outboxJobId(row) }),
+            opts.publisher.publish(row.queue, row.name, row.payload, { jobId: outboxJobId(row), tx }),
             publishTimeoutMs,
             'outbox publish',
           );

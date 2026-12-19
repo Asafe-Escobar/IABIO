@@ -5,7 +5,7 @@
  * Never exposed outside the internal network (reverse proxy must not route /internal).
  */
 import { BlockList, isIP, isIPv6 } from 'node:net';
-import { and, eq, searchKnowledge, similarBrainExamples, whatsappInstances } from '@crm/db';
+import { and, eq, searchKnowledge, similarBrainExamples } from '@crm/db';
 import {
   AGENT_RUN_STATUSES,
   CONTACT_MEMORY_KEY_PATTERN,
@@ -14,8 +14,7 @@ import {
   MESSAGE_TYPES,
   PIPELINE_STAGES,
   REVIEWER_VERDICTS,
-  inboundMessageSchema,
-} from '@crm/shared';
+  } from '@crm/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { AppError, errorResponseSchema } from '../errors.js';
@@ -23,7 +22,7 @@ import { REALTIME_EVENTS, REALTIME_PAYLOADS } from '../plugins/realtime.js';
 import { conversationDto, handoffDto, messageDto, opportunityDetailDto, opportunityDto, qualificationDto, reasonText } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
 import { getContact } from '../services/contacts.js';
-import { getConversation, listMessages, recordInbound, recordOutbound, updateDelivery } from '../services/conversations.js';
+import { getConversation, listMessages, recordOutbound } from '../services/conversations.js';
 import { createHandoff } from '../services/handoffs.js';
 import { enqueueReplies, getConversationContext, recordAgentRun, updateSummary } from '../services/agent.js';
 import { upsertMemories } from '../services/brain.js';
@@ -72,46 +71,11 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; connectors
   const meta = { tags: ['internal'], security: internalSecurity, hide: true };
 
   app.post(
-    '/inbound-messages',
-    {
-      schema: {
-        ...meta,
-        description:
-          'Gateway: mensagem recebida do lead. Deduplica contato, cria oportunidade com atribuição CTWA no primeiro contato, abre/reusa conversa, grava a mensagem (idempotente por wa message id) e aplica opt-out por palavra.',
-        body: tenant.extend({ message: inboundMessageSchema }),
-        response: {
-          200: z.object({
-            contactId: z.uuid(),
-            opportunityId: z.uuid(),
-            conversationId: z.uuid(),
-            messageId: z.uuid(),
-            created: z.boolean(),
-            optedOut: z.boolean(),
-            conversationStatus: z.enum(['ai', 'human', 'closed']),
-          }),
-          ...errors,
-        },
-      },
-    },
-    async (req) => {
-      const { tenantId, message } = req.body;
-      const instanceId = z.uuid().safeParse(message.instanceId).success ? message.instanceId : null;
-      if (!instanceId) throw new AppError('UNPROCESSABLE', 'instanceId precisa ser o id (uuid) da instância');
-      const [inst] = await ctx.db
-        .select({ id: whatsappInstances.id })
-        .from(whatsappInstances)
-        .where(and(eq(whatsappInstances.tenantId, tenantId), eq(whatsappInstances.id, instanceId)));
-      if (!inst) throw new AppError('UNPROCESSABLE', 'Instância não encontrada neste tenant');
-      return recordInbound(ctx, tenantId, message, inst.id);
-    },
-  );
-
-  app.post(
     '/messages',
     {
       schema: {
         ...meta,
-        description: 'Agent-worker/gateway: registra mensagem de saída já enfileirada na OutboundQueue.',
+        description: 'Agent-worker: registra mensagem de saída produzida fora da API.',
         body: tenant.extend({
           conversationId: z.uuid(),
           author: z.enum(['ai', 'human']),
@@ -134,20 +98,6 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; connectors
       }
       return reply.status(201).send(await recordOutbound(ctx, tenantId, input));
     },
-  );
-
-  app.patch(
-    '/messages/:id/delivery',
-    {
-      schema: {
-        ...meta,
-        description: 'Gateway: atualiza status de entrega (sent, delivered, read, failed, blocked).',
-        params: z.object({ id: z.uuid() }),
-        body: tenant.extend({ deliveryStatus: z.enum(DELIVERY_STATUSES), waMessageId: z.string().max(200).optional() }),
-        response: { 200: messageDto, ...errors },
-      },
-    },
-    async (req) => updateDelivery(ctx, req.body.tenantId, req.params.id, req.body),
   );
 
   app.get(
@@ -315,6 +265,7 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; connectors
           conversationId: z.uuid(),
           opportunityId: z.uuid().optional(),
           triggerMessageId: z.uuid().optional(),
+          kind: z.enum(['reply', 'followup']).default('reply'),
           status: z.enum(AGENT_RUN_STATUSES),
           model: z.string().max(100).optional(),
           promptVersion: z.string().min(1).max(100),

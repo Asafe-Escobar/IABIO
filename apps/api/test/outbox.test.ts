@@ -98,16 +98,27 @@ describe('transactional outbox', () => {
     expect(job?.data).toMatchObject({ from: 'NEW', to: 'WITH_HUMAN', changedBy: { type: 'human', userId: agent.id } });
   });
 
-  it('human message with Redis down: 202 queued, job waits in the outbox', async () => {
+  it('gateway down: message stays queued in the outbox and is sent later; a 409 marks it blocked', async () => {
     const r = await recordInbound(env.ctx, env.tenantId, inbound(phone(), `m-${seq}`), instanceId);
     await env.app.inject({ method: 'PATCH', url: `/v1/conversations/${r.conversationId}/status`, headers: agent.auth, payload: { status: 'human' } });
-    const { ctx, relay, pub, state } = downCtx();
     const { sendHumanMessage } = await import('../src/services/conversations.js');
-    const msg = await sendHumanMessage(ctx, env.tenantId, r.conversationId, { type: 'human', userId: agent.id, role: 'agent' }, 'Oi!');
+    const actor = { type: 'human' as const, userId: agent.id, role: 'agent' as const };
+    env.gateway.down = true;
+    const msg = await sendHumanMessage(env.ctx, env.tenantId, r.conversationId, actor, 'Oi!');
     expect(msg.deliveryStatus).toBe('queued');
-    state.up = true;
-    await relay.drain();
-    expect(pub.jobs.find((j) => j.opts.jobId === msg.id)).toMatchObject({ queue: `outbound-${instanceId}`, name: 'outbound.text' });
+    expect(env.gateway.sent.some((x) => x.crmMessageId === msg.id)).toBe(false);
+    env.gateway.down = false;
+    const { gatewayRoutingPublisher } = await import('../src/gateway/relay.js');
+    const relay = createOutboxRelay({ db: env.db, publisher: gatewayRoutingPublisher(createMemoryPublisher(), env.gateway, async () => {}), log: env.app.log, intervalMs: 0, backoffBaseSeconds: 0 });
+    while ((await relay.drain()) > 0 && !env.gateway.sent.some((x) => x.crmMessageId === msg.id));
+    expect(env.gateway.sent.find((x) => x.crmMessageId === msg.id)).toMatchObject({ kind: 'human', text: 'Oi!', instanceId });
+
+    env.gateway.nextSend = () => ({ ok: false, reason: 'outside_hours', retryAt: '2026-12-20T11:00:00.000Z' });
+    const late = await sendHumanMessage(env.ctx, env.tenantId, r.conversationId, actor, 'Ainda aí?');
+    const [row] = await env.db.select().from(messages).where(eq(messages.id, late.id));
+    expect(row).toMatchObject({ deliveryStatus: 'blocked', raw: { gatewayRejection: { reason: 'outside_hours', retryAt: '2026-12-20T11:00:00.000Z' } } });
+    const [ev] = await env.db.select().from(outboxEvents).where(eq(outboxEvents.jobId, late.id));
+    expect(ev?.publishedAt).toBeInstanceOf(Date); // final: not retried
   });
 });
 

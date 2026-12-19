@@ -8,6 +8,15 @@ import type { Db } from './db.js';
 import { AppError, registerErrorHandling } from './errors.js';
 import { CENSOR, scrubPii } from '@crm/shared';
 import { createOutboxRelay } from './lib/outbox.js';
+import { createGatewayClient, type GatewayClient } from './gateway/client.js';
+import { gatewayRoutingPublisher } from './gateway/relay.js';
+import { markBlocked } from './services/conversations.js';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    gateway: GatewayClient;
+  }
+}
 import type { JobPublisher } from './lib/queue.js';
 import { and, eq, users } from '@crm/db';
 import { authPlugin, type UserLookup } from './plugins/auth.js';
@@ -32,6 +41,8 @@ export interface AppDeps {
   connectorProbes?: { tester?: ConnectionTester; mcp?: McpClient };
   /** "Testar o agente" runner (tests stub agent-core). */
   sandboxRunner?: SandboxRunner;
+  /** WhatsApp gateway client (tests stub it). */
+  gateway?: GatewayClient;
 }
 
 /** Current role of an active user of the token's tenant, or null. */
@@ -121,7 +132,14 @@ export async function buildApp(deps: AppDeps) {
   });
   await app.register(realtimePlugin, { corsOrigins: config.CORS_ORIGINS });
 
-  const outbox = createOutboxRelay({ db: deps.db, publisher: deps.publisher, log: app.log, intervalMs: config.OUTBOX_RELAY_INTERVAL_MS });
+  const gateway = deps.gateway ?? createGatewayClient({ baseUrl: config.GATEWAY_URL, token: config.GATEWAY_API_TOKEN });
+  app.decorate('gateway', gateway);
+  // Inside the relay's transaction: the block and the "published" mark commit together.
+  const relayPublisher = gatewayRoutingPublisher(deps.publisher, gateway, async (req, reason, retryAt, tx) => {
+    const row = await markBlocked(tx ?? deps.db, req.tenantId, req.crmMessageId, reason, retryAt);
+    if (row) app.realtime.emitToTenant(req.tenantId, 'message.updated', row);
+  });
+  const outbox = createOutboxRelay({ db: deps.db, publisher: relayPublisher, log: app.log, intervalMs: config.OUTBOX_RELAY_INTERVAL_MS });
   app.decorate('outbox', outbox);
   app.addHook('onReady', async () => outbox.start());
   app.addHook('onClose', async () => outbox.stop());
