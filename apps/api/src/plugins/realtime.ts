@@ -2,7 +2,7 @@ import fp from 'fastify-plugin';
 import { Server, type Socket } from 'socket.io';
 import type { ZodType } from 'zod';
 import { z } from 'zod';
-import { contactDto, conversationDto, handoffDto, instanceUpdatedDto, messageDto, opportunityDto, qualificationDto } from '../schemas.js';
+import { contactDto, conversationDto, handoffDto, instanceUpdatedDto, messageDto, messageView, opportunityDto, qualificationDto } from '../schemas.js';
 import { claimsToUser, type AuthUser } from './auth.js';
 
 /**
@@ -126,7 +126,8 @@ export const realtimePlugin = fp<{ corsOrigins: string[] }>(
     const shape = (event: RealtimeEvent, payload: unknown) => {
       const schema = REALTIME_PAYLOADS[event];
       if (!schema) return payload;
-      const parsed = schema.safeParse(payload);
+      const isMessage = (event === 'message.created' || event === 'message.updated') && payload && typeof payload === 'object';
+      const parsed = schema.safeParse(isMessage ? messageView(payload) : payload);
       if (parsed.success) return parsed.data;
       app.log.error({ event, issues: parsed.error.issues.map((i) => i.path.join('.')) }, 'realtime payload does not match its DTO; not sent');
       return undefined;

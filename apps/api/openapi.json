@@ -1285,6 +1285,12 @@
               "blocked"
             ]
           },
+          "failureReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "waMessageId": {
             "type": [
               "string",

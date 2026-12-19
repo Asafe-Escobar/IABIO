@@ -24,7 +24,7 @@ async function handle(ctx: ServiceCtx, e: WebhookEvent) {
     case 'message.status': {
       const d = e.data;
       try {
-        await updateDelivery(ctx, e.tenantId, d.crmMessageId, { deliveryStatus: d.status, waMessageId: d.waMessageId });
+        await updateDelivery(ctx, e.tenantId, d.crmMessageId, { deliveryStatus: d.status, waMessageId: d.waMessageId, reason: d.reason });
       } catch (err) {
         // A status for a message this tenant does not have: acknowledge, nothing to retry.
         if (!(err instanceof AppError && err.code === 'NOT_FOUND')) throw err;

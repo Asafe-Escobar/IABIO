@@ -19,7 +19,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { AppError, errorResponseSchema } from '../errors.js';
 import { REALTIME_EVENTS, REALTIME_PAYLOADS } from '../plugins/realtime.js';
-import { conversationDto, handoffDto, messageDto, opportunityDetailDto, opportunityDto, qualificationDto, reasonText, styleProfilesDto } from '../schemas.js';
+import { conversationDto, handoffDto, messageDto, opportunityDetailDto, opportunityDto, qualificationDto, reasonText, styleProfilesDto, messageView } from '../schemas.js';
 import { createStyleProfile, getStyleProfiles } from '../services/style.js';
 import type { ServiceCtx } from '../services/context.js';
 import { getContact } from '../services/contacts.js';
@@ -97,7 +97,7 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; connectors
         const conv = await getConversation(ctx, tenantId, input.conversationId);
         if (conv.status !== 'ai') throw new AppError('CONFLICT', 'Conversa não está com a IA', { status: conv.status });
       }
-      return reply.status(201).send(await recordOutbound(ctx, tenantId, input));
+      return reply.status(201).send(messageView(await recordOutbound(ctx, tenantId, input)));
     },
   );
 
@@ -118,7 +118,7 @@ export const internalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; connectors
         response: { 200: z.object({ items: z.array(messageDto) }), ...errors },
       },
     },
-    async (req) => ({ items: await listMessages(ctx, req.query.tenantId, req.params.id, { limit: req.query.limit }) }),
+    async (req) => ({ items: (await listMessages(ctx, req.query.tenantId, req.params.id, { limit: req.query.limit })).map(messageView) }),
   );
 
   app.get(

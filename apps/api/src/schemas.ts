@@ -190,6 +190,15 @@ export const conversationListItemDto = z
   })
   .meta({ id: 'ConversationListItem' });
 
+/** raw.failureReason (gateway message.status) or, when blocked at send, raw.gatewayRejection.reason. */
+export function failureReasonOf(row: unknown): string | null {
+  const r = row as { deliveryStatus?: string; raw?: { failureReason?: unknown; gatewayRejection?: { reason?: unknown } } | null; failureReason?: unknown };
+  if (typeof r.failureReason === 'string' || r.failureReason === null) return r.failureReason;
+  if (r.deliveryStatus !== 'failed' && r.deliveryStatus !== 'blocked') return null;
+  const v = r.raw?.failureReason ?? (r.deliveryStatus === 'blocked' ? r.raw?.gatewayRejection?.reason : undefined);
+  return typeof v === 'string' ? v : null;
+}
+
 export const messageDto = z
   .object({
     id: z.uuid(),
@@ -202,10 +211,16 @@ export const messageDto = z
     mediaUrl: z.string().nullable(),
     transcription: z.string().nullable(),
     deliveryStatus: z.enum(DELIVERY_STATUSES),
+    /** Raw failure code when failed/blocked (e.g. 'meta_130497', 'opted_out'); null otherwise. */
+    failureReason: z.string().nullable().optional(),
     waMessageId: z.string().nullable(),
     createdAt: z.date(),
   })
   .meta({ id: 'Message' });
+/** Message row as the API returns it (adds failureReason). */
+export function messageView<T extends object>(row: T): T & { failureReason: string | null } {
+  return { ...row, failureReason: failureReasonOf(row) };
+}
 
 export const handoffDto = z
   .object({
