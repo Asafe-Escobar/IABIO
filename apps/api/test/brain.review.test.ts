@@ -82,7 +82,7 @@ describe('brain versions: discard vs facts', () => {
   // version. Facts go live when approved (contracts.md) and every approval cuts a canary, so a
   // fact a manager approved after the active version is retired when the canary is discarded for
   // a bad playbook. Suggested fix: retire only type = 'playbook' (the only type gated by canary).
-  it.fails('discarding a canary keeps facts a human approved meanwhile', async () => {
+  it('discarding a canary keeps facts a human approved meanwhile', async () => {
     const base = await entry('playbook', 'Base para fato');
     await approve(base.id);
     const active = await lastVersion();

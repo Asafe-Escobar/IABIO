@@ -353,7 +353,7 @@ export async function promoteBrainVersion(ctx: ServiceCtx, tenantId: string, ver
 
 /** Stops a canary (metrics got worse): conversations go back to the active version. */
 /**
- * Discards a canary and, in the same transaction, retires the approved entries it brought
+ * Discards a canary and, in the same transaction, retires the approved playbook entries it brought
  * (in the canary, not in the active version): otherwise the next cut copies them back.
  */
 export async function discardBrainVersion(ctx: ServiceCtx, tenantId: string, version: number) {
@@ -383,6 +383,8 @@ export async function discardBrainVersion(ctx: ServiceCtx, tenantId: string, ver
         and(
           eq(brainEntries.tenantId, tenantId),
           eq(brainEntries.status, 'approved'),
+          // Only playbook goes through the canary; facts a human approved meanwhile stay.
+          eq(brainEntries.type, 'playbook'),
           inArray(brainEntries.id, inCanary),
           notInArray(brainEntries.id, inActive),
         ),

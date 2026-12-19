@@ -52,7 +52,8 @@ Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não 
 - Versões: cada aprovação/aposentadoria gera a versão n+1. A primeira entra ativa; as seguintes em
   `canary` (percentual `promptRolloutPercent`, padrão 10%). `GET /v1/brain/versions`,
   `POST /v1/brain/versions/{version}/promote` e `.../discard`.
-- Descartar um canary aposenta (`retired_reason = 'canary discarded'`) as entradas que só ele trazia.
+- Descartar um canary aposenta (`retired_reason = 'canary discarded'`) as entradas de playbook que só ele trazia
+  (fatos aprovados no meio tempo ficam).
   Aposentar uma entrada tira do playbook da versão ativa na hora.
 - Decisão: só o playbook passa pelo canary. Fatos (aprovados por humano) e exemplos entram na busca
   assim que aprovados (`status = approved`), sem versão.
