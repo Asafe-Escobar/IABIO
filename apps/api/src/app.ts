@@ -122,7 +122,7 @@ export async function buildApp(deps: AppDeps) {
     errorResponseBuilder: (_req, ctx) =>
       new AppError('RATE_LIMITED', `Muitas tentativas; tente novamente em ${Math.ceil(ctx.ttl / 1000)} s`),
   });
-  await app.register(fastifyCors, { origin: config.CORS_ORIGINS.length ? config.CORS_ORIGINS : false, credentials: true });
+  await app.register(fastifyCors, { origin: config.CORS_ORIGINS.length ? config.CORS_ORIGINS : false, credentials: true, methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] });
   await app.register(swaggerPlugin, { exposeUi: config.NODE_ENV !== 'production' });
   await app.register(authPlugin, {
     jwtSecret: config.JWT_SECRET,
