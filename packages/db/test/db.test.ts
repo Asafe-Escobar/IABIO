@@ -182,3 +182,27 @@ describe('knowledge chunks (pgvector)', () => {
     expect(rows[0]!.chunk).toBe('b');
   });
 });
+
+describe('attributions.external_lead_id', () => {
+  it('is unique per (tenant, source) when present', async () => {
+    const mk = async (phone: string) => {
+      const [c] = await t.db.insert(contacts).values({ tenantId: tenantA, phoneE164: phone }).returning();
+      const [o] = await t.db.insert(opportunities).values({ tenantId: tenantA, contactId: c!.id }).returning();
+      return o!.id;
+    };
+    const o1 = await mk('+5581991234567');
+    const o2 = await mk('+5581991234568');
+    const o3 = await mk('+5581991234569');
+    const o4 = await mk('+5581991234560');
+    await t.db.insert(attributions).values({ tenantId: tenantA, opportunityId: o1, source: 'meta_leadform', externalLeadId: 'L1' });
+    expect(
+      await pgError(
+        t.db.insert(attributions).values({ tenantId: tenantA, opportunityId: o2, source: 'meta_leadform', externalLeadId: 'L1' }),
+      ),
+    ).toMatch(/attributions_tenant_source_external_lead_key/);
+    // same id on another platform is fine; nulls never collide
+    await t.db.insert(attributions).values({ tenantId: tenantA, opportunityId: o3, source: 'google_leadform', externalLeadId: 'L1' });
+    await t.db.insert(attributions).values({ tenantId: tenantA, opportunityId: o4, source: 'meta_ctwa' });
+    await t.db.insert(attributions).values({ tenantId: tenantA, opportunityId: o2, source: 'meta_ctwa' });
+  });
+});

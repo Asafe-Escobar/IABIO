@@ -1,0 +1,2 @@
+ALTER TABLE "attributions" ADD COLUMN "external_lead_id" text;--> statement-breakpoint
+CREATE UNIQUE INDEX "attributions_tenant_source_external_lead_key" ON "attributions" USING btree ("tenant_id","source","external_lead_id") WHERE "attributions"."external_lead_id" is not null;

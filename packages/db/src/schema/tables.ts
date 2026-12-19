@@ -229,6 +229,8 @@ export const attributions = pgTable('attributions', {
   tenantId: tenantId(),
   opportunityId: uuid('opportunity_id').notNull(),
   source: attributionSourceEnum('source').notNull(),
+  /** Platform lead id (Meta `leadgen_id`, Google `lead_id`): webhook idempotency. */
+  externalLeadId: text('external_lead_id'),
   campaignId: text('campaign_id'),
   adsetId: text('adset_id'),
   adId: text('ad_id'),
@@ -258,6 +260,9 @@ export const attributions = pgTable('attributions', {
     foreignColumns: [opportunities.tenantId, opportunities.id],
   }).onDelete('cascade'),
   index('attributions_tenant_campaign_idx').on(t.tenantId, t.source, t.campaignId),
+  uniqueIndex('attributions_tenant_source_external_lead_key')
+    .on(t.tenantId, t.source, t.externalLeadId)
+    .where(sql`${t.externalLeadId} is not null`),
 ]);
 
 /**
