@@ -305,3 +305,38 @@ describe('vector search', () => {
     expect((await similarBrainExamples(t.db, { tenantId: A, embedding: vec(30) })).map((h) => h.content)).toEqual(['solto']);
   });
 });
+
+describe('mined text PII guard', () => {
+  const mined = (content: string, title?: string) =>
+    t.db.insert(brainEntries).values({ tenantId: A, type: 'playbook', source: 'mined', content, title });
+
+  it('rejects phones, CPF and e-mails in mined entries and in examples', async () => {
+    for (const content of ['ligar 11 98888-7777', '+55 (11) 98888-7777', 'CPF 123.456.789-00', 'manda pra Joao.Silva@Mail.COM']) {
+      expect(await pgError(mined(content)), content).toMatch(/brain_entries_mined_no_pii/);
+    }
+    expect(await pgError(mined('ok', 'contato 11988887777'))).toMatch(/brain_entries_mined_no_pii/);
+    expect(await pgError(t.db.insert(brainExamples).values({ tenantId: A, content: 'a@b.co', outcome: 'won' }))).toMatch(
+      /brain_examples_no_pii/,
+    );
+  });
+
+  it('keeps prices, dates and short numbers; manual entries are not checked', async () => {
+    for (const content of ['Custa R$ 1.500,00 em 3x', 'Turma começa 18/12 às 19h', 'Avaliação de 30 min', 'Plano de 12 meses por R$ 99']) {
+      await mined(content);
+    }
+    await t.db.insert(brainEntries).values({ tenantId: A, type: 'fact', source: 'manual', content: 'WhatsApp da recepção: (41) 3333-4444' });
+  });
+});
+
+describe('vector search inside a caller transaction', () => {
+  it('uses a savepoint and leaves the caller transaction usable', async () => {
+    const res = await t.db.transaction(async (tx) => {
+      const hits = await searchKnowledge(tx, { tenantId: A, embedding: vec(10) });
+      const [row] = await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, A));
+      return { hits, row };
+    });
+    expect(res.hits.length).toBeGreaterThan(0);
+    expect(res.row?.id).toBe(A);
+    expect((await searchKnowledge(t.db, { tenantId: A, embedding: vec(10), iterativeScan: false })).length).toBeGreaterThan(0);
+  });
+});

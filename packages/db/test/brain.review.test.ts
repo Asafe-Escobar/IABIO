@@ -67,7 +67,7 @@ describe('LGPD safety net on mined text', () => {
   // there stores PII forever in the brain (and it reaches every future prompt). Suggested
   // defense in depth: CHECK content !~ '\+?\d[\d\s().-]{9,}\d' and !~ '[^\s@]+@[^\s@]+\.[a-z]{2,}'
   // on brain_examples.content and brain_entries.content where source = 'mined'.
-  it.fails('a mined example with a phone or e-mail is rejected', async () => {
+  it('a mined example with a phone or e-mail is rejected', async () => {
     const [c] = await t.db.insert(contacts).values({ tenantId: A, phoneE164: '+5511900001111' }).returning();
     const [cv] = await t.db.insert(conversations).values({ tenantId: A, contactId: c!.id }).returning();
     expect(

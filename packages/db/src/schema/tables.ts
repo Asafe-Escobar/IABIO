@@ -70,6 +70,14 @@ import {
   userRoleEnum,
 } from './enums.js';
 
+/**
+ * Safety net for anonymized text (mined brain entries, examples): rejects
+ * anything that looks like a phone number (11+ digit-ish chars, also catches CPF)
+ * or an e-mail. The miner must anonymize first; this only stops leaks.
+ */
+const noPii = (column: unknown) =>
+  sql`${column} !~ '\\+?\\d[\\d\\s().-]{9,}\\d' and ${column} !~* '[^\\s@]+@[^\\s@]+\\.[a-z]{2,}'`;
+
 /** Embedding size of `knowledge_chunks.embedding` (e.g. Voyage voyage-3 = 1024). */
 export const EMBEDDING_DIMENSIONS = 1024;
 
@@ -791,6 +799,10 @@ export const brainEntries = pgTable('brain_entries', {
     sql`${t.type} not in ('fact', 'gap') or ${t.approvedAt} is null or ${t.approvedBy} is not null`,
   ),
   check('brain_entries_retired_has_retired_at', sql`${t.status} <> 'retired' or ${t.retiredAt} is not null`),
+  check(
+    'brain_entries_mined_no_pii',
+    sql`${t.source} <> 'mined' or (${noPii(t.content)} and (${t.title} is null or (${noPii(t.title)})))`,
+  ),
 ]);
 
 /** Entries included in each brain version. Append-only (trigger `brain_version_entries_append_only`). */
@@ -845,6 +857,7 @@ export const brainExamples = pgTable('brain_examples', {
   index('brain_examples_tenant_active_idx').on(t.tenantId, t.active),
   index('brain_examples_embedding_hnsw_idx').using('hnsw', t.embedding.op('vector_cosine_ops')),
   check('brain_examples_content_not_empty', sql`length(btrim(${t.content})) > 0`),
+  check('brain_examples_no_pii', noPii(t.content)),
 ]);
 
 /**

@@ -1,8 +1,10 @@
 /**
  * pgvector similarity queries (cosine) for the agent brain. All of them filter
  * by tenant. The HNSW indexes are global, so the tenant filter runs after the
- * ANN scan: with many tenants, pass `iterativeScan: true` inside a transaction
- * on pgvector >= 0.8 (sets `hnsw.iterative_scan = relaxed_order` locally).
+ * ANN scan; with many tenants a small tenant could get fewer than `limit` rows.
+ * So by default each search runs in its own transaction (a savepoint when the
+ * caller is already in one) with `SET LOCAL hnsw.iterative_scan = relaxed_order`
+ * (pgvector >= 0.8; dev uses 1.0). Pass `iterativeScan: false` to skip it.
  */
 import { and, asc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import type { BrainEntryStatus, BrainEntryType } from '@crm/shared';
@@ -15,7 +17,7 @@ export interface VectorQuery {
   limit?: number;
   /** Drop hits below this cosine similarity (−1..1). */
   minSimilarity?: number;
-  /** `SET LOCAL hnsw.iterative_scan = relaxed_order` first (pgvector >= 0.8, inside a transaction). */
+  /** Default true: run with `SET LOCAL hnsw.iterative_scan = relaxed_order` (pgvector >= 0.8). */
   iterativeScan?: boolean;
 }
 
@@ -37,10 +39,13 @@ function checkEmbedding(embedding: number[]): string {
   return `[${embedding.join(',')}]`;
 }
 
-async function prepare(db: DbOrTx, q: VectorQuery): Promise<string> {
-  const literal = checkEmbedding(q.embedding);
-  if (q.iterativeScan) await db.execute(sql`set local hnsw.iterative_scan = relaxed_order`);
-  return literal;
+/** Runs `fn` with iterative HNSW scan enabled for its own transaction/savepoint only. */
+async function withScan<T>(db: DbOrTx, q: VectorQuery, fn: (db: DbOrTx) => Promise<T>): Promise<T> {
+  if (q.iterativeScan === false) return fn(db);
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`set local hnsw.iterative_scan = relaxed_order`);
+    return fn(tx);
+  });
 }
 
 const distance = (column: unknown, literal: string) => sql<number>`(${column} <=> ${literal}::vector)`;
@@ -50,7 +55,11 @@ const distance = (column: unknown, literal: string) => sql<number>`(${column} <=
  * by similarity (default top 5).
  */
 export async function searchKnowledge(db: DbOrTx, q: VectorQuery & { includeFacts?: boolean }): Promise<KnowledgeHit[]> {
-  const literal = await prepare(db, q);
+  const literal = checkEmbedding(q.embedding);
+  return withScan(db, q, (db) => knowledgeQuery(db, q, literal));
+}
+
+async function knowledgeQuery(db: DbOrTx, q: VectorQuery & { includeFacts?: boolean }, literal: string): Promise<KnowledgeHit[]> {
   const limit = q.limit ?? 5;
 
   const chunkDist = distance(knowledgeChunks.embedding, literal);
@@ -74,7 +83,7 @@ export async function searchKnowledge(db: DbOrTx, q: VectorQuery & { includeFact
   const facts =
     q.includeFacts === false
       ? []
-      : await similarBrainEntries(db, { ...q, iterativeScan: false, types: ['fact'], statuses: ['approved'], limit });
+      : await brainEntriesQuery(db, { ...q, types: ['fact'], statuses: ['approved'], limit }, literal);
 
   const hits: KnowledgeHit[] = [
     ...chunks.map((c) => ({
@@ -108,7 +117,15 @@ export async function similarBrainEntries(
   db: DbOrTx,
   q: VectorQuery & { types?: BrainEntryType[]; statuses?: BrainEntryStatus[] },
 ): Promise<BrainEntryHit[]> {
-  const literal = await prepare(db, q);
+  const literal = checkEmbedding(q.embedding);
+  return withScan(db, q, (db) => brainEntriesQuery(db, q, literal));
+}
+
+async function brainEntriesQuery(
+  db: DbOrTx,
+  q: VectorQuery & { types?: BrainEntryType[]; statuses?: BrainEntryStatus[] },
+  literal: string,
+): Promise<BrainEntryHit[]> {
   const dist = distance(brainEntries.embedding, literal);
   const rows = await db
     .select({
@@ -146,7 +163,11 @@ export interface BrainExampleHit {
 
 /** 2–3 active examples closest to the current conversation (default 3). */
 export async function similarBrainExamples(db: DbOrTx, q: VectorQuery): Promise<BrainExampleHit[]> {
-  const literal = await prepare(db, q);
+  const literal = checkEmbedding(q.embedding);
+  return withScan(db, q, (db) => brainExamplesQuery(db, q, literal));
+}
+
+async function brainExamplesQuery(db: DbOrTx, q: VectorQuery, literal: string): Promise<BrainExampleHit[]> {
   const dist = distance(brainExamples.embedding, literal);
   const rows = await db
     .select({

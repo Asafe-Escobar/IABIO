@@ -78,6 +78,13 @@
       "when": 1797646232174,
       "tag": "0010_agent_brain",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797646740446,
+      "tag": "0011_brain_pii_guard",
+      "breakpoints": true
     }
   ]
 }

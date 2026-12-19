@@ -79,7 +79,10 @@ export const learningSettingsSchema = z.object({
   autoApproval: z
     .object({
       minConversations: z.number().int().min(1).default(5),
-      /** Conversion rate of the conversations with the pattern must beat the average by this much (0–1). */
+      /**
+       * Conversion rate with the pattern must be strictly greater than the average
+       * plus this margin (`rate > average + minConversionLift`), so 0 still means "better".
+       */
       minConversionLift: z.number().min(0).max(1).default(0),
     })
     .default({ minConversations: 5, minConversionLift: 0 }),
