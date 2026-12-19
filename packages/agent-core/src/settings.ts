@@ -5,6 +5,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { DEFAULT_FAST_MODEL, DEFAULT_MAIN_MODEL, EFFORT_LEVELS, MCP_TOOL_MODES, MCP_TOOL_NAME_PATTERN } from '@crm/shared';
+import type { HandoffReason } from '@crm/shared';
 import { z } from 'zod';
 import type { ClaudeClient } from './client.js';
 import type { AgentModelSettings } from './turn.js';
@@ -35,11 +36,26 @@ export const agentSettingsSchema = z.object({
   }),
   voyage: z.object({ apiKey: z.string().nullish(), model: z.string().default('voyage-3') }).nullish(),
   mcpServers: z.array(mcpServerSettingSchema).default([]),
+  /** false = the agent must not hand off for that reason (the score threshold still applies). */
+  handoffTriggers: z
+    .object({
+      lead_requested_human: z.boolean().default(true),
+      out_of_policy_negotiation: z.boolean().default(true),
+      complaint_or_sensitive: z.boolean().default(true),
+      knowledge_gap: z.boolean().default(true),
+    })
+    .partial()
+    .nullish(),
 });
 export type AgentSettings = z.infer<typeof agentSettingsSchema>;
 
 /** Models that accept the server-side refusal fallback (`fallbacks: "default"`). Haiku has none. */
 const FALLBACK_MODELS = new Set(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-5', 'claude-fable-5-1', 'claude-fable-5-2']);
+
+/** Handoff reasons the tenant turned off. */
+export function disabledHandoffReasons(s: AgentSettings): Set<HandoffReason> {
+  return new Set(Object.entries(s.handoffTriggers ?? {}).filter(([, on]) => on === false).map(([k]) => k as HandoffReason));
+}
 
 export function modelSettingsFrom(s: AgentSettings): Partial<AgentModelSettings> {
   return {

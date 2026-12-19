@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from '../src/config.js';
 
-const base = { DATABASE_URL: 'postgres://x/y', JWT_SECRET: 'dev', INTERNAL_API_TOKEN: 'dev', PII_HASH_PEPPER: 'p'.repeat(32), INTEGRATIONS_ENCRYPTION_KEY: 'a'.repeat(64) };
+const base = { DATABASE_URL: 'postgres://x/y', JWT_SECRET: 'dev', INTERNAL_API_TOKEN: 'dev', PII_HASH_PEPPER: 'p'.repeat(32), INTEGRATIONS_ENCRYPTION_KEY: 'a'.repeat(64), GATEWAY_URL: 'http://gw:8080', GATEWAY_API_TOKEN: 'g'.repeat(40), GATEWAY_WEBHOOK_SECRET: 'w'.repeat(40) };
 const strong = 'x'.repeat(40);
 
 describe('loadConfig', () => {

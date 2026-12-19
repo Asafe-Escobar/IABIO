@@ -9,6 +9,7 @@ import { handoffRoutes } from './handoffs.js';
 import { integrationRoutes } from './integrations.js';
 import { onboardingRoutes } from './onboarding.js';
 import { instanceRoutes } from './instances.js';
+import { gatewayEventRoutes } from './gateway-events.js';
 import { loadEncryptionKeys } from '@crm/shared';
 import { defaultConnectionTester } from '../lib/connection-tests.js';
 import { createMcpClient } from '../lib/mcp-client.js';
@@ -54,4 +55,5 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
   );
   await app.register(internalRoutes, { ctx, connectors, allowedCidrs: deps.config.INTERNAL_ALLOWED_CIDRS, prefix: '/internal' });
   await app.register(webhookRoutes, { ctx, config: deps.config });
+  await app.register(gatewayEventRoutes, { ctx, secret: deps.config.GATEWAY_WEBHOOK_SECRET, allowedCidrs: deps.config.INTERNAL_ALLOWED_CIDRS });
 };

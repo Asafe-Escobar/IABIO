@@ -248,6 +248,10 @@ export const instanceUpdatedDto = z
     phone: z.string().nullable().optional(),
     /** Pairing QR code (data URL or raw string) while status is PAIRING. */
     qr: z.string().nullable().optional(),
+    /** Number Guard summary from the gateway (ok, throttled, paused...). */
+    healthStatus: z.string().optional(),
+    /** Set when the update comes from a Number Guard action. */
+    guardEvent: z.object({ signal: z.string(), action: z.string(), value: z.number().nullable(), threshold: z.number().nullable() }).optional(),
   })
   .meta({ id: 'InstanceUpdated' });
 
@@ -402,8 +406,24 @@ export const onboardingStateDto = z
   })
   .meta({ id: 'OnboardingState' });
 
+export const handoffTriggersDto = z
+  .object({
+    lead_requested_human: z.boolean(),
+    out_of_policy_negotiation: z.boolean(),
+    complaint_or_sensitive: z.boolean(),
+    knowledge_gap: z.boolean(),
+  })
+  .meta({ id: 'HandoffTriggers' });
+
 export const aiSettingsDto = z
-  .object({ enabled: z.boolean(), handoffThreshold: z.number().int(), onboardingSubmitted: z.boolean(), canEnable: z.boolean() })
+  .object({
+    enabled: z.boolean(),
+    handoffThreshold: z.number().int(),
+    /** The 4 checkboxes of "Quando passar para o atendente" (besides the score). */
+    handoffTriggers: handoffTriggersDto,
+    onboardingSubmitted: z.boolean(),
+    canEnable: z.boolean(),
+  })
   .meta({ id: 'AiSettings' });
 
 // ---------------------------------------------------------------------------

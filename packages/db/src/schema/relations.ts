@@ -19,7 +19,6 @@ import {
   conversionEvents,
   followups,
   handoffs,
-  instanceHealthEvents,
   knowledgeChunks,
   knowledgeDocs,
   messages,
@@ -28,7 +27,6 @@ import {
   tenants,
   users,
   whatsappInstances,
-  whatsappSessions,
 } from './tables.js';
 
 // Relation joins use the parent id only; tenant consistency is enforced by the
@@ -46,17 +44,7 @@ export const usersRelations = relations(users, ({ one }) => ({
 
 export const whatsappInstancesRelations = relations(whatsappInstances, ({ one, many }) => ({
   tenant: one(tenants, { fields: [whatsappInstances.tenantId], references: [tenants.id] }),
-  session: one(whatsappSessions),
-  healthEvents: many(instanceHealthEvents),
   conversations: many(conversations),
-}));
-
-export const whatsappSessionsRelations = relations(whatsappSessions, ({ one }) => ({
-  instance: one(whatsappInstances, { fields: [whatsappSessions.instanceId], references: [whatsappInstances.id] }),
-}));
-
-export const instanceHealthEventsRelations = relations(instanceHealthEvents, ({ one }) => ({
-  instance: one(whatsappInstances, { fields: [instanceHealthEvents.instanceId], references: [whatsappInstances.id] }),
 }));
 
 export const contactsRelations = relations(contacts, ({ one, many }) => ({

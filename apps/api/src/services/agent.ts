@@ -24,14 +24,13 @@ import {
 import {
   TERMINAL_STAGES,
   agentProfileSchema,
-  outboundQueueName,
   type AgentRunStatus,
-  type OutboundText,
   type ReviewerVerdict,
 } from '@crm/shared';
 import { AppError, conflict, notFound } from '../errors.js';
 import { addOutboxEvent } from '../lib/outbox.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
+import { gatewaySendEvent } from './conversations.js';
 import { brainVersionFor, profileFor, listMemories, playbookOf } from './brain.js';
 import type { ServiceCtx } from './context.js';
 import { getConversation } from './conversations.js';
@@ -287,6 +286,8 @@ export interface ReplyInput {
   agentRunId?: string | undefined;
   /** Inbound message being answered (our id); the gateway gets its WhatsApp id. */
   triggerMessageId?: string | undefined;
+  /** followup: the gateway applies the follow-up rules (consent, pause_followups). Default reply. */
+  kind?: 'reply' | 'followup' | undefined;
 }
 
 /**
@@ -356,18 +357,12 @@ export async function enqueueReplies(ctx: ServiceCtx, tenantId: string, conversa
         })
         .returning();
       if (!message) throw new AppError('INTERNAL_ERROR', 'message insert failed');
-      const job: OutboundText & { messageId: string } = {
-        tenantId,
-        instanceId,
-        toPhone: contact.phoneE164,
-        text,
-        conversationId,
-        author: 'ai',
-        dedupeKey: message.id,
-        messageId: message.id,
-        ...(replyTo ? { replyToMessageId: replyTo } : {}),
-      };
-      outboxIds.push(await addOutboxEvent(tx, { tenantId, queue: outboundQueueName(instanceId), name: 'outbound.text', payload: job, jobId: message.id }));
+      outboxIds.push(
+        await addOutboxEvent(
+          tx,
+          gatewaySendEvent({ tenantId, instanceId, contact, conversation, text, kind: input.kind ?? 'reply', crmMessageId: message.id, replyToMessageId: replyTo }),
+        ),
+      );
       created.push(message);
     }
     const [updated] = await tx

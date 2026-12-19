@@ -1,7 +1,8 @@
 import { BUSINESS_SEGMENTS, getOnboardingForm } from '@crm/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { aiSettingsDto, formDefinitionDto, onboardingAnswersBody, onboardingStateDto, onboardingSubmissionDto, onboardingSubmissionSummaryDto } from '../schemas.js';
+import { aiSettingsDto,
+  handoffTriggersDto, formDefinitionDto, onboardingAnswersBody, onboardingStateDto, onboardingSubmissionDto, onboardingSubmissionSummaryDto } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
 import {
   getAiSettings,
@@ -103,7 +104,15 @@ export const onboardingRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = asyn
   // ------------------------------------------------------------------ AI switch
   app.get(
     '/settings/ai',
-    { preHandler: managers, schema: { tags: ['settings'], security: bearer, description: 'Se a IA responde os leads.', response: { 200: aiSettingsDto, ...authErrors } } },
+    {
+      preHandler: app.authenticate,
+      schema: {
+        tags: ['settings'],
+        security: bearer,
+        description: 'Se a IA responde os leads, score mínimo e gatilhos de transferência (leitura para qualquer usuário; alterar só admin).',
+        response: { 200: aiSettingsDto, ...authErrors },
+      },
+    },
     async (req) => getAiSettings(ctx.db, req.user.tenantId),
   );
 
@@ -114,8 +123,13 @@ export const onboardingRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = asyn
       schema: {
         tags: ['settings'],
         security: bearer,
-        description: 'Liga/desliga a IA e define o score mínimo para transferir ao atendente (admin). Ligar exige o formulário do cérebro enviado: 409 sem ele.',
-        body: z.object({ enabled: z.boolean().optional(), handoffThreshold: z.number().int().min(0).max(100).optional() }),
+        description:
+          'Liga/desliga a IA, define o score mínimo e os gatilhos de transferência ao atendente (admin; gatilhos parciais são mesclados). Ligar exige o formulário do cérebro enviado: 409 sem ele.',
+        body: z.object({
+          enabled: z.boolean().optional(),
+          handoffThreshold: z.number().int().min(0).max(100).optional(),
+          handoffTriggers: handoffTriggersDto.partial().optional(),
+        }),
         response: { 200: aiSettingsDto, ...authErrors },
       },
     },

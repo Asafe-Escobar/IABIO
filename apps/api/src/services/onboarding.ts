@@ -224,13 +224,34 @@ export async function getSubmissionByVersion(db: DbOrTx, tenantId: string, versi
 // ---------------------------------------------------------------------------
 // AI switch
 // ---------------------------------------------------------------------------
+/**
+ * "Quando passar para o atendente" (besides the score): which situations make the AI hand off.
+ * Stored in tenants.agent_config.handoffTriggers; missing keys = on.
+ */
+export const HANDOFF_TRIGGERS = ['lead_requested_human', 'out_of_policy_negotiation', 'complaint_or_sensitive', 'knowledge_gap'] as const;
+export type HandoffTriggers = Record<(typeof HANDOFF_TRIGGERS)[number], boolean>;
+
+export function handoffTriggersOf(agentConfig: unknown): HandoffTriggers {
+  const saved = ((agentConfig ?? {}) as { handoffTriggers?: Partial<HandoffTriggers> }).handoffTriggers ?? {};
+  return Object.fromEntries(HANDOFF_TRIGGERS.map((k) => [k, saved[k] !== false])) as HandoffTriggers;
+}
+
 export async function getAiSettings(db: DbOrTx, tenantId: string) {
   const [[tenant], latest] = await Promise.all([
-    db.select({ aiEnabled: tenants.aiEnabled, handoffThreshold: tenants.handoffThreshold }).from(tenants).where(eq(tenants.id, tenantId)),
+    db
+      .select({ aiEnabled: tenants.aiEnabled, handoffThreshold: tenants.handoffThreshold, agentConfig: tenants.agentConfig })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId)),
     latestSubmitted(db, tenantId),
   ]);
   if (!tenant) throw notFound('Tenant');
-  return { enabled: tenant.aiEnabled, handoffThreshold: tenant.handoffThreshold, onboardingSubmitted: !!latest, canEnable: !!latest };
+  return {
+    enabled: tenant.aiEnabled,
+    handoffThreshold: tenant.handoffThreshold,
+    handoffTriggers: handoffTriggersOf(tenant.agentConfig),
+    onboardingSubmitted: !!latest,
+    canEnable: !!latest,
+  };
 }
 
 const AI_NEEDS_FORM = 'Envie o formulário do cérebro antes de ligar a IA';
@@ -239,10 +260,10 @@ const AI_NEEDS_FORM = 'Envie o formulário do cérebro antes de ligar a IA';
 export async function setAiEnabled(
   ctx: ServiceCtx,
   tenantId: string,
-  input: { enabled?: boolean | undefined; handoffThreshold?: number | undefined },
+  input: { enabled?: boolean | undefined; handoffThreshold?: number | undefined; handoffTriggers?: Partial<HandoffTriggers> | undefined },
   client: AccessClient,
 ) {
-  const { enabled, handoffThreshold } = input;
+  const { enabled, handoffThreshold, handoffTriggers } = input;
   try {
     await ctx.db.transaction(async (tx) => {
       await lockTenant(tx, tenantId);
@@ -252,6 +273,11 @@ export async function setAiEnabled(
         .set({
           ...(enabled !== undefined ? { aiEnabled: enabled } : {}),
           ...(handoffThreshold !== undefined ? { handoffThreshold } : {}),
+          ...(handoffTriggers
+            ? {
+                agentConfig: sql`jsonb_set(${tenants.agentConfig}, '{handoffTriggers}', coalesce(${tenants.agentConfig}->'handoffTriggers', '{}'::jsonb) || ${JSON.stringify(handoffTriggers)}::jsonb)`,
+              }
+            : {}),
           updatedAt: sql`now()`,
         })
         .where(eq(tenants.id, tenantId));

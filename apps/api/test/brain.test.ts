@@ -294,9 +294,9 @@ describe('agent-worker internal routes', () => {
     expect(res.statusCode).toBe(200);
     const out = res.json();
     expect(out).toMatchObject({ created: true, messageIds: [expect.any(String), expect.any(String)] });
-    const jobs = out.messageIds.map((id: string) => env.jobs.find((j) => j.opts.jobId === id));
-    expect(jobs.map((j: { data: { text: string } }) => j.data.text)).toEqual(body.messages);
-    expect(jobs[0]).toMatchObject({ queue: `outbound-${instanceId}`, name: 'outbound.text', data: { author: 'ai', replyToMessageId: `br-${seq}` } });
+    const sends = out.messageIds.map((id: string) => env.gateway.sent.find((s) => s.crmMessageId === id));
+    expect(sends.map((s: { text: string }) => s.text)).toEqual(body.messages);
+    expect(sends[0]).toMatchObject({ kind: 'reply', instanceId, replyToMessageId: `br-${seq}`, contact: { optedOut: false, hasReplied: true } });
 
     const again = await env.app.inject({ method: 'POST', url: `/internal/conversations/${r.conversationId}/replies`, headers: internal, payload: body });
     expect(again.json()).toEqual({ created: false, messageIds: out.messageIds });
