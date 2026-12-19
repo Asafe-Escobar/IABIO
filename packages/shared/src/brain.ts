@@ -11,6 +11,7 @@ import {
   type BrainEntryType,
   type LearningMode,
 } from './enums.js';
+import { BUSINESS_SEGMENTS } from './onboarding.js';
 
 const nonEmpty = z.string().trim().min(1);
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'expected HH:MM');
@@ -52,6 +53,18 @@ export const agentProfileSchema = z.object({
   qualificationCriteria: z.array(qualificationCriterionSchema).default([]),
   /** Things the agent must never say or promise. */
   neverSay: z.array(nonEmpty).default([]),
+  /** Picks `SEGMENT_GUARDRAILS[segment]` at prompt time (not stored in the profile). */
+  segment: z.enum(BUSINESS_SEGMENTS).default('generic'),
+  /** Goal of the conversation + details, from the onboarding form. */
+  conversationGoal: z.string().default(''),
+  addressForm: z.enum(['voce', 'senhor']).default('voce'),
+  emojiPolicy: z.enum(['none', 'few', 'free']).default('few'),
+  forbiddenWords: z.array(nonEmpty).default([]),
+  /** Topics that go straight to a human. */
+  handoffTopics: z.array(nonEmpty).default([]),
+  disqualifiers: z.array(nonEmpty).default([]),
+  /** What to do outside business hours. */
+  afterHours: z.string().default(''),
 });
 export type AgentProfile = z.infer<typeof agentProfileSchema>;
 
@@ -70,6 +83,14 @@ export const DEFAULT_AGENT_PROFILE: AgentProfile = {
     { field: 'decision_maker', label: 'Decisor', weight: 15 },
   ],
   neverSay: [],
+  segment: 'generic',
+  conversationGoal: '',
+  addressForm: 'voce',
+  emojiPolicy: 'few',
+  forbiddenWords: [],
+  handoffTopics: [],
+  disqualifiers: [],
+  afterHours: '',
 };
 
 /** `agent_config.learning`. `auto` only ever auto-approves playbook/example entries. */

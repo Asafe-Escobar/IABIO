@@ -64,6 +64,13 @@ describe('agent profile', () => {
   it('fills defaults and rejects bad shapes', () => {
     const p = agentProfileSchema.parse({ companyName: 'X', persona: { name: 'Ana', tone: 'leve' } });
     expect(p.neverSay).toEqual([]);
+    // Fields added for the onboarding job default so older stored profiles still parse.
+    expect(p.segment).toBe('generic');
+    expect(p.addressForm).toBe('voce');
+    expect(p.emojiPolicy).toBe('few');
+    expect([p.forbiddenWords, p.handoffTopics, p.disqualifiers]).toEqual([[], [], []]);
+    expect([p.conversationGoal, p.afterHours]).toEqual(['', '']);
+    expect(agentProfileSchema.safeParse({ companyName: 'X', persona: { name: 'A', tone: 't' }, segment: 'bakery' }).success).toBe(false);
     expect(p.persona.speechExamples).toEqual([]);
     expect(agentProfileSchema.safeParse({ companyName: '', persona: { name: 'Ana', tone: 'x' } }).success).toBe(false);
     expect(agentProfileSchema.safeParse({ companyName: 'X' }).success).toBe(false);

@@ -18,7 +18,7 @@ describe('mcpServerUrlSchema', () => {
   // 224+/240+, 255.255.255.255. Suggested fix: parse with node:net BlockList (like internal.ts) and
   // deny all IANA special-purpose ranges; for names, the API must resolve DNS at test/discovery
   // time and refuse private answers (name checks alone are bypassed by 127.0.0.1.nip.io).
-  it.fails('special-purpose IPv4 ranges are refused', () => {
+  it('special-purpose IPv4 ranges are refused', () => {
     expect(ok('https://100.64.0.1/mcp')).toBe(false);
     expect(ok('https://198.18.0.1/mcp')).toBe(false);
     expect(ok('https://240.0.0.1/mcp')).toBe(false);

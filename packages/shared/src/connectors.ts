@@ -4,6 +4,7 @@
  * the names of its secrets (stored encrypted, see crypto.ts). The API returns
  * `config` + `secretHints` only, never a secret.
  */
+import { BlockList, isIP } from 'node:net';
 import { z } from 'zod';
 
 /** WhatsApp is not here: instances live in `whatsapp_instances` (gateway). */
@@ -117,25 +118,61 @@ export function integrationSecretsSchema<P extends IntegrationProvider>(provider
 /** `tenant_integrations.secret_hints`: per secret, last 4 chars (or null) and when it changed. */
 export type SecretHints = Record<string, { last4: string | null; updatedAt: string }>;
 
-/** MCP server URL: public HTTPS only (the Anthropic API connects to it). */
+/** IANA special-purpose IPv4 ranges (RFC 6890 and updates): never a public server. */
+const SPECIAL_IPV4: [string, number][] = [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+];
+/** Special blocks inside global unicast 2000::/3 (anything outside 2000::/3 is refused too). */
+const SPECIAL_IPV6: [string, number][] = [
+  ['2001::', 23], // IETF protocol assignments (Teredo, benchmarking, ORCHID…)
+  ['2001:db8::', 32], // documentation
+  ['2002::', 16], // 6to4 (embeds an IPv4 address)
+  ['3fff::', 20], // documentation (RFC 9637)
+];
+
+const nonPublic = new BlockList();
+for (const [a, p] of SPECIAL_IPV4) nonPublic.addSubnet(a, p, 'ipv4');
+for (const [a, p] of SPECIAL_IPV6) nonPublic.addSubnet(a, p, 'ipv6');
+const globalUnicastV6 = new BlockList();
+globalUnicastV6.addSubnet('2000::', 3, 'ipv6');
+
+/**
+ * True for a globally routable unicast IP (v4 or v6, brackets allowed). Also for
+ * the API: resolve a server's host name at test/discovery time and refuse it
+ * when any answer is not public (name checks alone are bypassed by DNS).
+ */
+export function isPublicIpAddress(address: string): boolean {
+  const ip = address.replace(/^\[|\]$/g, '');
+  const v = isIP(ip);
+  if (v === 4) return !nonPublic.check(ip, 'ipv4');
+  if (v === 6) return globalUnicastV6.check(ip, 'ipv6') && !nonPublic.check(ip, 'ipv6');
+  return false;
+}
+
+/** Host names that never resolve to a public server. */
+const PRIVATE_NAME = /(^|\.)(localhost|local|internal|intranet|lan|home|corp|localdomain|home\.arpa)$/;
+
+/**
+ * MCP server URL: public HTTPS only (the Anthropic API connects to it). IP
+ * literals must be public (WHATWG URL already normalises 2130706433, 0x7f.1…);
+ * names must be dotted and not a private suffix. DNS is checked by the API.
+ */
 export const mcpServerUrlSchema = z
   .url()
+  .max(2000)
   .refine((u) => u.startsWith('https://'), { message: 'MCP server must be HTTPS' })
   .refine(
     (u) => {
       let host: string;
       try {
-        host = new URL(u).hostname.toLowerCase();
+        host = new URL(u).hostname.toLowerCase().replace(/\.$/, '');
       } catch {
         return false;
       }
-      return !(
-        host === 'localhost' ||
-        host.endsWith('.local') ||
-        host.endsWith('.internal') ||
-        /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/.test(host) ||
-        host.startsWith('[')
-      );
+      if (host.startsWith('[') || isIP(host)) return isPublicIpAddress(host);
+      return host.includes('.') && !PRIVATE_NAME.test(host);
     },
     { message: 'MCP server must be publicly reachable' },
   );
