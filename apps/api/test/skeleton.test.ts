@@ -141,7 +141,7 @@ describe('socket.io', () => {
     good.close();
 
     // a socket is dropped when its token expires
-    const shortLived = app.jwt.sign({ sub: USER, tid: TENANT, role: 'agent' }, { expiresIn: 1 });
+    const shortLived = app.jwt.sign({ sub: USER, tid: TENANT, role: 'agent' }, { expiresIn: '2s' });
     const brief = ioClient(url, { transports: ['websocket'], auth: { token: shortLived }, reconnection: false });
     const reason = await new Promise<string>((resolve) => brief.on('disconnect', resolve));
     expect(reason).toBe('io server disconnect');
