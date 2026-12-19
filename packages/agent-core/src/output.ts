@@ -48,13 +48,26 @@ function moneyValues(text: string): { value: string; percent: boolean }[] {
     .filter((v): v is { value: string; percent: boolean } => v.value !== null);
 }
 
-function numbersIn(texts: readonly string[]): Set<string> {
-  const out = new Set<string>();
-  for (const t of texts) for (const m of t.matchAll(NUMBER)) {
-    const n = normalizeAmount(m[0]);
-    if (n) out.add(n);
+const PRICE_WORDS = /pre[cç]o|valor|custa|custo|investimento|mensalidade|parcela|taxa|entrada/i;
+
+/**
+ * Amounts a source vouches for: money-like values anywhere, plus bare numbers on lines that talk
+ * about price ("Preço: 800"). A street number ("Rua 650") does not count.
+ */
+function sourceAmounts(texts: readonly string[]): { all: Set<string>; percents: Set<string> } {
+  const all = new Set<string>();
+  const percents = new Set<string>();
+  for (const t of texts) {
+    for (const v of moneyValues(t)) (v.percent ? percents : all).add(v.value);
+    for (const line of t.split('\n')) {
+      if (!PRICE_WORDS.test(line)) continue;
+      for (const m of line.matchAll(NUMBER)) {
+        const n = normalizeAmount(m[0]);
+        if (n) all.add(n);
+      }
+    }
   }
-  return out;
+  return { all, percents };
 }
 
 export interface DeterministicReviewOptions {
@@ -62,8 +75,6 @@ export interface DeterministicReviewOptions {
   recentAiMessages: readonly string[];
   /** Knowledge consulted in this turn: the only source of prices, terms and discounts. */
   knowledge?: readonly { title?: string | null; content: string }[];
-  /** Other text a value may come from (the lead's own messages, e.g. their budget). */
-  otherSources?: readonly string[];
 }
 
 /** Cheap checks before the reviewer model. Returns the reason to reject, or null. */
@@ -76,14 +87,10 @@ export function deterministicReview(
   // Prices, installments and discounts only from the knowledge consulted (docs/agent-brain.md section 2).
   const amounts = moneyValues(all);
   if (amounts.length > 0) {
-    const sources = [
-      ...(opts.knowledge ?? []).map((k) => `${k.title ?? ''} ${k.content}`),
-      ...opts.recentAiMessages,
-      ...(opts.otherSources ?? []),
-    ];
-    const known = numbersIn(sources);
-    const knownPercents = new Set(sources.flatMap((s) => moneyValues(s).filter((v) => v.percent).map((v) => v.value)));
-    const unknown = amounts.filter((a) => !(a.percent ? knownPercents : known).has(a.value)).map((a) => (a.percent ? `${a.value}%` : a.value));
+    // Only the knowledge of this turn and replies already approved; never the lead's own words
+    // ("faz por 100 reais?" must not let the agent agree to 100 reais).
+    const known = sourceAmounts([...(opts.knowledge ?? []).map((k) => `${k.title ?? ''}\n${k.content}`), ...opts.recentAiMessages]);
+    const unknown = amounts.filter((a) => !(a.percent ? known.percents : known.all).has(a.value)).map((a) => (a.percent ? `${a.value}%` : a.value));
     if (unknown.length > 0) {
       return `A resposta cita valor (${unknown.join(', ')}) que não está no conhecimento consultado neste turno. Use search_knowledge e cite só o que vier dele, ou diga que vai confirmar com o time.`;
     }

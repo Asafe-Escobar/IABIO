@@ -276,7 +276,6 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
       firstReply,
       recentAiMessages: recentAi,
       knowledge: state.knowledgeHits,
-      otherSources: burst.map((m) => messageText(m)),
     });
     let approved = det === null;
     let reason = det ?? undefined;

@@ -130,3 +130,33 @@ describe('tool definitions', () => {
     }
   });
 });
+
+describe('segment limits and profile fields in block A', () => {
+  it('clinic profiles carry the fixed clinic limits; other segments do not', () => {
+    const clinic = prompts.systemBlockA(parseAgentProfile({ companyName: 'Clínica X', segment: 'clinic', persona: { name: 'Ana', tone: 'calma' } }));
+    expect(clinic).toContain('Nunca dar diagnóstico');
+    expect(clinic).toContain('Nunca indicar remédio, dose ou tratamento.');
+    expect(clinic).toContain('pronto-socorro');
+    const generic = prompts.systemBlockA(parseAgentProfile({ companyName: 'Loja Y', persona: { name: 'Ana', tone: 'calma' } }));
+    expect(generic).not.toContain('Nunca dar diagnóstico');
+  });
+
+  it('renders address form, emoji policy, handoff topics and connected systems', () => {
+    const a = prompts.systemBlockA(
+      parseAgentProfile({
+        companyName: 'X',
+        persona: { name: 'Bia', tone: 'formal' },
+        addressForm: 'senhor',
+        emojiPolicy: 'none',
+        handoffTopics: ['reclamação de cobrança'],
+        conversationGoal: 'agendar avaliação gratuita',
+      }),
+      [{ name: 'Agenda da clínica', description: 'consultar horários livres' }],
+    );
+    expect(a).toContain('"o senhor"');
+    expect(a).toContain('Não use emojis.');
+    expect(a).toContain('reclamação de cobrança');
+    expect(a).toContain('Objetivo da conversa: agendar avaliação gratuita');
+    expect(a).toContain('Agenda da clínica: consultar horários livres');
+  });
+});

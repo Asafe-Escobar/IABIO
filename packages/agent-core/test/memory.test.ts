@@ -112,6 +112,10 @@ describe('price guard', () => {
     expect(deterministicReview({ messages: ['Sai por R$ 800 à vista ou 10x de R$ 80.'] }, { ...base, knowledge: k })).toBeNull();
     expect(deterministicReview({ messages: ['Sai por R$ 650.'] }, { ...base, knowledge: k })).toMatch(/650/);
     expect(deterministicReview({ messages: ['Com 10% de desconto!'] }, { ...base, knowledge: k })).toMatch(/10/);
-    expect(deterministicReview({ messages: ['Com até 5 mil reais dá pra fazer, sim.'] }, { ...base, otherSources: ['tenho uns 5 mil'] })).toBeNull();
+    // A value the lead proposed is not a source.
+    expect(deterministicReview({ messages: ['Fazemos por 100 reais sim.'] }, { ...base, knowledge: k })).toMatch(/100/);
+    // A number that is not a price (street number) does not vouch for a price.
+    expect(deterministicReview({ messages: ['Sai por R$ 650.'] }, { ...base, knowledge: [{ content: 'Endereço: Rua 650, Centro' }] })).toMatch(/650/);
+    expect(deterministicReview({ messages: ['Sai por R$ 650.'] }, { ...base, knowledge: [{ content: 'Preço da avaliação: 650' }] })).toBeNull();
   });
 });
