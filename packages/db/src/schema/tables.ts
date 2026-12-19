@@ -113,7 +113,7 @@ export const tenants = pgTable('tenants', {
   ...timestamps(),
 }, (t) => [
   check('tenants_handoff_threshold_range', sql`${t.handoffThreshold} between 0 and 100`),
-]);
+]).enableRLS();
 
 export const users = pgTable('users', {
   id: id(),
@@ -132,7 +132,7 @@ export const users = pgTable('users', {
   uniqueIndex('users_email_key').on(t.email),
   check('users_email_lowercase', sql`${t.email} = lower(${t.email})`),
   index('users_tenant_role_idx').on(t.tenantId, t.role, t.online),
-]);
+]).enableRLS();
 
 // ---------------------------------------------------------------------------
 // WhatsApp (sections 3 and 5)
@@ -167,7 +167,7 @@ export const whatsappInstances = pgTable('whatsapp_instances', {
   ...timestamps(),
 }, (t) => [
   unique('whatsapp_instances_tenant_id_id_key').on(t.tenantId, t.id),
-]);
+]).enableRLS();
 
 /** Gateway webhooks already processed (idempotency by `eventId` = `id`). */
 export const gatewayWebhookEvents = pgTable('gateway_webhook_events', {
@@ -179,7 +179,7 @@ export const gatewayWebhookEvents = pgTable('gateway_webhook_events', {
   ...timestamps(),
 }, (t) => [
   index('gateway_webhook_events_received_idx').on(t.receivedAt),
-]);
+]).enableRLS();
 
 // ---------------------------------------------------------------------------
 // CRM
@@ -204,7 +204,7 @@ export const contacts = pgTable('contacts', {
   uniqueIndex('contacts_tenant_phone_key').on(t.tenantId, t.phoneE164),
   check('contacts_phone_e164_format', sql`${t.phoneE164} ~ '^\\+[1-9][0-9]{7,14}$'`),
   check('contacts_opted_out_at', sql`(not ${t.optedOut}) or ${t.optedOutAt} is not null`),
-]);
+]).enableRLS();
 
 export const opportunities = pgTable('opportunities', {
   id: id(),
@@ -239,7 +239,7 @@ export const opportunities = pgTable('opportunities', {
   ),
   index('opportunities_tenant_stage_idx').on(t.tenantId, t.stage),
   index('opportunities_tenant_contact_idx').on(t.tenantId, t.contactId),
-]);
+]).enableRLS();
 
 /** Immutable after insert (trigger `attributions_immutable`). */
 export const attributions = pgTable('attributions', {
@@ -281,7 +281,7 @@ export const attributions = pgTable('attributions', {
   uniqueIndex('attributions_tenant_source_external_lead_key')
     .on(t.tenantId, t.source, t.externalLeadId)
     .where(sql`${t.externalLeadId} is not null`),
-]);
+]).enableRLS();
 
 /**
  * Tracking codes for Google landing pages with a wa.me button (section 6):
@@ -309,7 +309,7 @@ export const trackingCodes = pgTable('tracking_codes', {
   unique('tracking_codes_tenant_id_id_key').on(t.tenantId, t.id),
   // Look codes up with the tenant resolved from the instance that received the message.
   uniqueIndex('tracking_codes_tenant_code_key').on(t.tenantId, t.code),
-]);
+]).enableRLS();
 
 /**
  * Every later lead entry (form / ad click) that lands on an already-open
@@ -344,7 +344,7 @@ export const leadTouches = pgTable('lead_touches', {
     .on(t.tenantId, t.source, t.externalLeadId)
     .where(sql`${t.externalLeadId} is not null`),
   index('lead_touches_tenant_opportunity_idx').on(t.tenantId, t.opportunityId, t.createdAt),
-]);
+]).enableRLS();
 
 export const conversations = pgTable('conversations', {
   id: id(),
@@ -379,7 +379,7 @@ export const conversations = pgTable('conversations', {
   }),
   index('conversations_tenant_contact_idx').on(t.tenantId, t.contactId),
   index('conversations_tenant_status_idx').on(t.tenantId, t.status, t.lastInboundAt),
-]);
+]).enableRLS();
 
 export const messages = pgTable('messages', {
   id: id(),
@@ -422,7 +422,7 @@ export const messages = pgTable('messages', {
     'messages_author_direction',
     sql`(${t.direction} = 'inbound' and ${t.author} = 'lead') or (${t.direction} = 'outbound' and ${t.author} in ('ai', 'human'))`,
   ),
-]);
+]).enableRLS();
 
 export const qualifications = pgTable('qualifications', {
   id: id(),
@@ -440,7 +440,7 @@ export const qualifications = pgTable('qualifications', {
   }).onDelete('cascade'),
   uniqueIndex('qualifications_opportunity_field_key').on(t.opportunityId, t.field),
   check('qualifications_confidence_range', sql`${t.confidence} between 0 and 1`),
-]);
+]).enableRLS();
 
 /**
  * LGPD access audit (section 11): who read/exported/changed which conversation,
@@ -471,7 +471,7 @@ export const accessLogs = pgTable('access_logs', {
   index('access_logs_user_idx').on(t.tenantId, t.userId, t.createdAt),
   check('access_logs_action_not_empty', sql`length(${t.action}) > 0`),
   check('access_logs_resource_type_not_empty', sql`length(${t.resourceType}) > 0`),
-]);
+]).enableRLS();
 
 /**
  * LGPD data subject requests (erasure, access…). Survives the erasure it records:
@@ -499,7 +499,7 @@ export const dataSubjectRequests = pgTable('data_subject_requests', {
   index('data_subject_requests_tenant_status_idx').on(t.tenantId, t.status, t.requestedAt),
   index('data_subject_requests_tenant_contact_idx').on(t.tenantId, t.contactId),
   check('data_subject_requests_executed_at', sql`${t.status} <> 'completed' or ${t.executedAt} is not null`),
-]);
+]).enableRLS();
 
 // ---------------------------------------------------------------------------
 // Agent
@@ -576,7 +576,7 @@ export const agentRuns = pgTable('agent_runs', {
     sql`${t.tokensIn} >= 0 and ${t.tokensOut} >= 0 and ${t.cacheReadTokens} >= 0 and ${t.cacheWriteTokens} >= 0`,
   ),
   check('agent_runs_error_status', sql`${t.status} is distinct from 'error' or ${t.error} is not null`),
-]);
+]).enableRLS();
 
 export const handoffs = pgTable('handoffs', {
   id: id(),
@@ -607,7 +607,7 @@ export const handoffs = pgTable('handoffs', {
   }),
   index('handoffs_tenant_pending_idx').on(t.tenantId, t.acceptedAt, t.createdAt),
   index('handoffs_tenant_opportunity_idx').on(t.tenantId, t.opportunityId),
-]);
+]).enableRLS();
 
 export const followups = pgTable('followups', {
   id: id(),
@@ -628,7 +628,7 @@ export const followups = pgTable('followups', {
   index('followups_due_idx').on(t.status, t.dueAt),
   index('followups_tenant_opportunity_idx').on(t.tenantId, t.opportunityId),
   check('followups_attempt_range', sql`${t.attemptNumber} between 1 and 2`),
-]);
+]).enableRLS();
 
 // ---------------------------------------------------------------------------
 // Knowledge base (RAG)
@@ -644,7 +644,7 @@ export const knowledgeDocs = pgTable('knowledge_docs', {
 }, (t) => [
   unique('knowledge_docs_tenant_id_id_key').on(t.tenantId, t.id),
   index('knowledge_docs_tenant_idx').on(t.tenantId, t.active),
-]);
+]).enableRLS();
 
 export const knowledgeChunks = pgTable('knowledge_chunks', {
   id: id(),
@@ -667,7 +667,7 @@ export const knowledgeChunks = pgTable('knowledge_chunks', {
   // than k rows. On pgvector >= 0.8 run `SET LOCAL hnsw.iterative_scan = relaxed_order` in the search
   // transaction; partial index / partitioning per tenant later if needed.
   index('knowledge_chunks_embedding_hnsw_idx').using('hnsw', t.embedding.op('vector_cosine_ops')),
-]);
+]).enableRLS();
 
 // ---------------------------------------------------------------------------
 // Agent brain (docs/agent-brain.md sections 3, 7 and 8)
@@ -700,7 +700,7 @@ export const agentProfiles = pgTable('agent_profiles', {
   }),
   check('agent_profiles_version_positive', sql`${t.version} >= 1`),
   check('agent_profiles_active_has_activated_at', sql`not ${t.isActive} or ${t.activatedAt} is not null`),
-]);
+]).enableRLS();
 
 /**
  * Brain versions. Each approval produces version n+1, listed with its entries
@@ -733,7 +733,7 @@ export const brainVersions = pgTable('brain_versions', {
   check('brain_versions_rollout_range', sql`${t.rolloutPercent} between 0 and 100`),
   check('brain_versions_active_has_activated_at', sql`${t.status} <> 'active' or ${t.activatedAt} is not null`),
   check('brain_versions_retired_has_retired_at', sql`${t.status} <> 'retired' or ${t.retiredAt} is not null`),
-]);
+]).enableRLS();
 
 /**
  * Learned or manual brain entries. `fact` and `gap` can never be approved
@@ -788,7 +788,7 @@ export const brainEntries = pgTable('brain_entries', {
     'brain_entries_mined_no_pii',
     sql`${t.source} <> 'mined' or (${noPii(t.content)} and (${t.title} is null or (${noPii(t.title)})))`,
   ),
-]);
+]).enableRLS();
 
 /** Entries included in each brain version. Append-only (trigger `brain_version_entries_append_only`). */
 export const brainVersionEntries = pgTable('brain_version_entries', {
@@ -810,7 +810,7 @@ export const brainVersionEntries = pgTable('brain_version_entries', {
   }).onDelete('cascade'),
   uniqueIndex('brain_version_entries_version_entry_key').on(t.tenantId, t.brainVersion, t.entryId),
   index('brain_version_entries_entry_idx').on(t.tenantId, t.entryId),
-]);
+]).enableRLS();
 
 /**
  * Anonymized excerpts of real conversations (no phone, name or e-mail) used as
@@ -843,7 +843,7 @@ export const brainExamples = pgTable('brain_examples', {
   index('brain_examples_embedding_hnsw_idx').using('hnsw', t.embedding.op('vector_cosine_ops')),
   check('brain_examples_content_not_empty', sql`length(btrim(${t.content})) > 0`),
   check('brain_examples_no_pii', noPii(t.content)),
-]);
+]).enableRLS();
 
 /**
  * What the agent knows about a person, across conversations: one value per
@@ -876,7 +876,7 @@ export const contactMemories = pgTable('contact_memories', {
   check('contact_memories_key_format', sql`${t.key} ~ '^[a-z0-9_]{1,64}$'`),
   check('contact_memories_value_not_empty', sql`length(btrim(${t.value})) > 0`),
   check('contact_memories_confidence_range', sql`${t.confidence} between 0 and 1`),
-]);
+]).enableRLS();
 
 // ---------------------------------------------------------------------------
 // Onboarding form and connectors (docs/onboarding-and-connectors.md)
@@ -934,7 +934,7 @@ export const onboardingSubmissions = pgTable('onboarding_submissions', {
           and ${t.submittedBy} is not null and ${t.segment} is not null)`,
   ),
   index('onboarding_submissions_tenant_submitted_idx').on(t.tenantId, t.submittedAt),
-]);
+]).enableRLS();
 
 /**
  * One row per (tenant, provider). Secrets live only in `secrets_ciphertext`
@@ -975,7 +975,7 @@ export const tenantIntegrations = pgTable('tenant_integrations', {
     'tenant_integrations_test_fields',
     sql`${t.lastTestStatus} = 'untested' or (${t.lastTestedAt} is not null and (${t.lastTestStatus} = 'ok' or ${t.lastTestError} is not null))`,
   ),
-]);
+]).enableRLS();
 
 /**
  * MCP servers used through the Claude API MCP connector: public HTTPS only.
@@ -1019,7 +1019,7 @@ export const mcpServers = pgTable('mcp_servers', {
     'mcp_servers_test_fields',
     sql`${t.lastTestStatus} = 'untested' or (${t.lastTestedAt} is not null and (${t.lastTestStatus} = 'ok' or ${t.lastTestError} is not null))`,
   ),
-]);
+]).enableRLS();
 
 /**
  * Tools discovered on an MCP server. Every tool starts disabled and in mode
@@ -1057,7 +1057,7 @@ export const mcpServerTools = pgTable('mcp_server_tools', {
   check('mcp_server_tools_name_format', sql`${t.name} ~ '^[a-zA-Z0-9_-]{1,64}$'`),
   check('mcp_server_tools_enabled_available', sql`not ${t.enabled} or ${t.available}`),
   check('mcp_server_tools_enabled_has_who', sql`not ${t.enabled} or (${t.enabledBy} is not null and ${t.enabledAt} is not null)`),
-]);
+]).enableRLS();
 
 // ---------------------------------------------------------------------------
 // Conversions (section 10)
@@ -1084,7 +1084,7 @@ export const conversionEvents = pgTable('conversion_events', {
   }).onDelete('cascade'),
   uniqueIndex('conversion_events_opportunity_event_platform_key').on(t.opportunityId, t.eventName, t.platform),
   index('conversion_events_status_idx').on(t.status, t.createdAt),
-]);
+]).enableRLS();
 
 // ---------------------------------------------------------------------------
 // Transactional outbox
@@ -1112,7 +1112,7 @@ export const outboxEvents = pgTable('outbox_events', {
   check('outbox_events_name_not_empty', sql`length(${t.name}) > 0`),
   check('outbox_events_attempts_non_negative', sql`${t.attempts} >= 0`),
   uniqueIndex('outbox_events_tenant_job_id_key').on(t.tenantId, t.jobId).where(sql`${t.jobId} is not null`),
-]);
+]).enableRLS();
 
 /** One anonymized exchange that shows the attendant's style. */
 export interface AgentStyleExample {
@@ -1150,4 +1150,4 @@ export const agentStyleProfiles = pgTable('agent_style_profiles', {
   check('agent_style_profiles_examples_array', sql`jsonb_typeof(${t.examples}) = 'array'`),
   check('agent_style_profiles_active_has_activated_at', sql`${t.status} <> 'active' or ${t.activatedAt} is not null`),
   check('agent_style_profiles_no_pii', sql`${noPii(sql`${t.summary}`)} and ${noPii(sql`${t.examples}::text`)}`),
-]);
+]).enableRLS();
