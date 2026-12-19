@@ -11,10 +11,12 @@ Divisão de pastas (cada agente só edita a sua):
 - packages/shared, packages/db  → Forja
 - apps/api                       → Ponte
 - testes adicionais e revisão   → Lince (não reescreve código dos outros; aponta e, se pedido, corrige)
+- packages/agent-core, apps/agent-worker → Sinapse
 
 ## Git e GitHub
 - Remoto: https://github.com/Asafe-Escobar/IABIO (público). Nunca commitar nem dar push direto na `main`.
 - Cada bloco de trabalho fica numa branch própria (`feat/...`, `fix/...`, `chore/...`) e entra na `main` por pull request.
-- Branch atual da fase API: `feat/backend-api` (PR em rascunho). Os agentes commitam nela; o orquestrador faz o push e cuida do PR.
+- Fase API: `feat/backend-api` (PR #1).
+- Fase agente de IA (cérebro, contexto, aprendizado): `feat/agent-brain`, criada a partir da `feat/backend-api` (PR #2, base `feat/backend-api`). Desenho em `docs/agent-brain.md`. Os agentes commitam na branch atual; o orquestrador faz o push e cuida dos PRs.
 - Nunca `git checkout`/`git switch` de branch na pasta compartilhada sem combinar com o orquestrador: os três agentes usam o mesmo checkout.
 - Nada de segredos no repositório (o repo é público): só `.env.example` com valores de exemplo.
