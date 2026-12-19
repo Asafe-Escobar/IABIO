@@ -7,6 +7,7 @@ import type { Config } from './config.js';
 import type { Db } from './db.js';
 import { AppError, registerErrorHandling } from './errors.js';
 import { CENSOR, scrubPii } from '@crm/shared';
+import { createOutboxRelay } from './lib/outbox.js';
 import type { JobPublisher } from './lib/queue.js';
 import { and, eq, users } from '@crm/db';
 import { authPlugin, type UserLookup } from './plugins/auth.js';
@@ -107,6 +108,11 @@ export async function buildApp(deps: AppDeps) {
     userLookup: deps.userLookup ?? createDbUserLookup(deps.db),
   });
   await app.register(realtimePlugin, { corsOrigins: config.CORS_ORIGINS });
+
+  const outbox = createOutboxRelay({ db: deps.db, publisher: deps.publisher, log: app.log, intervalMs: config.OUTBOX_RELAY_INTERVAL_MS });
+  app.decorate('outbox', outbox);
+  app.addHook('onReady', async () => outbox.start());
+  app.addHook('onClose', async () => outbox.stop());
 
   await app.register(healthRoutes, {
     checks: { redis: () => deps.publisher.ping(), ...deps.healthChecks },

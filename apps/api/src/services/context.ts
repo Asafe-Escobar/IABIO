@@ -1,5 +1,6 @@
 import type { UserRole } from '@crm/shared';
 import type { Db } from '../db.js';
+import type { Outbox } from '../lib/outbox.js';
 import type { JobPublisher } from '../lib/queue.js';
 import type { RealtimeBus } from '../plugins/realtime.js';
 
@@ -7,6 +8,8 @@ import type { RealtimeBus } from '../plugins/realtime.js';
 export interface ServiceCtx {
   db: Db;
   publisher: JobPublisher;
+  /** Post-commit publisher of events written to outbox_events in the same transaction. */
+  outbox: Outbox;
   realtime: RealtimeBus;
 }
 

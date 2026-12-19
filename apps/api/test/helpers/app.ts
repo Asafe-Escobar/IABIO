@@ -56,7 +56,7 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
     db: tdb.db,
     jobs: publisher.jobs,
     emitted,
-    ctx: { db: tdb.db, publisher, realtime: app.realtime },
+    ctx: { db: tdb.db, publisher, outbox: app.outbox, realtime: app.realtime },
     tenantId: tdb.seed.tenantId,
     admin: mk(tdb.seed.adminUserId, tdb.seed.tenantId, 'admin'),
     async user(role, opts = {}) {

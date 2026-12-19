@@ -27,6 +27,7 @@ export function startWorkers(opts: { redisUrl: string; deps: LeadFormDeps; log: 
           contactId: result.contact.id,
           opportunityId: result.opportunity.id,
           duplicate: result.duplicate,
+          touchId: result.touch?.id ?? null,
         };
       } catch (err) {
         if (err instanceof PermanentJobError) throw new UnrecoverableError(err.message);

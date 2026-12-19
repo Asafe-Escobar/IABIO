@@ -1,0 +1,203 @@
+import { accessLogs, and, eq, leadTouches, messages, outboxEvents, sql } from '@crm/db';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createMemoryPublisher, type JobPublisher } from '../src/lib/queue.js';
+import { createOutboxRelay } from '../src/lib/outbox.js';
+import { recordInbound } from '../src/services/conversations.js';
+import { createHandoff, acceptHandoff } from '../src/services/handoffs.js';
+import { ingestLead } from '../src/services/leads.js';
+import { changeStage } from '../src/services/opportunities.js';
+import type { ServiceCtx } from '../src/services/context.js';
+import { createTestEnv, type TestEnv, type TestUser } from './helpers/app.js';
+
+let env: TestEnv;
+let agent: TestUser;
+const instanceId = '00000000-0000-4000-8000-0000000000dd';
+let seq = 0;
+const phone = () => `+55219${String(70000000 + ++seq).padStart(8, '0')}`;
+
+const silentLog = { warn: () => {}, error: () => {}, info: () => {} } as never;
+
+/** A publisher that is down until `up = true`. */
+function flakyPublisher() {
+  const inner = createMemoryPublisher();
+  const state = { up: false };
+  const pub: JobPublisher & { jobs: typeof inner.jobs } = {
+    jobs: inner.jobs,
+    publish: async (...args) => {
+      if (!state.up) throw new Error('redis down');
+      return inner.publish(...args);
+    },
+    ping: async () => state.up,
+    close: async () => {},
+  };
+  return { pub, state };
+}
+
+/** Service context whose queue is down; the relay retries later. */
+function downCtx() {
+  const { pub, state } = flakyPublisher();
+  const relay = createOutboxRelay({ db: env.db, publisher: pub, log: silentLog, intervalMs: 0 });
+  const ctx: ServiceCtx = { ...env.ctx, publisher: pub, outbox: relay };
+  return { ctx, relay, pub, state };
+}
+
+const inbound = (from: string, id: string, extra: Record<string, unknown> = {}) => ({
+  instanceId: 'inst',
+  messageId: id,
+  fromPhone: from,
+  timestamp: new Date().toISOString(),
+  type: 'text' as const,
+  text: 'Olá',
+  raw: {},
+  ...extra,
+});
+
+beforeAll(async () => {
+  env = await createTestEnv();
+  agent = await env.user('agent');
+  await env.db.execute(sql`insert into whatsapp_instances (id, tenant_id, status) values (${instanceId}, ${env.tenantId}, 'CONNECTED')`);
+});
+afterAll(() => env.close());
+
+describe('transactional outbox', () => {
+  it('stage change commits even with Redis down; the relay publishes it later, once', async () => {
+    const lead = await ingestLead(env.ctx, { tenantId: env.tenantId, phone: phone(), attribution: { source: 'organic' } });
+    const { ctx, relay, pub, state } = downCtx();
+
+    const opp = await changeStage(ctx, env.tenantId, lead.opportunity.id, { stage: 'QUALIFIED' }, { type: 'ai' });
+    expect(opp.stage).toBe('QUALIFIED');
+    const [row] = await env.db.select().from(outboxEvents).where(sql`${outboxEvents.payload}->>'opportunityId' = ${opp.id}`);
+    expect(row).toMatchObject({ queue: 'conversions', name: 'opportunity.stage_changed', publishedAt: null, attempts: 1 });
+    expect(row?.lastError).toContain('redis down');
+    expect(pub.jobs).toHaveLength(0);
+
+    state.up = true;
+    await relay.drain();
+    await relay.drain();
+    expect(pub.jobs.filter((j) => (j.data as { opportunityId: string }).opportunityId === opp.id)).toHaveLength(1);
+    const [after] = await env.db.select().from(outboxEvents).where(eq(outboxEvents.id, row!.id));
+    expect(after?.publishedAt).toBeInstanceOf(Date);
+  });
+
+  it('a rolled-back change leaves no event behind', async () => {
+    const lead = await ingestLead(env.ctx, { tenantId: env.tenantId, phone: phone(), attribution: { source: 'organic' } });
+    const before = (await env.db.select({ n: sql<number>`count(*)::int` }).from(outboxEvents))[0]?.n;
+    await expect(changeStage(env.ctx, env.tenantId, lead.opportunity.id, { stage: 'LOST' }, { type: 'ai' })).rejects.toThrow();
+    const after = (await env.db.select({ n: sql<number>`count(*)::int` }).from(outboxEvents))[0]?.n;
+    expect(after).toBe(before);
+  });
+
+  it('accepting a handoff publishes stage_changed → WITH_HUMAN for the conversions worker', async () => {
+    const r = await recordInbound(env.ctx, env.tenantId, inbound(phone(), `h-${seq}`), instanceId);
+    const { handoff } = await createHandoff(env.ctx, env.tenantId, { opportunityId: r.opportunityId, conversationId: r.conversationId, reason: 'lead_requested_human', summary: 'quer humano' });
+    expect(env.jobs.some((j) => j.name === 'handoff.created' && j.opts.jobId === handoff.id)).toBe(true);
+    await acceptHandoff(env.ctx, env.tenantId, handoff.id, { id: agent.id, role: 'agent' });
+    const job = env.jobs.find((j) => j.name === 'opportunity.stage_changed' && (j.data as { opportunityId: string }).opportunityId === r.opportunityId);
+    expect(job?.data).toMatchObject({ from: 'NEW', to: 'WITH_HUMAN', changedBy: { type: 'human', userId: agent.id } });
+  });
+
+  it('human message with Redis down: 202 queued, job waits in the outbox', async () => {
+    const r = await recordInbound(env.ctx, env.tenantId, inbound(phone(), `m-${seq}`), instanceId);
+    await env.app.inject({ method: 'PATCH', url: `/v1/conversations/${r.conversationId}/status`, headers: agent.auth, payload: { status: 'human' } });
+    const { ctx, relay, pub, state } = downCtx();
+    const { sendHumanMessage } = await import('../src/services/conversations.js');
+    const msg = await sendHumanMessage(ctx, env.tenantId, r.conversationId, { type: 'human', userId: agent.id, role: 'agent' }, 'Oi!');
+    expect(msg.deliveryStatus).toBe('queued');
+    state.up = true;
+    await relay.drain();
+    expect(pub.jobs.find((j) => j.opts.jobId === msg.id)).toMatchObject({ queue: `outbound-${instanceId}`, name: 'outbound.text' });
+  });
+});
+
+describe('lead_touches', () => {
+  const google = (leadId: string, p: string) => ({
+    tenantId: env.tenantId,
+    phone: p,
+    attribution: { source: 'google_leadform' as const, externalLeadId: leadId, campaignId: 'c9', raw: { lead_id: leadId } },
+  });
+
+  it('second lead on an open opportunity becomes a touch; attribution untouched; redelivery is a duplicate', async () => {
+    const p = phone();
+    const first = await ingestLead(env.ctx, google('GT-1', p));
+    const second = await ingestLead(env.ctx, google('GT-2', p));
+    expect(second.opportunity.id).toBe(first.opportunity.id);
+    expect(second.attribution?.externalLeadId).toBe('GT-1');
+    expect(second.touch).toMatchObject({ source: 'google_leadform', externalLeadId: 'GT-2', contactId: first.contact.id });
+    expect(second.touch?.raw).toMatchObject({ campaignId: 'c9' });
+
+    const again = await ingestLead(env.ctx, google('GT-2', p));
+    expect(again.duplicate).toBe(true);
+    expect(again.touch?.id).toBe(second.touch?.id);
+    const rows = await env.db.select().from(leadTouches).where(eq(leadTouches.opportunityId, first.opportunity.id));
+    expect(rows).toHaveLength(1);
+
+    const detail = (await env.app.inject({ url: `/v1/opportunities/${first.opportunity.id}`, headers: env.admin.auth })).json();
+    expect(detail.touches).toEqual([expect.objectContaining({ source: 'google_leadform', externalLeadId: 'GT-2' })]);
+    expect(detail.touches[0]).not.toHaveProperty('raw');
+  });
+
+  it('organic messages never create touches; a new ad click does, once even if redelivered', async () => {
+    const p = phone();
+    const r = await recordInbound(env.ctx, env.tenantId, inbound(p, `o-${seq}`), instanceId);
+    await recordInbound(env.ctx, env.tenantId, inbound(p, `o2-${seq}`), instanceId);
+    const ad = inbound(p, `ad-${seq}`, { adContext: { ctwaClid: 'clid-2', sourceId: 'ad-2' } });
+    await recordInbound(env.ctx, env.tenantId, ad, instanceId);
+    await recordInbound(env.ctx, env.tenantId, ad, instanceId);
+    const rows = await env.db.select().from(leadTouches).where(eq(leadTouches.opportunityId, r.opportunityId));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ source: 'meta_ctwa', raw: expect.objectContaining({ ctwaClid: 'clid-2' }) });
+  });
+});
+
+describe('inbound dedupe by wa_message_id', () => {
+  it('redelivery after the conversation was closed returns the stored message', async () => {
+    const p = phone();
+    const r = await recordInbound(env.ctx, env.tenantId, inbound(p, `d-${seq}`), instanceId);
+    await env.app.inject({ method: 'PATCH', url: `/v1/conversations/${r.conversationId}/status`, headers: env.admin.auth, payload: { status: 'closed' } });
+    const again = await recordInbound(env.ctx, env.tenantId, inbound(p, `d-${seq}`), instanceId);
+    expect(again).toMatchObject({ created: false, messageId: r.messageId, conversationId: r.conversationId, opportunityId: r.opportunityId });
+    const rows = await env.db.select().from(messages).where(and(eq(messages.tenantId, env.tenantId), eq(messages.waMessageId, `d-${seq}`)));
+    expect(rows).toHaveLength(1);
+  });
+
+  it('concurrent deliveries of one message store it once', async () => {
+    const m = inbound(phone(), `c-${++seq}`);
+    const out = await Promise.all([recordInbound(env.ctx, env.tenantId, m, instanceId), recordInbound(env.ctx, env.tenantId, m, instanceId)]);
+    expect(new Set(out.map((o) => o.messageId)).size).toBe(1);
+    expect(out.filter((o) => o.created)).toHaveLength(1);
+  });
+});
+
+describe('access_logs (LGPD §11)', () => {
+  const logsOf = (resourceId: string) =>
+    env.db.select().from(accessLogs).where(and(eq(accessLogs.tenantId, env.tenantId), eq(accessLogs.resourceId, resourceId))).orderBy(accessLogs.createdAt);
+
+  it('records view, takeover, send_message and delete with user, ip and user agent', async () => {
+    const r = await recordInbound(env.ctx, env.tenantId, inbound(phone(), `a-${seq}`), instanceId);
+    const headers = { ...agent.auth, 'user-agent': 'painel-test' };
+    await env.app.inject({ url: `/v1/conversations/${r.conversationId}`, headers });
+    await env.app.inject({ url: `/v1/conversations/${r.conversationId}/messages`, headers });
+    await env.app.inject({ method: 'PATCH', url: `/v1/conversations/${r.conversationId}/status`, headers, payload: { status: 'human' } });
+    const sent = await env.app.inject({ method: 'POST', url: `/v1/conversations/${r.conversationId}/messages`, headers, payload: { text: 'Olá!' } });
+    expect(sent.statusCode).toBe(202);
+
+    const conv = await logsOf(r.conversationId);
+    expect(conv.map((l) => l.action)).toEqual(['view', 'view', 'takeover', 'send_message']);
+    expect(conv.every((l) => l.userId === agent.id && l.resourceType === 'conversation' && l.userAgent === 'painel-test' && !!l.ip)).toBe(true);
+
+    await env.app.inject({ url: `/v1/contacts/${r.contactId}`, headers: env.admin.auth });
+    expect((await env.app.inject({ method: 'DELETE', url: `/v1/contacts/${r.contactId}`, headers: env.admin.auth })).statusCode).toBe(204);
+    // the trail survives the erasure it records
+    expect((await logsOf(r.contactId)).map((l) => [l.action, l.resourceType, l.userId])).toEqual([
+      ['view', 'contact', env.admin.id],
+      ['delete', 'contact', env.admin.id],
+    ]);
+  });
+
+  it('a 404 for another tenant writes nothing', async () => {
+    const other = await env.user('admin', { tenantId: await env.newTenant('al-other') });
+    const r = await recordInbound(env.ctx, env.tenantId, inbound(phone(), `x-${seq}`), instanceId);
+    expect((await env.app.inject({ url: `/v1/conversations/${r.conversationId}`, headers: other.auth })).statusCode).toBe(404);
+    expect(await logsOf(r.conversationId)).toHaveLength(0);
+  });
+});

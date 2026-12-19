@@ -1,9 +1,10 @@
 import { and, conversations, count, desc, eq, handoffs, isNotNull, isNull, opportunities, or, sql, type Handoff } from '@crm/db';
 import { EVENTS, EVENT_QUEUE, type HandoffCreatedEvent, type HandoffReason, type UserRole } from '@crm/shared';
 import { AppError, conflict, forbidden, notFound } from '../errors.js';
+import { addOutboxEvent } from '../lib/outbox.js';
 import type { ServiceCtx } from './context.js';
 import { getConversation } from './conversations.js';
-import { getOpportunity } from './opportunities.js';
+import { addStageChangedEvent, getOpportunity } from './opportunities.js';
 
 export type HandoffScope = 'pending' | 'mine' | 'accepted' | 'all';
 
@@ -56,7 +57,7 @@ export async function createHandoff(ctx: ServiceCtx, tenantId: string, input: Cr
       .from(handoffs)
       .where(and(eq(handoffs.tenantId, tenantId), eq(handoffs.opportunityId, opp.id), isNull(handoffs.acceptedAt)))
       .limit(1);
-    if (open) return { handoff: open, created: false };
+    if (open) return { handoff: open, created: false, outboxId: null };
 
     const [handoff] = await tx
       .insert(handoffs)
@@ -81,24 +82,26 @@ export async function createHandoff(ctx: ServiceCtx, tenantId: string, input: Cr
           eq(conversations.status, 'ai'),
         ),
       );
-    return { handoff, created: true };
-  });
 
-  if (result.created) {
     const event: HandoffCreatedEvent = {
       type: EVENTS.handoffCreated,
       tenantId,
       occurredAt: new Date().toISOString(),
-      handoffId: result.handoff.id,
+      handoffId: handoff.id,
       opportunityId: opp.id,
       ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       reason: input.reason,
       summary: input.summary,
     };
-    await ctx.publisher.publish(EVENT_QUEUE[event.type], event.type, event, { jobId: result.handoff.id });
+    const outboxId = await addOutboxEvent(tx, { tenantId, queue: EVENT_QUEUE[event.type], name: event.type, payload: event, jobId: handoff.id });
+    return { handoff, created: true, outboxId };
+  });
+
+  if (result.created) {
+    await ctx.outbox.flush([result.outboxId]);
     ctx.realtime.emitToTenant(tenantId, 'handoff.created', result.handoff);
   }
-  return result;
+  return { handoff: result.handoff, created: result.created };
 }
 
 /**
@@ -139,6 +142,11 @@ export async function acceptHandoff(
       .returning();
     if (!accepted) throw notFound('Handoff');
 
+    const [before] = await tx
+      .select({ stage: opportunities.stage })
+      .from(opportunities)
+      .where(and(eq(opportunities.tenantId, tenantId), eq(opportunities.id, h.opportunityId)))
+      .for('update');
     const [opp] = await tx
       .update(opportunities)
       .set({
@@ -162,10 +170,13 @@ export async function acceptHandoff(
         ),
       )
       .returning();
-    return { handoff: accepted, changed: true, opp, convs };
+    // NEW/AI_ENGAGED/QUALIFIED → WITH_HUMAN is a stage change: the conversions worker must see it.
+    const outboxId = before && opp ? await addStageChangedEvent(tx, before, opp, { type: 'human', userId: user.id, role: user.role }) : null;
+    return { handoff: accepted, changed: true, opp, convs, outboxId };
   });
 
   if (result.changed) {
+    if ('outboxId' in result) await ctx.outbox.flush([result.outboxId ?? null]);
     ctx.realtime.emitToTenant(tenantId, 'handoff.accepted', result.handoff);
     if ('opp' in result && result.opp) ctx.realtime.emitToTenant(tenantId, 'opportunity.updated', result.opp);
     if ('convs' in result) for (const c of result.convs ?? []) ctx.realtime.emitToTenant(tenantId, 'conversation.updated', c);

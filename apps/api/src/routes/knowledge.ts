@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { idParam, knowledgeDocDto, page, pagination } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
 import { createDoc, deleteDoc, getDoc, listDocs, updateDoc } from '../services/knowledge.js';
-import { authErrors, bearer } from './common.js';
+import { accessClient, authErrors, bearer } from './common.js';
 
 const docBody = z.object({
   title: z.string().trim().min(1).max(200),
@@ -51,7 +51,7 @@ export const knowledgeRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async
     '/knowledge-docs/:id',
     { preHandler: writers, schema: { ...meta, params: idParam, response: { 204: z.null(), ...authErrors } } },
     async (req, reply) => {
-      await deleteDoc(ctx, req.user.tenantId, req.params.id);
+      await deleteDoc(ctx, req.user.tenantId, req.params.id, accessClient(req));
       return reply.status(204).send(null);
     },
   );

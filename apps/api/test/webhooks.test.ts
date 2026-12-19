@@ -23,7 +23,7 @@ beforeAll(async () => {
   await app.ready();
   env.app = app;
   env.jobs = publisher.jobs;
-  env.ctx = { ...env.ctx, publisher, realtime: app.realtime };
+  env.ctx = { ...env.ctx, publisher, outbox: app.outbox, realtime: app.realtime };
 });
 afterAll(() => env.close());
 

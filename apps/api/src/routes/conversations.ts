@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { conversationDto, idParam, messageDto, page, pagination } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
 import { getConversation, listConversations, listMessages, sendHumanMessage, setConversationStatus } from '../services/conversations.js';
-import { authErrors, bearer } from './common.js';
+import { logAccess } from '../services/access-logs.js';
+import { accessClient, authErrors, bearer } from './common.js';
 
 export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app, { ctx }) => {
   const meta = { tags: ['conversations'], security: bearer };
@@ -27,8 +28,8 @@ export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = as
     { preHandler: app.authenticate, schema: { ...meta, params: idParam, response: { 200: conversationDto, ...authErrors } } },
     async (req) => {
       const conv = await getConversation(ctx, req.user.tenantId, req.params.id);
-      // LGPD §11: access log of conversations (ids only).
-      req.log.info({ audit: 'conversation.read', conversationId: conv.id, userId: req.user.id }, 'conversation accessed');
+      // LGPD §11: access audit (ids only).
+      await logAccess(ctx.db, req.user.tenantId, accessClient(req), 'view', 'conversation', conv.id);
       return conv;
     },
   );
@@ -45,7 +46,8 @@ export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = as
         response: { 200: conversationDto, ...authErrors },
       },
     },
-    async (req) => setConversationStatus(ctx, req.user.tenantId, req.params.id, req.body.status, { type: 'human', userId: req.user.id, role: req.user.role }),
+    async (req) =>
+      setConversationStatus(ctx, req.user.tenantId, req.params.id, req.body.status, { type: 'human', userId: req.user.id, role: req.user.role }, accessClient(req)),
   );
 
   app.get(
@@ -61,8 +63,9 @@ export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = as
       },
     },
     async (req) => {
-      req.log.info({ audit: 'conversation.messages.read', conversationId: req.params.id, userId: req.user.id }, 'messages accessed');
-      return { items: await listMessages(ctx, req.user.tenantId, req.params.id, req.query) };
+      const items = await listMessages(ctx, req.user.tenantId, req.params.id, req.query);
+      await logAccess(ctx.db, req.user.tenantId, accessClient(req), 'view', 'conversation', req.params.id);
+      return { items };
     },
   );
 
@@ -78,6 +81,9 @@ export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = as
         response: { 202: messageDto, ...authErrors },
       },
     },
-    async (req, reply) => reply.status(202).send(await sendHumanMessage(ctx, req.user.tenantId, req.params.id, { type: 'human', userId: req.user.id, role: req.user.role }, req.body.text)),
+    async (req, reply) =>
+      reply
+        .status(202)
+        .send(await sendHumanMessage(ctx, req.user.tenantId, req.params.id, { type: 'human', userId: req.user.id, role: req.user.role }, req.body.text, accessClient(req))),
   );
 };

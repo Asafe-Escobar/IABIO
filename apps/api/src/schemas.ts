@@ -110,10 +110,21 @@ export const qualificationDto = z
   })
   .meta({ id: 'Qualification' });
 
+/** Later lead entries on an open opportunity (the first one is `attribution`). */
+export const leadTouchDto = z
+  .object({
+    id: z.uuid(),
+    source: z.enum(ATTRIBUTION_SOURCES),
+    externalLeadId: z.string().nullable(),
+    createdAt: z.date(),
+  })
+  .meta({ id: 'LeadTouch' });
+
 export const opportunityDetailDto = opportunityDto
   .extend({
     contact: contactDto,
     attribution: attributionDto.nullable(),
+    touches: z.array(leadTouchDto),
     qualifications: z.array(qualificationDto),
   })
   .meta({ id: 'OpportunityDetail' });

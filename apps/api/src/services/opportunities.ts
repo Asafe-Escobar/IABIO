@@ -5,6 +5,7 @@ import {
   count,
   desc,
   eq,
+  leadTouches,
   opportunities,
   qualifications,
   sql,
@@ -22,7 +23,9 @@ import {
   type PipelineStage,
 } from '@crm/shared';
 import { AppError, forbidden, notFound } from '../errors.js';
+import { addOutboxEvent } from '../lib/outbox.js';
 import { safeJobId } from '../lib/queue.js';
+import type { DbOrTx } from '@crm/db';
 import { canOverride, type Actor, type ServiceCtx } from './context.js';
 
 export interface OpportunityFilter {
@@ -59,13 +62,18 @@ export async function getOpportunity(ctx: Pick<ServiceCtx, 'db'>, tenantId: stri
 
 export async function getOpportunityDetail(ctx: ServiceCtx, tenantId: string, id: string) {
   const opp = await getOpportunity(ctx, tenantId, id);
-  const [[contact], [attribution], quals] = await Promise.all([
+  const [[contact], [attribution], touches, quals] = await Promise.all([
     ctx.db.select().from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, opp.contactId))),
     ctx.db.select().from(attributions).where(and(eq(attributions.tenantId, tenantId), eq(attributions.opportunityId, id))),
+    ctx.db
+      .select()
+      .from(leadTouches)
+      .where(and(eq(leadTouches.tenantId, tenantId), eq(leadTouches.opportunityId, id)))
+      .orderBy(leadTouches.createdAt),
     listQualifications(ctx, tenantId, id),
   ]);
   if (!contact) throw notFound('Contato');
-  return { ...opp, contact, attribution: attribution ?? null, qualifications: quals };
+  return { ...opp, contact, attribution: attribution ?? null, touches, qualifications: quals };
 }
 
 export interface ChangeStageInput {
@@ -90,7 +98,7 @@ export async function changeStage(
     throw new AppError('VALIDATION_ERROR', `A etapa ${input.stage} exige um motivo`, { field: 'reason' });
   }
 
-  const { before, after } = await ctx.db.transaction(async (tx) => {
+  const { before, after, outboxId } = await ctx.db.transaction(async (tx) => {
     const [current] = await tx
       .select()
       .from(opportunities)
@@ -101,7 +109,7 @@ export async function changeStage(
       throw forbidden(`Oportunidade em ${current.stage}: só gestor ou admin pode reabrir`);
     }
     if (current.stage === input.stage && (current.lostReason ?? undefined) === (stageRequiresReason(input.stage) ? reason : undefined)) {
-      return { before: current, after: current };
+      return { before: current, after: current, outboxId: null };
     }
     const takeOwnership = input.stage === 'WITH_HUMAN' && actor.type === 'human';
     const [updated] = await tx
@@ -116,26 +124,44 @@ export async function changeStage(
       .where(and(eq(opportunities.tenantId, tenantId), eq(opportunities.id, id)))
       .returning();
     if (!updated) throw notFound('Oportunidade');
-    return { before: current, after: updated };
+    // Same transaction as the change: the event cannot be lost if Redis is down (outbox).
+    const outboxId = await addStageChangedEvent(tx, current, updated, actor, reason);
+    return { before: current, after: updated, outboxId };
   });
 
   if (before !== after) {
-    const event: OpportunityStageChangedEvent = {
-      type: EVENTS.opportunityStageChanged,
-      tenantId,
-      occurredAt: new Date().toISOString(),
-      opportunityId: id,
-      from: before.stage,
-      to: after.stage,
-      ...(reason ? { reason } : {}),
-      changedBy: actor.type === 'human' ? { type: 'human', userId: actor.userId } : { type: actor.type },
-    };
-    await ctx.publisher.publish(EVENT_QUEUE[event.type], event.type, event, {
-      jobId: safeJobId('stage', id, after.stage, String(after.stageChangedAt.getTime())),
-    });
+    await ctx.outbox.flush([outboxId]);
     ctx.realtime.emitToTenant(tenantId, 'opportunity.updated', after);
   }
   return after;
+}
+
+/** Writes `opportunity.stage_changed` (consumed by the conversions worker, §10) to the outbox. */
+export async function addStageChangedEvent(
+  tx: DbOrTx,
+  before: Pick<Opportunity, 'stage'>,
+  after: Pick<Opportunity, 'id' | 'tenantId' | 'stage' | 'stageChangedAt'>,
+  actor: Actor,
+  reason?: string | undefined,
+): Promise<string | null> {
+  if (before.stage === after.stage) return null;
+  const event: OpportunityStageChangedEvent = {
+    type: EVENTS.opportunityStageChanged,
+    tenantId: after.tenantId,
+    occurredAt: new Date().toISOString(),
+    opportunityId: after.id,
+    from: before.stage,
+    to: after.stage,
+    ...(reason ? { reason } : {}),
+    changedBy: actor.type === 'human' ? { type: 'human', userId: actor.userId } : { type: actor.type },
+  };
+  return addOutboxEvent(tx, {
+    tenantId: after.tenantId,
+    queue: EVENT_QUEUE[event.type],
+    name: event.type,
+    payload: event,
+    jobId: safeJobId('stage', after.id, after.stage, String(after.stageChangedAt.getTime())),
+  });
 }
 
 export interface UpdateOpportunityInput {

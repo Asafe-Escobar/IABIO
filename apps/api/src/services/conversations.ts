@@ -11,6 +11,7 @@ import {
   opportunities,
   sql,
   type Conversation,
+  type DbOrTx,
   type Message,
 } from '@crm/db';
 import {
@@ -24,7 +25,9 @@ import {
   type OutboundText,
 } from '@crm/shared';
 import { AppError, conflict, forbidden, notFound } from '../errors.js';
+import { addOutboxEvent } from '../lib/outbox.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
+import { logAccess, type AccessClient } from './access-logs.js';
 import { canOverride, type Actor, type ServiceCtx } from './context.js';
 import { ingestLead } from './leads.js';
 
@@ -100,6 +103,7 @@ export async function setConversationStatus(
   id: string,
   status: ConversationStatus,
   actor: Actor,
+  client?: AccessClient,
 ): Promise<Conversation> {
   const conv = await getConversation(ctx, tenantId, id);
   assertMayAct(await openOpportunityOf(ctx.db, tenantId, conv.contactId), actor);
@@ -111,6 +115,7 @@ export async function setConversationStatus(
       .returning();
     if (!updated) throw notFound('Conversa');
     if (status === 'human' && actor.type === 'human') {
+      if (conv.status !== 'human') await logAccess(tx, tenantId, client ?? { userId: actor.userId }, 'takeover', 'conversation', id);
       await tx
         .update(opportunities)
         .set({ ownerType: 'human', ownerUserId: actor.userId, updatedAt: sql`now()` })
@@ -159,6 +164,7 @@ export async function sendHumanMessage(
   conversationId: string,
   actor: Extract<Actor, { type: 'human' }>,
   text: string,
+  client?: AccessClient,
 ): Promise<Message> {
   const userId = actor.userId;
   const [row] = await ctx.db
@@ -173,42 +179,40 @@ export async function sendHumanMessage(
   }
   assertMayAct(await openOpportunityOf(ctx.db, tenantId, contact.id), actor);
   if (contact.optedOut) throw new AppError('UNPROCESSABLE', 'Contato pediu para não receber mensagens (opt-out)');
-  if (!conversation.instanceId) throw new AppError('UNPROCESSABLE', 'Conversa sem número de WhatsApp vinculado');
+  const { instanceId } = conversation;
+  if (!instanceId) throw new AppError('UNPROCESSABLE', 'Conversa sem número de WhatsApp vinculado');
 
-  const [message] = await ctx.db
-    .insert(messages)
-    .values({
+  // Message, gateway job (outbox) and audit row commit together: a Redis outage only delays the send.
+  const { message, outboxId } = await ctx.db.transaction(async (tx) => {
+    const [message] = await tx
+      .insert(messages)
+      .values({
+        tenantId,
+        conversationId,
+        direction: 'outbound',
+        author: 'human',
+        authorUserId: userId,
+        type: 'text',
+        text,
+        deliveryStatus: 'queued',
+      })
+      .returning();
+    if (!message) throw new AppError('INTERNAL_ERROR', 'message insert failed');
+    const job: OutboundText & { messageId: string } = {
       tenantId,
-      conversationId,
-      direction: 'outbound',
-      author: 'human',
-      authorUserId: userId,
-      type: 'text',
+      instanceId,
+      toPhone: contact.phoneE164,
       text,
-      deliveryStatus: 'queued',
-    })
-    .returning();
-  if (!message) throw new AppError('INTERNAL_ERROR', 'message insert failed');
-
-  const job: OutboundText & { messageId: string } = {
-    tenantId,
-    instanceId: conversation.instanceId,
-    toPhone: contact.phoneE164,
-    text,
-    conversationId,
-    author: 'human',
-    dedupeKey: message.id,
-    messageId: message.id,
-  };
-  try {
-    await ctx.publisher.publish(outboundQueueName(conversation.instanceId), 'outbound.text', job, { jobId: message.id });
-  } catch (err) {
-    await ctx.db
-      .update(messages)
-      .set({ deliveryStatus: 'failed', updatedAt: sql`now()` })
-      .where(and(eq(messages.tenantId, tenantId), eq(messages.id, message.id)));
-    throw new AppError('SERVICE_UNAVAILABLE', 'Fila de envio indisponível; tente novamente', { cause: String(err) });
-  }
+      conversationId,
+      author: 'human',
+      dedupeKey: message.id,
+      messageId: message.id,
+    };
+    const outboxId = await addOutboxEvent(tx, { tenantId, queue: outboundQueueName(instanceId), name: 'outbound.text', payload: job, jobId: message.id });
+    await logAccess(tx, tenantId, client ?? { userId }, 'send_message', 'conversation', conversationId);
+    return { message, outboxId };
+  });
+  await ctx.outbox.flush([outboxId]);
   ctx.realtime.emitToTenant(tenantId, 'message.created', message);
   return message;
 }
@@ -240,6 +244,11 @@ export async function recordInbound(
   msg: InboundMessage,
   instanceId: string | null,
 ): Promise<InboundResult> {
+  // Gateway redelivery (any conversation, even a closed one): answer with what was stored and
+  // do not ingest again, so a repeated ad referral never becomes a second lead touch.
+  const seen = await findInbound(ctx.db, tenantId, msg.messageId);
+  if (seen) return seenResult(ctx, tenantId, seen);
+
   const ad = msg.adContext;
   const lead = await ingestLead(ctx, {
     tenantId,
@@ -259,25 +268,6 @@ export async function recordInbound(
 
   const optOut = isOptOutMessage(msg.text);
   const at = new Date(msg.timestamp);
-
-  // Gateway retry after the conversation was closed: the message already exists elsewhere.
-  const [seen] = await ctx.db
-    .select({ message: messages, conversation: conversations })
-    .from(messages)
-    .innerJoin(conversations, and(eq(conversations.tenantId, messages.tenantId), eq(conversations.id, messages.conversationId)))
-    .where(and(eq(messages.tenantId, tenantId), eq(messages.direction, 'inbound'), eq(messages.waMessageId, msg.messageId)))
-    .limit(1);
-  if (seen) {
-    return {
-      contactId: lead.contact.id,
-      opportunityId: lead.opportunity.id,
-      conversationId: seen.conversation.id,
-      messageId: seen.message.id,
-      created: false,
-      optedOut: lead.contact.optedOut,
-      conversationStatus: seen.conversation.status,
-    };
-  }
 
   const out = await ctx.db.transaction(async (tx) => {
     // The open conversation of this contact (one at a time); created on first message.
@@ -311,16 +301,15 @@ export async function recordInbound(
         raw: msg.raw ?? null,
         createdAt: at,
       })
-      .onConflictDoNothing({ target: [messages.conversationId, messages.waMessageId] })
+      // Either unique index: (conversation, wa id) or inbound (tenant, wa id) from a concurrent delivery.
+      .onConflictDoNothing()
       .returning();
 
     let message = inserted;
     if (!message) {
-      [message] = await tx
-        .select()
-        .from(messages)
-        .where(and(eq(messages.tenantId, tenantId), eq(messages.conversationId, conversation.id), eq(messages.waMessageId, msg.messageId)));
-      if (!message) throw new AppError('INTERNAL_ERROR', 'message vanished after conflict');
+      const existing = await findInbound(tx, tenantId, msg.messageId);
+      if (!existing) throw new AppError('INTERNAL_ERROR', 'message vanished after conflict');
+      ({ message, conversation } = existing);
     } else {
       [conversation] = await tx
         .update(conversations)
@@ -357,6 +346,47 @@ export async function recordInbound(
     created: out.created,
     optedOut: out.optedOut,
     conversationStatus: out.conversation.status,
+  };
+}
+
+async function findInbound(db: DbOrTx, tenantId: string, waMessageId: string) {
+  const [row] = await db
+    .select({ message: messages, conversation: conversations })
+    .from(messages)
+    .innerJoin(conversations, and(eq(conversations.tenantId, messages.tenantId), eq(conversations.id, messages.conversationId)))
+    .where(and(eq(messages.tenantId, tenantId), eq(messages.direction, 'inbound'), eq(messages.waMessageId, waMessageId)))
+    .limit(1);
+  return row;
+}
+
+async function seenResult(
+  ctx: ServiceCtx,
+  tenantId: string,
+  seen: { message: Message; conversation: Conversation },
+): Promise<InboundResult> {
+  const [contact] = await ctx.db
+    .select({ optedOut: contacts.optedOut })
+    .from(contacts)
+    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, seen.conversation.contactId)));
+  const opp =
+    (await openOpportunityOf(ctx.db, tenantId, seen.conversation.contactId)) ??
+    (
+      await ctx.db
+        .select()
+        .from(opportunities)
+        .where(and(eq(opportunities.tenantId, tenantId), eq(opportunities.contactId, seen.conversation.contactId)))
+        .orderBy(desc(opportunities.createdAt))
+        .limit(1)
+    )[0];
+  if (!contact || !opp) throw notFound('Contato');
+  return {
+    contactId: seen.conversation.contactId,
+    opportunityId: opp.id,
+    conversationId: seen.conversation.id,
+    messageId: seen.message.id,
+    created: false,
+    optedOut: contact.optedOut,
+    conversationStatus: seen.conversation.status,
   };
 }
 

@@ -8,6 +8,8 @@
  * - an open (non-terminal) opportunity is reused, so its attribution is never replaced;
  * - attribution is written only together with a new opportunity, never updated
  *   (the database also rejects UPDATE via trigger);
+ * - a later lead entry (form, ad click) on an open opportunity becomes a `lead_touches` row;
+ *   organic messages are conversation, not new entries, and record nothing;
  * - opt-out is never reverted and consent is never downgraded.
  */
 import {
@@ -16,11 +18,13 @@ import {
   contacts,
   desc,
   eq,
+  leadTouches,
   notInArray,
   opportunities,
   sql,
   type Attribution,
   type Contact,
+  type LeadTouch,
   type NewAttribution,
   type Opportunity,
 } from '@crm/db';
@@ -49,6 +53,8 @@ export interface LeadResult {
   /** Attribution of the opportunity (the original one when the opportunity was reused). */
   attribution: Attribution | null;
   created: { contact: boolean; opportunity: boolean };
+  /** Set when the lead landed on an already-open opportunity (second form, new ad click). */
+  touch: LeadTouch | null;
   /** True when `attribution.externalLeadId` was already ingested (webhook redelivery). */
   duplicate: boolean;
 }
@@ -142,7 +148,8 @@ async function ingestLeadOnce(ctx: LeadCtx, input: LeadInput): Promise<LeadResul
         .select()
         .from(attributions)
         .where(and(eq(attributions.tenantId, tenantId), eq(attributions.opportunityId, open.id)));
-      return { contact, opportunity: open, attribution: attr ?? null, created: { contact: createdContact, opportunity: false }, duplicate: false };
+      const touch = await recordTouch(tx, open, input.attribution);
+      return { contact, opportunity: open, attribution: attr ?? null, created: { contact: createdContact, opportunity: false }, touch, duplicate: false };
     }
 
     const [opportunity] = await tx.insert(opportunities).values({ tenantId, contactId: contact.id, stage: 'NEW' }).returning();
@@ -151,7 +158,7 @@ async function ingestLeadOnce(ctx: LeadCtx, input: LeadInput): Promise<LeadResul
       .insert(attributions)
       .values({ ...input.attribution, tenantId, opportunityId: opportunity.id })
       .returning();
-    return { contact, opportunity, attribution: attribution ?? null, created: { contact: createdContact, opportunity: true }, duplicate: false };
+    return { contact, opportunity, attribution: attribution ?? null, created: { contact: createdContact, opportunity: true }, touch: null, duplicate: false };
   });
 
   if (ctx.realtime && !result.duplicate) {
@@ -175,8 +182,43 @@ async function findByExternalLead(
     .where(
       and(eq(attributions.tenantId, tenantId), eq(attributions.source, source), eq(attributions.externalLeadId, externalLeadId)),
     );
-  if (!row) return null;
-  return { ...row, created: { contact: false, opportunity: false }, duplicate: true };
+  if (row) return { ...row, created: { contact: false, opportunity: false }, touch: null, duplicate: true };
+
+  // Redelivery of a lead that was recorded as a touch on an existing opportunity.
+  const [t] = await tx
+    .select({ touch: leadTouches, opportunity: opportunities, contact: contacts })
+    .from(leadTouches)
+    .innerJoin(opportunities, and(eq(opportunities.tenantId, leadTouches.tenantId), eq(opportunities.id, leadTouches.opportunityId)))
+    .innerJoin(contacts, and(eq(contacts.tenantId, leadTouches.tenantId), eq(contacts.id, leadTouches.contactId)))
+    .where(and(eq(leadTouches.tenantId, tenantId), eq(leadTouches.source, source), eq(leadTouches.externalLeadId, externalLeadId)));
+  if (!t) return null;
+  const [attribution] = await tx
+    .select()
+    .from(attributions)
+    .where(and(eq(attributions.tenantId, tenantId), eq(attributions.opportunityId, t.opportunity.id)));
+  return { contact: t.contact, opportunity: t.opportunity, attribution: attribution ?? null, created: { contact: false, opportunity: false }, touch: t.touch, duplicate: true };
+}
+
+/**
+ * Second entry on an open opportunity: kept beside the immutable attribution. The touch's
+ * contact is always the opportunity's own (composite FK lead_touches_opportunity_contact_fk).
+ */
+async function recordTouch(tx: DbOrTx, open: Opportunity, attribution: AttributionInput): Promise<LeadTouch | null> {
+  if (attribution.source === 'organic') return null;
+  const { source, externalLeadId, raw, ...fields } = attribution;
+  const ids = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== null && v !== undefined));
+  const [touch] = await tx
+    .insert(leadTouches)
+    .values({
+      tenantId: open.tenantId,
+      opportunityId: open.id,
+      contactId: open.contactId,
+      source,
+      externalLeadId: externalLeadId ?? null,
+      raw: { ...ids, ...(raw && typeof raw === 'object' ? { meta: raw } : {}) },
+    })
+    .returning();
+  return touch ?? null;
 }
 
 /** Fills empty fields only; upgrades consent but never downgrades it; never touches opt-out. */

@@ -15,7 +15,7 @@ import { webhookRoutes } from './webhooks.js';
 export const API_PREFIX = '/v1';
 
 export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app, { deps }) => {
-  const ctx: ServiceCtx = { db: deps.db, publisher: deps.publisher, realtime: app.realtime };
+  const ctx: ServiceCtx = { db: deps.db, publisher: deps.publisher, outbox: app.outbox, realtime: app.realtime };
 
   await app.register(
     async (v1) => {

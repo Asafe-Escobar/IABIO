@@ -1,6 +1,7 @@
 import { and, arrayContains, contacts, count, desc, eq, ilike, or, sql, type Contact } from '@crm/db';
 import { conflict, notFound } from '../errors.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
+import { logAccess, type AccessClient } from './access-logs.js';
 import type { ServiceCtx } from './context.js';
 import { ingestLead, normalizePhoneOrThrow, type LeadResult } from './leads.js';
 
@@ -99,13 +100,17 @@ export async function updateContact(ctx: ServiceCtx, tenantId: string, id: strin
 }
 
 /** LGPD: deletion at the data subject's request. Cascades to opportunities, conversations, messages. */
-export async function deleteContact(ctx: ServiceCtx, tenantId: string, id: string): Promise<void> {
+export async function deleteContact(ctx: ServiceCtx, tenantId: string, id: string, client: AccessClient): Promise<void> {
   try {
-    const deleted = await ctx.db
-      .delete(contacts)
-      .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id)))
-      .returning({ id: contacts.id });
-    if (deleted.length === 0) throw notFound('Contato');
+    await ctx.db.transaction(async (tx) => {
+      const deleted = await tx
+        .delete(contacts)
+        .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id)))
+        .returning({ id: contacts.id });
+      if (deleted.length === 0) throw notFound('Contato');
+      // The audit row has no FK to the contact: it survives the erasure it records.
+      await logAccess(tx, tenantId, client, 'delete', 'contact', id);
+    });
   } catch (err) {
     if (pgErrorCode(err) === PG.foreignKeyViolation) throw conflict('Contato possui registros vinculados que impedem a exclusão');
     throw err;

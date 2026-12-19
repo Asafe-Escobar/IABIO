@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { contactDto, idParam, opportunityDto, page, pagination } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
 import { createContact, deleteContact, getContact, listContacts, updateContact } from '../services/contacts.js';
-import { authErrors, bearer } from './common.js';
+import { logAccess } from '../services/access-logs.js';
+import { accessClient, authErrors, bearer } from './common.js';
 
 const tags = z.array(z.string().trim().min(1).max(40)).max(30);
 
@@ -49,7 +50,11 @@ export const contactRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (
   app.get(
     '/contacts/:id',
     { preHandler: app.authenticate, schema: { ...meta, params: idParam, response: { 200: contactDto, ...authErrors } } },
-    async (req) => getContact(ctx, req.user.tenantId, req.params.id),
+    async (req) => {
+      const contact = await getContact(ctx, req.user.tenantId, req.params.id);
+      await logAccess(ctx.db, req.user.tenantId, accessClient(req), 'view', 'contact', contact.id);
+      return contact;
+    },
   );
 
   app.patch(
@@ -82,7 +87,7 @@ export const contactRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (
       schema: { ...meta, description: 'Exclusão a pedido do titular (LGPD).', params: idParam, response: { 204: z.null(), ...authErrors } },
     },
     async (req, reply) => {
-      await deleteContact(ctx, req.user.tenantId, req.params.id);
+      await deleteContact(ctx, req.user.tenantId, req.params.id, accessClient(req));
       req.log.info({ contactId: req.params.id, userId: req.user.id }, 'contact deleted (LGPD)');
       return reply.status(204).send(null);
     },
