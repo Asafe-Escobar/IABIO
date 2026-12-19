@@ -52,15 +52,20 @@ export function totpCode(secret: string, atMs = Date.now()): string {
   return bin.toString().padStart(6, '0');
 }
 
-/** Accepts the current step and one step either side (clock drift). */
-export function verifyTotp(secret: string, code: string, atMs = Date.now()): boolean {
-  if (!/^\d{6}$/.test(code)) return false;
-  let ok = false;
+/**
+ * Accepts the current step and one step either side (clock drift), but only a step after
+ * `lastStep` (a code is never accepted twice). Returns the accepted step, or null.
+ */
+export function verifyTotp(secret: string, code: string, atMs = Date.now(), lastStep: number | null = null): number | null {
+  if (!/^\d{6}$/.test(code)) return null;
+  const now = Math.floor(atMs / 1000 / STEP_SECONDS);
+  let accepted: number | null = null;
   for (const d of [-1, 0, 1]) {
-    const expected = Buffer.from(totpCode(secret, atMs + d * STEP_SECONDS * 1000));
-    if (timingSafeEqual(expected, Buffer.from(code))) ok = true;
+    const step = now + d;
+    const expected = Buffer.from(totpCode(secret, step * STEP_SECONDS * 1000));
+    if (timingSafeEqual(expected, Buffer.from(code)) && (lastStep === null || step > lastStep)) accepted = step;
   }
-  return ok;
+  return accepted;
 }
 
 export function otpauthUrl(secret: string, account: string, issuer = 'IABIO'): string {

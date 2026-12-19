@@ -29,8 +29,12 @@ describe('super admin login (TOTP mandatory, password change on first access)', 
 
     const bad = await env.app.inject({ method: 'POST', url: '/v1/auth/totp', payload: { challengeToken: first.json().challengeToken, code: '000000' } });
     expect(bad.statusCode).toBe(401);
-    const ok = await env.app.inject({ method: 'POST', url: '/v1/auth/totp', payload: { challengeToken: first.json().challengeToken, code: totpCode(secret) } });
+    const code = totpCode(secret);
+    const ok = await env.app.inject({ method: 'POST', url: '/v1/auth/totp', payload: { challengeToken: first.json().challengeToken, code } });
     expect(ok.statusCode).toBe(200);
+    // the same code is never accepted twice (even within its 30 s window)
+    const again = await env.app.inject({ method: 'POST', url: '/v1/auth/totp', payload: { challengeToken: first.json().challengeToken, code } });
+    expect(again.statusCode).toBe(401);
     expect(ok.json().user).toMatchObject({ kind: 'platform_admin', mustChangePassword: true, activeTenant: null, role: null });
     platformToken = ok.json().accessToken;
 

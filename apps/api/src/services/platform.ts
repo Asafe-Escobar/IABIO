@@ -15,7 +15,9 @@ import {
   gte,
   hashPassword,
   isNull,
+  lt,
   messages,
+  or,
   platformAdmins,
   sql,
   tenants,
@@ -66,13 +68,16 @@ export async function finishTotp(db: DbOrTx, keys: EncryptionKey[], adminId: str
   const [admin] = await db.select().from(platformAdmins).where(eq(platformAdmins.id, adminId));
   if (!admin?.active || !admin.totpSecret) throw unauthorized('Código inválido');
   const secret = decryptSecrets(admin.totpSecret, totpAad(admin.id), keys).totp;
-  if (!secret || !verifyTotp(secret, code)) throw unauthorized('Código inválido');
+  const step = secret ? verifyTotp(secret, code, Date.now(), admin.totpLastStep) : null;
+  if (step === null) throw unauthorized('Código inválido');
+  // Conditional update: two concurrent logins with the same code cannot both pass.
   const [row] = await db
     .update(platformAdmins)
-    .set({ ...(admin.totpEnabledAt ? {} : { totpEnabledAt: sql`now()` }), lastLoginAt: sql`now()`, updatedAt: sql`now()` })
-    .where(eq(platformAdmins.id, admin.id))
+    .set({ ...(admin.totpEnabledAt ? {} : { totpEnabledAt: sql`now()` }), totpLastStep: step, lastLoginAt: sql`now()`, updatedAt: sql`now()` })
+    .where(and(eq(platformAdmins.id, admin.id), or(isNull(platformAdmins.totpLastStep), lt(platformAdmins.totpLastStep, step))))
     .returning();
-  return row!;
+  if (!row) throw unauthorized('Código inválido');
+  return row;
 }
 
 export async function getPlatformAdmin(db: DbOrTx, id: string) {

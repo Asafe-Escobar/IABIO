@@ -26,6 +26,18 @@ export const LOGIN_LIMITS = {
 const TOTP_LIMIT = { max: 10, timeWindow: 15 * 60_000 };
 const CHALLENGE_TTL = '5m';
 
+/** Admin behind a challenge token (rate limit per admin, not only per IP); '' if unreadable. */
+function challengeSubject(decode: (t: string) => unknown, body: unknown): string {
+  const token = (body as { challengeToken?: unknown } | undefined)?.challengeToken;
+  if (typeof token !== 'string') return '';
+  try {
+    const sub = (decode(token) as { sub?: unknown } | null)?.sub;
+    return typeof sub === 'string' ? sub : '';
+  } catch {
+    return '';
+  }
+}
+
 const emailKey = (body: unknown) => {
   const email = (body as { email?: unknown } | undefined)?.email;
   return typeof email === 'string' ? email.trim().toLowerCase() : '';
@@ -109,7 +121,10 @@ export const authRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; keys: Encrypti
   app.post(
     '/auth/totp',
     {
-      preHandler: app.rateLimit({ ...TOTP_LIMIT, keyGenerator: (req) => `totp-ip:${req.ip}` }),
+      preHandler: [
+        app.rateLimit({ ...TOTP_LIMIT, keyGenerator: (req) => `totp-ip:${req.ip}` }),
+        app.rateLimit({ ...TOTP_LIMIT, keyGenerator: (req) => `totp-admin:${challengeSubject((t) => app.jwt.decode(t), req.body)}` }),
+      ],
       schema: {
         tags,
         description: 'Segundo fator do super admin: código de 6 dígitos do app autenticador. O primeiro código válido ativa o TOTP.',

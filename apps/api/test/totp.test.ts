@@ -13,8 +13,12 @@ describe('TOTP (RFC 6238)', () => {
     const s = newTotpSecret();
     expect(base32Encode(base32Decode(s))).toBe(s);
     const now = 1_700_000_000_000;
-    expect(verifyTotp(s, totpCode(s, now - 30_000), now)).toBe(true);
-    expect(verifyTotp(s, totpCode(s, now - 90_000), now)).toBe(false);
-    expect(verifyTotp(s, 'abcdef', now)).toBe(false);
+    const step = Math.floor(now / 30_000);
+    expect(verifyTotp(s, totpCode(s, now - 30_000), now)).toBe(step - 1);
+    expect(verifyTotp(s, totpCode(s, now - 90_000), now)).toBeNull();
+    expect(verifyTotp(s, 'abcdef', now)).toBeNull();
+    // a code already used (step <= last accepted) is refused
+    expect(verifyTotp(s, totpCode(s, now), now, step)).toBeNull();
+    expect(verifyTotp(s, totpCode(s, now + 30_000), now, step)).toBe(step + 1);
   });
 });
