@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createLogger, EVENTS, QUEUES } from '@crm/shared';
-import { approve, FakeAgentApi, FakeAnthropic, FakeEmbedder, finalResponse, jsonResponse, makeContext, msg } from '@crm/agent-core/testing';
+import { approve, FakeAgentApi, FakeAnthropic, FakeEmbedder, finalResponse, jsonResponse, makeContext, msg, toolUseResponse } from '@crm/agent-core/testing';
 import {
   AGENT_TURN_JOB,
   agentTurnJobId,
@@ -78,7 +78,10 @@ describe('agent-worker jobs (message.received -> turn -> replies enqueued)', () 
 
     // 2. The turn answers and the replies go to the API (which enqueues on outbound-<instanceId>).
     client
-      .queueTurn(finalResponse({ messages: ['Oi! Sou a Ana, assistente virtual da Clínica Sorriso.', 'O clareamento sai por R$ 800 à vista.'] }))
+      .queueTurn(
+        toolUseResponse([{ name: 'search_knowledge', input: { query: 'preço clareamento' } }]),
+        finalResponse({ messages: ['Oi! Sou a Ana, assistente virtual da Clínica Sorriso.', 'O clareamento sai por R$ 800 à vista.'] }),
+      )
       .queueFast(approve());
     const out = await handleAgentTurn(deps, scheduled[0]!.data);
     expect(out.status).toBe('replied');
