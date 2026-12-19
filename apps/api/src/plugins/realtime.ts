@@ -1,0 +1,86 @@
+import fp from 'fastify-plugin';
+import { Server, type Socket } from 'socket.io';
+import type { AccessTokenClaims, AuthUser } from './auth.js';
+
+/**
+ * Events pushed to the panel over Socket.IO. Rooms: `tenant:<id>` (everyone in the tenant)
+ * and `user:<id>` (a single attendant). Payloads are the same DTOs the REST API returns.
+ */
+export const REALTIME_EVENTS = [
+  'contact.updated',
+  'opportunity.updated',
+  'conversation.updated',
+  'message.created',
+  'message.updated',
+  'handoff.created',
+  'handoff.accepted',
+  'qualification.updated',
+  'instance.updated',
+] as const;
+export type RealtimeEvent = (typeof REALTIME_EVENTS)[number];
+
+export interface RealtimeBus {
+  emitToTenant(tenantId: string, event: RealtimeEvent, payload: unknown): void;
+  emitToUser(userId: string, event: RealtimeEvent, payload: unknown): void;
+}
+
+export const tenantRoom = (tenantId: string) => `tenant:${tenantId}`;
+export const userRoom = (userId: string) => `user:${userId}`;
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    realtime: RealtimeBus;
+    io: Server;
+  }
+}
+
+interface SocketData {
+  user: AuthUser;
+}
+
+export const realtimePlugin = fp<{ corsOrigins: string[] }>(
+  async (app, opts) => {
+    const io = new Server<Record<string, never>, Record<string, (payload: unknown) => void>, Record<string, never>, SocketData>(
+      app.server,
+      {
+        path: '/socket.io',
+        serveClient: false,
+        cors: { origin: opts.corsOrigins.length ? opts.corsOrigins : false, credentials: true },
+      },
+    );
+
+    io.use((socket: Socket, next) => {
+      const raw: unknown = socket.handshake.auth?.['token'];
+      const token = typeof raw === 'string' ? raw.replace(/^Bearer /, '') : '';
+      try {
+        const claims = app.jwt.verify<AccessTokenClaims>(token);
+        socket.data.user = { id: claims.sub, tenantId: claims.tid, role: claims.role } satisfies AuthUser;
+        next();
+      } catch {
+        next(new Error('UNAUTHORIZED'));
+      }
+    });
+
+    io.on('connection', (socket) => {
+      const user = socket.data.user;
+      void socket.join([tenantRoom(user.tenantId), userRoom(user.id)]);
+    });
+
+    app.decorate('io', io);
+    app.decorate('realtime', {
+      emitToTenant: (tenantId, event, payload) => {
+        io.to(tenantRoom(tenantId)).emit(event, payload);
+      },
+      emitToUser: (userId, event, payload) => {
+        io.to(userRoom(userId)).emit(event, payload);
+      },
+    } satisfies RealtimeBus);
+
+    // Fastify owns the HTTP server and closes it; here we only drop sockets so close() doesn't hang.
+    app.addHook('preClose', async () => {
+      io.disconnectSockets(true);
+      io.engine.close();
+    });
+  },
+  { name: 'realtime', dependencies: ['auth'] },
+);

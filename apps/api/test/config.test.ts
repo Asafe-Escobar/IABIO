@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import { ConfigError, loadConfig } from '../src/config.js';
+
+const base = { DATABASE_URL: 'postgres://x/y', JWT_SECRET: 'dev', INTERNAL_API_TOKEN: 'dev' };
+const strong = 'x'.repeat(40);
+
+describe('loadConfig', () => {
+  it('applies defaults', () => {
+    const cfg = loadConfig(base);
+    expect(cfg.API_PORT).toBe(3001);
+    expect(cfg.NODE_ENV).toBe('development');
+    expect(cfg.REDIS_URL).toBe('redis://localhost:6379');
+    expect(cfg.CORS_ORIGINS).toEqual([]);
+    expect(cfg.META_APP_SECRET).toBeUndefined();
+  });
+
+  it('coerces port and treats empty strings as unset', () => {
+    const cfg = loadConfig({ ...base, API_PORT: '4000', META_APP_SECRET: '  ', CORS_ORIGINS: 'http://a.com, http://b.com' });
+    expect(cfg.API_PORT).toBe(4000);
+    expect(cfg.META_APP_SECRET).toBeUndefined();
+    expect(cfg.CORS_ORIGINS).toEqual(['http://a.com', 'http://b.com']);
+  });
+
+  it('fails listing every missing variable without echoing values', () => {
+    try {
+      loadConfig({ JWT_SECRET: 'super-secret-value' });
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(ConfigError);
+      const msg = (err as Error).message;
+      expect(msg).toContain('DATABASE_URL');
+      expect(msg).toContain('INTERNAL_API_TOKEN');
+      expect(msg).not.toContain('super-secret-value');
+    }
+  });
+
+  it('requires strong secrets in production', () => {
+    expect(() => loadConfig({ ...base, NODE_ENV: 'production' })).toThrow(/JWT_SECRET/);
+    expect(() => loadConfig({ ...base, NODE_ENV: 'production', JWT_SECRET: strong, INTERNAL_API_TOKEN: strong })).not.toThrow();
+  });
+
+  it('parses META_PAGE_TENANTS', () => {
+    const t = '6f1c1f4e-2b7a-4d43-9a43-0d7b8c1f2e3a';
+    expect(loadConfig({ ...base, META_PAGE_TENANTS: `123:${t}` }).META_PAGE_TENANTS.get('123')).toBe(t);
+    expect(() => loadConfig({ ...base, META_PAGE_TENANTS: '123:not-a-uuid' })).toThrow(/META_PAGE_TENANTS/);
+  });
+});

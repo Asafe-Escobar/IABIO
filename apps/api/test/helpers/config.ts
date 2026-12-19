@@ -1,0 +1,21 @@
+import { loadConfig, type Config } from '../../src/config.js';
+
+export const TEST_INTERNAL_TOKEN = 'test-internal-token-0123456789abcdef';
+export const TEST_JWT_SECRET = 'test-jwt-secret-0123456789abcdef0123';
+export const TEST_META_SECRET = 'test-meta-app-secret';
+export const TEST_META_VERIFY = 'test-meta-verify-token';
+export const TEST_GOOGLE_KEY = 'test-google-key';
+
+export function testConfig(overrides: Record<string, string> = {}): Config {
+  return loadConfig({
+    NODE_ENV: 'test',
+    DATABASE_URL: 'postgres://unused/test',
+    REDIS_URL: 'redis://unused:6379',
+    JWT_SECRET: TEST_JWT_SECRET,
+    INTERNAL_API_TOKEN: TEST_INTERNAL_TOKEN,
+    META_APP_SECRET: TEST_META_SECRET,
+    META_VERIFY_TOKEN: TEST_META_VERIFY,
+    GOOGLE_LEADFORM_KEY: TEST_GOOGLE_KEY,
+    ...overrides,
+  });
+}
