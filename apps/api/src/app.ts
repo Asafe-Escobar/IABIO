@@ -1,0 +1,135 @@
+import { randomUUID } from 'node:crypto';
+import fastifyCors from '@fastify/cors';
+import fastifyRateLimit from '@fastify/rate-limit';
+import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import type { Config } from './config.js';
+import type { Db } from './db.js';
+import { AppError, registerErrorHandling } from './errors.js';
+import { CENSOR, scrubPii } from '@crm/shared';
+import { createOutboxRelay } from './lib/outbox.js';
+import type { JobPublisher } from './lib/queue.js';
+import { and, eq, users } from '@crm/db';
+import { authPlugin, type UserLookup } from './plugins/auth.js';
+import { realtimePlugin } from './plugins/realtime.js';
+import { swaggerPlugin } from './plugins/swagger.js';
+import type { ConnectionTester } from './lib/connection-tests.js';
+import type { McpClient } from './lib/mcp-client.js';
+import type { SandboxRunner } from './services/playground.js';
+import { registerRoutes } from './routes/index.js';
+import { healthRoutes, type HealthCheck } from './routes/health.js';
+
+export interface AppDeps {
+  config: Config;
+  db: Db;
+  publisher: JobPublisher;
+  /** Extra readiness checks; `redis` comes from the publisher. */
+  healthChecks?: Record<string, HealthCheck>;
+  logger?: FastifyServerOptions['logger'];
+  /** Defaults to reading `users` from `db`. Tests without a database pass a stub. */
+  userLookup?: UserLookup;
+  /** Connector probes (tests stub the network). */
+  connectorProbes?: { tester?: ConnectionTester; mcp?: McpClient };
+  /** "Testar o agente" runner (tests stub agent-core). */
+  sandboxRunner?: SandboxRunner;
+}
+
+/** Current role of an active user of the token's tenant, or null. */
+export function createDbUserLookup(db: Db): UserLookup {
+  return async (u) => {
+    const [row] = await db
+      .select({ id: users.id, tenantId: users.tenantId, role: users.role, active: users.active })
+      .from(users)
+      .where(and(eq(users.tenantId, u.tenantId), eq(users.id, u.id)));
+    return row?.active ? { id: row.id, tenantId: row.tenantId, role: row.role } : null;
+  };
+}
+
+export type App = FastifyInstance;
+
+/** Paths pino must never print (LGPD §11 + secrets). */
+export const LOG_REDACT_PATHS = [
+  'req.headers.authorization',
+  'req.headers["x-internal-token"]',
+  'req.headers["x-hub-signature-256"]',
+  'req.headers.cookie',
+  '*.password',
+  '*.passwordHash',
+  '*.token',
+  '*.phone',
+  '*.phoneE164',
+  '*.email',
+  '*.text',
+  '*.apiKey',
+  '*.secrets',
+  '*.authorizationToken',
+  '*.accessToken',
+  '*.refreshToken',
+];
+
+/** Logger options. Overrides (tests) keep the PII scrubber: it cannot be turned off. */
+type LoggerOpts = Exclude<FastifyServerOptions['logger'], boolean | undefined>;
+
+export function loggerOptions(config: Config, override?: AppDeps['logger']): LoggerOpts | false {
+  if (override === false || (override === undefined && config.NODE_ENV === 'test')) return false;
+  const base: LoggerOpts = {
+    level: config.LOG_LEVEL,
+    redact: { paths: LOG_REDACT_PATHS, censor: CENSOR },
+    serializers: {
+      // Query strings may carry hub.verify_token and similar secrets: log only the path.
+      req: (req: { method?: string; url?: string; id?: string; raw?: { url?: string } }) => ({ id: req.id, method: req.method, path: (req.url ?? req.raw?.url ?? '').split('?')[0] }),
+    },
+  };
+  const extra: LoggerOpts = typeof override === 'object' && override ? override : {};
+  return {
+    ...base,
+    ...extra,
+    formatters: { ...extra.formatters, log: (obj: Record<string, unknown>) => scrubPii(obj) as Record<string, unknown> },
+  };
+}
+
+export async function buildApp(deps: AppDeps) {
+  const { config } = deps;
+
+  const app = Fastify({
+    logger: loggerOptions(config, deps.logger),
+    genReqId: (req) => {
+      const incoming = req.headers['x-request-id'];
+      return typeof incoming === 'string' && /^[\w-]{8,64}$/.test(incoming) ? incoming : randomUUID();
+    },
+    bodyLimit: 1_048_576,
+    trustProxy: config.TRUST_PROXY,
+  }).withTypeProvider<ZodTypeProvider>();
+
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+  registerErrorHandling(app);
+
+  // Per-route limits only (login); counters in memory per process.
+  await app.register(fastifyRateLimit, {
+    global: false,
+    errorResponseBuilder: (_req, ctx) =>
+      new AppError('RATE_LIMITED', `Muitas tentativas; tente novamente em ${Math.ceil(ctx.ttl / 1000)} s`),
+  });
+  await app.register(fastifyCors, { origin: config.CORS_ORIGINS.length ? config.CORS_ORIGINS : false, credentials: true });
+  await app.register(swaggerPlugin, { exposeUi: config.NODE_ENV !== 'production' });
+  await app.register(authPlugin, {
+    jwtSecret: config.JWT_SECRET,
+    jwtExpiresIn: config.JWT_EXPIRES_IN,
+    internalToken: config.INTERNAL_API_TOKEN,
+    userLookup: deps.userLookup ?? createDbUserLookup(deps.db),
+  });
+  await app.register(realtimePlugin, { corsOrigins: config.CORS_ORIGINS });
+
+  const outbox = createOutboxRelay({ db: deps.db, publisher: deps.publisher, log: app.log, intervalMs: config.OUTBOX_RELAY_INTERVAL_MS });
+  app.decorate('outbox', outbox);
+  app.addHook('onReady', async () => outbox.start());
+  app.addHook('onClose', async () => outbox.stop());
+
+  await app.register(healthRoutes, {
+    checks: { redis: () => deps.publisher.ping(), ...deps.healthChecks },
+  });
+  await app.register(registerRoutes, { deps });
+
+  return app;
+}

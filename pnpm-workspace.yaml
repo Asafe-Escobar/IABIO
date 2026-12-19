@@ -1,3 +1,10 @@
 packages:
   - "apps/*"
   - "packages/*"
+allowBuilds:
+  argon2: true
+  esbuild: true
+  msgpackr-extract: true
+minimumReleaseAgeExclude:
+  - bullmq@6.7.16
+  - "@anthropic-ai/sdk@1.23.0"

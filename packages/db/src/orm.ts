@@ -1,0 +1,40 @@
+/**
+ * Drizzle operators re-exported so consumers do not depend on drizzle-orm
+ * directly (a second copy of drizzle-orm breaks table types).
+ */
+export {
+  and,
+  or,
+  not,
+  eq,
+  ne,
+  gt,
+  gte,
+  lt,
+  lte,
+  inArray,
+  notInArray,
+  isNull,
+  isNotNull,
+  like,
+  ilike,
+  notIlike,
+  between,
+  exists,
+  notExists,
+  asc,
+  desc,
+  sql,
+  count,
+  countDistinct,
+  sum,
+  avg,
+  max,
+  min,
+  arrayContains,
+  arrayOverlaps,
+  cosineDistance,
+  l2Distance,
+  getTableColumns,
+} from 'drizzle-orm';
+export type { SQL, InferInsertModel, InferSelectModel } from 'drizzle-orm';
