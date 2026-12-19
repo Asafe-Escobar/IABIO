@@ -9,7 +9,7 @@
  * Nothing volatile goes into 1–3.
  */
 import type Anthropic from '@anthropic-ai/sdk';
-import type { ContextMessage, ConversationContext, ExampleHit } from './ports.js';
+import { messageText, type ContextMessage, type ConversationContext, type ExampleHit } from './ports.js';
 import type { AgentProfile } from './profile.js';
 import type { PromptSet } from './prompts/index.js';
 import { TOOL_DEFINITIONS } from './tools.js';
@@ -45,7 +45,7 @@ export function buildSystemBlocks(profile: AgentProfile, prompts: PromptSet, pla
 }
 
 function leadContent(m: ContextMessage, includeImage: boolean): ContentBlock[] {
-  const text = m.text?.trim() ?? '';
+  const text = messageText(m);
   switch (m.type) {
     case 'text':
       return [{ type: 'text', text: text || '(mensagem vazia)' }];
@@ -89,7 +89,7 @@ export function buildHistory(ctx: ConversationContext, includeImages = false): M
   msgs.forEach((m, i) => {
     if (m.direction === 'inbound') {
       out.push({ role: 'user', content: leadContent(m, includeImages && i >= burstStart) });
-    } else if (m.author !== 'system' && m.text?.trim()) {
+    } else if (m.text?.trim()) {
       const text = m.author === 'human' ? `[atendente humano] ${m.text.trim()}` : m.text.trim();
       out.push({ role: 'assistant', content: [{ type: 'text', text }] });
     }

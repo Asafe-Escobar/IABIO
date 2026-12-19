@@ -11,7 +11,7 @@ import { buildTurnRequest, MAX_AI_TURNS } from './context.js';
 import type { Embedder } from './embedder.js';
 import { addUsage, costUsd, emptyUsage, FALLBACK_BETA, FAST_MODEL, TURN_MODEL, usageFrom, type TokenUsage } from './models.js';
 import { deterministicReview, turnOutputFormat, type TurnOutput } from './output.js';
-import type { AgentApi, ContextMessage, ConversationContext, ExampleHit } from './ports.js';
+import { messageText, type AgentApi, type ContextMessage, type ConversationContext, type ExampleHit } from './ports.js';
 import { parseAgentProfile } from './profile.js';
 import { getPrompts, selectPromptVersion } from './prompts/index.js';
 import { reviewDraft } from './reviewer.js';
@@ -98,7 +98,7 @@ function recentAiTexts(messages: readonly ContextMessage[], n = 5): string[] {
 
 async function findExamples(deps: TurnDeps, ctx: ConversationContext): Promise<ExampleHit[]> {
   const text = latestLeadBurst(ctx.messages)
-    .map((m) => m.text?.trim())
+    .map((m) => messageText(m))
     .filter(Boolean)
     .join('\n');
   if (!text) return [];
@@ -275,7 +275,7 @@ export async function runTurn(deps: TurnDeps, ctx: ConversationContext): Promise
         draft: draft.output,
         knowledge: state.knowledgeHits,
         recentAiMessages: recentAi,
-        leadMessages: burst.map((m) => m.text?.trim() ?? `[${m.type}]`),
+        leadMessages: burst.map((m) => messageText(m) || `[${m.type}]`),
         firstReply,
       });
       account(review.model, review.usage);

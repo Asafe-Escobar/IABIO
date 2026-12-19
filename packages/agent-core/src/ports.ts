@@ -10,13 +10,20 @@ const id = z.string().min(1);
 export const contextMessageSchema = z.object({
   id,
   direction: z.enum(['inbound', 'outbound']),
-  author: z.enum(['lead', 'ai', 'human', 'system']).nullish(),
+  author: z.enum(['lead', 'ai', 'human']).nullish(),
   type: z.enum(MESSAGE_TYPES).catch('text'),
   text: z.string().nullish(),
+  /** Audio transcription (filled by the media pipeline); preferred over `text` for audio. */
+  transcription: z.string().nullish(),
   mediaUrl: z.string().nullish(),
+  waMessageId: z.string().nullish(),
   createdAt: z.string(),
 });
 export type ContextMessage = z.infer<typeof contextMessageSchema>;
+
+/** What the model should read for a message: transcription for audio, text otherwise. */
+export const messageText = (m: Pick<ContextMessage, 'text' | 'transcription'>): string =>
+  (m.transcription?.trim() || m.text?.trim() || '');
 
 const fact = z.object({ key: z.string(), value: z.string(), confidence: z.number().min(0).max(1).catch(0.5) });
 const qualification = z.object({ field: z.string(), value: z.string(), confidence: z.number().min(0).max(1).catch(0.5) });

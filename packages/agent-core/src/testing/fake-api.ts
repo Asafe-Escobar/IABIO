@@ -33,6 +33,7 @@ export function msg(
     type: 'text',
     text,
     mediaUrl: null,
+    waMessageId: direction === 'inbound' ? `wa_${id}` : null,
     createdAt: '2026-12-18T12:00:00.000Z',
     ...extra,
   };

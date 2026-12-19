@@ -11,6 +11,7 @@ import {
   LeadOptedOutError,
   type AgentApi,
   type AgentRunRecord,
+  type ContextMessage,
   type ConversationContext,
 } from './ports.js';
 import { extractLeadMemory, messagesToSummarize, RECENT_MESSAGES, summarizeConversation } from './memory.js';
@@ -21,8 +22,8 @@ import { DEFAULT_MODEL_SETTINGS, runTurn, type AgentModelSettings, type TurnDeps
 export interface ProcessTurnInput {
   tenantId: string;
   conversationId: string;
-  /** Internal id of the inbound message that triggered the turn. */
-  triggerMessageId: string;
+  /** WhatsApp id of the inbound message that triggered the turn (`message.received`). */
+  waMessageId: string;
 }
 
 export interface ProcessTurnOutcome {
@@ -35,14 +36,20 @@ export interface ProcessTurnOutcome {
 }
 
 /** dedupeKey for the replies of a turn: a retried job never sends twice. */
-export const replyDedupeKey = (triggerMessageId: string) => `turn__${triggerMessageId}`;
+export const replyDedupeKey = (waMessageId: string) => `turn__${waMessageId}`;
 
-function runRecord(ctx: ConversationContext, input: ProcessTurnInput, turn: TurnResult, status: AgentRunRecord['status'], error?: string): AgentRunRecord {
+function runRecord(
+  ctx: ConversationContext,
+  input: ProcessTurnInput,
+  trigger: ContextMessage,
+  turn: TurnResult,
+  status: AgentRunRecord['status'],
+): AgentRunRecord {
   return {
     tenantId: input.tenantId,
     conversationId: input.conversationId,
     opportunityId: ctx.opportunity.id,
-    triggerMessageId: input.triggerMessageId,
+    triggerMessageId: trigger.id,
     status,
     promptVersion: turn.promptVersion,
     brainVersion: ctx.brain.version ?? null,
@@ -59,7 +66,6 @@ function runRecord(ctx: ConversationContext, input: ProcessTurnInput, turn: Turn
     ...(turn.reviewerReason ? { reviewerReason: turn.reviewerReason } : {}),
     attempts: Math.max(1, turn.attempts),
     ...(turn.thinking ? { thinking: turn.thinking } : {}),
-    ...(error ? { error } : {}),
   };
 }
 
@@ -67,7 +73,8 @@ export async function processTurn(deps: TurnDeps, input: ProcessTurnInput): Prom
   const ctx = await deps.api.getContext(input.tenantId, input.conversationId);
   if (ctx.conversation.status !== 'ai') return { status: 'skipped', skipReason: `conversation is ${ctx.conversation.status}` };
   // Debounce: a newer lead message has its own job, which will answer the whole burst.
-  if (ctx.latestInboundMessageId && ctx.latestInboundMessageId !== input.triggerMessageId) {
+  const trigger = [...ctx.messages].reverse().find((m) => m.direction === 'inbound');
+  if (!trigger || trigger.waMessageId !== input.waMessageId || (ctx.latestInboundMessageId && ctx.latestInboundMessageId !== trigger.id)) {
     return { status: 'skipped', skipReason: 'superseded by a newer lead message' };
   }
 
@@ -79,13 +86,13 @@ export async function processTurn(deps: TurnDeps, input: ProcessTurnInput): Prom
     try {
       const sent = await deps.api.sendReplies(input.tenantId, input.conversationId, {
         messages: turn.replies,
-        dedupeKey: replyDedupeKey(input.triggerMessageId),
+        dedupeKey: replyDedupeKey(input.waMessageId),
       });
       messageIds = sent.messageIds;
     } catch (err) {
       if (err instanceof ConversationNotWithAiError || err instanceof LeadOptedOutError) {
         const reason = err instanceof ConversationNotWithAiError ? 'conversation left the AI during the turn' : 'lead opted out';
-        const run = await deps.api.recordAgentRun(runRecord(ctx, input, turn, 'skipped'));
+        const run = await deps.api.recordAgentRun(runRecord(ctx, input, trigger, turn, 'skipped'));
         return { status: 'skipped', skipReason: reason, agentRunId: run.id };
       }
       throw err;
@@ -101,12 +108,12 @@ export async function processTurn(deps: TurnDeps, input: ProcessTurnInput): Prom
     });
   }
 
-  const run = await deps.api.recordAgentRun(runRecord(ctx, input, turn, turn.status));
+  const run = await deps.api.recordAgentRun(runRecord(ctx, input, trigger, turn, turn.status));
   return {
     status: turn.status,
     agentRunId: run.id,
     messageIds,
-    memory: { contactId: ctx.contact.id, opportunityId: ctx.opportunity.id, upToMessageId: input.triggerMessageId },
+    memory: { contactId: ctx.contact.id, opportunityId: ctx.opportunity.id, upToMessageId: trigger.id },
   };
 }
 

@@ -7,7 +7,7 @@ import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import type { ClaudeClient } from './client.js';
 import { usageFrom, type TokenUsage } from './models.js';
-import type { ContextMessage, MemoryFact } from './ports.js';
+import { messageText, type ContextMessage, type MemoryFact } from './ports.js';
 import type { AgentProfile } from './profile.js';
 import type { PromptSet } from './prompts/index.js';
 
@@ -33,11 +33,11 @@ const summaryFormat = zodOutputFormat(summarySchema);
 
 export function transcript(messages: readonly ContextMessage[]): string {
   return messages
-    .filter((m) => m.text?.trim())
+    .filter((m) => messageText(m))
     .map((m) => {
       const who = m.direction === 'inbound' ? 'Lead' : m.author === 'human' ? 'Atendente' : 'Assistente';
       const kind = m.type === 'audio' ? ' (áudio)' : m.type === 'image' ? ' (imagem)' : '';
-      return `${who}${kind}: ${m.text!.trim()}`;
+      return `${who}${kind}: ${messageText(m)}`;
     })
     .join('\n');
 }

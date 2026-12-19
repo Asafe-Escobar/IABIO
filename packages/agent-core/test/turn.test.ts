@@ -241,14 +241,14 @@ describe('processTurn (message.received -> turn -> enqueued replies)', () => {
     const { client, api, deps } = setup();
     client.queueTurn(finalResponse({ messages: ['Oi Maria! Sou a Ana, assistente virtual da Clínica Sorriso.', 'Me conta o que você procura?'] })).queueFast(approve());
 
-    const out = await processTurn(deps, { tenantId: api.context.tenant.id, conversationId: api.context.conversation.id, triggerMessageId: 'm1' });
+    const out = await processTurn(deps, { tenantId: api.context.tenant.id, conversationId: api.context.conversation.id, waMessageId: 'wa_m1' });
 
     expect(out.status).toBe('replied');
     expect(api.sent).toEqual([
       {
         conversationId: api.context.conversation.id,
         messages: ['Oi Maria! Sou a Ana, assistente virtual da Clínica Sorriso.', 'Me conta o que você procura?'],
-        dedupeKey: replyDedupeKey('m1'),
+        dedupeKey: replyDedupeKey('wa_m1'),
       },
     ]);
     expect(api.runs).toHaveLength(1);
@@ -260,7 +260,7 @@ describe('processTurn (message.received -> turn -> enqueued replies)', () => {
   it('skips when a newer lead message arrived (debounce)', async () => {
     const ctx = makeContext({ messages: [msg('m1', 'inbound', 'oi'), msg('m2', 'inbound', 'tudo bem?')] });
     const { client, api, deps } = setup(ctx);
-    const out = await processTurn(deps, { tenantId: ctx.tenant.id, conversationId: ctx.conversation.id, triggerMessageId: 'm1' });
+    const out = await processTurn(deps, { tenantId: ctx.tenant.id, conversationId: ctx.conversation.id, waMessageId: 'wa_m1' });
     expect(out).toMatchObject({ status: 'skipped' });
     expect(client.betaRequests).toHaveLength(0);
     expect(api.sent).toHaveLength(0);
@@ -268,7 +268,7 @@ describe('processTurn (message.received -> turn -> enqueued replies)', () => {
 
   it('skips when the conversation is with a human', async () => {
     const { client, deps, api } = setup(makeContext({ conversation: { status: 'human' } }));
-    const out = await processTurn(deps, { tenantId: api.context.tenant.id, conversationId: api.context.conversation.id, triggerMessageId: 'm1' });
+    const out = await processTurn(deps, { tenantId: api.context.tenant.id, conversationId: api.context.conversation.id, waMessageId: 'wa_m1' });
     expect(out.status).toBe('skipped');
     expect(client.betaRequests).toHaveLength(0);
   });
@@ -281,7 +281,7 @@ describe('processTurn (message.received -> turn -> enqueued replies)', () => {
         finalResponse({ messages: ['Poxa, sinto muito. Já chamo alguém do time.'] }),
       )
       .queueFast(approve());
-    const out = await processTurn(deps, { tenantId: api.context.tenant.id, conversationId: api.context.conversation.id, triggerMessageId: 'm1' });
+    const out = await processTurn(deps, { tenantId: api.context.tenant.id, conversationId: api.context.conversation.id, waMessageId: 'wa_m1' });
     expect(out.status).toBe('handoff');
     expect(api.sent).toHaveLength(1);
     expect(api.handoffs).toEqual([
@@ -299,7 +299,7 @@ describe('processTurn (message.received -> turn -> enqueued replies)', () => {
       api.context = { ...ctx, conversation: { ...ctx.conversation, status: 'human' } };
       return ctx;
     };
-    const out = await processTurn(deps, { tenantId: api.context.tenant.id, conversationId: api.context.conversation.id, triggerMessageId: 'm1' });
+    const out = await processTurn(deps, { tenantId: api.context.tenant.id, conversationId: api.context.conversation.id, waMessageId: 'wa_m1' });
     expect(out.status).toBe('skipped');
     expect(api.runs[0]!.status).toBe('skipped');
   });
