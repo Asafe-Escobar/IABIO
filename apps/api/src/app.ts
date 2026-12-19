@@ -15,6 +15,7 @@ import { realtimePlugin } from './plugins/realtime.js';
 import { swaggerPlugin } from './plugins/swagger.js';
 import type { ConnectionTester } from './lib/connection-tests.js';
 import type { McpClient } from './lib/mcp-client.js';
+import type { SandboxRunner } from './services/playground.js';
 import { registerRoutes } from './routes/index.js';
 import { healthRoutes, type HealthCheck } from './routes/health.js';
 
@@ -29,6 +30,8 @@ export interface AppDeps {
   userLookup?: UserLookup;
   /** Connector probes (tests stub the network). */
   connectorProbes?: { tester?: ConnectionTester; mcp?: McpClient };
+  /** "Testar o agente" runner (tests stub agent-core). */
+  sandboxRunner?: SandboxRunner;
 }
 
 /** Current role of an active user of the token's tenant, or null. */

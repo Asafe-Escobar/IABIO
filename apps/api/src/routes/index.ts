@@ -46,7 +46,7 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
       await v1.register(integrationRoutes, { config: deps.config, ctx, connectors });
       await v1.register(onboardingRoutes, { ctx });
       await v1.register(instanceRoutes, { ctx });
-      await v1.register(brainRoutes, { ctx });
+      await v1.register(brainRoutes, { ctx, playground: { connectors, platformVoyageKey: deps.config.VOYAGE_API_KEY, runner: deps.sandboxRunner } });
     },
     { prefix: API_PREFIX },
   );

@@ -41,13 +41,14 @@ import {
 } from '../services/brain.js';
 import { getContact } from '../services/contacts.js';
 import type { ServiceCtx } from '../services/context.js';
+import { runPlayground, type PlaygroundDeps } from '../services/playground.js';
 import { authErrors, bearer } from './common.js';
 
 const versionParam = z.object({ version: z.coerce.number().int().min(1) });
 const entryResult = z.object({ entry: brainEntryDto, brainVersion: z.number().int().nullable() });
 const memoryKey = z.string().regex(CONTACT_MEMORY_KEY_PATTERN, 'key: [a-z0-9_]{1,64}');
 
-export const brainRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app, { ctx }) => {
+export const brainRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; playground: PlaygroundDeps }> = async (app, { ctx, playground }) => {
   const meta = { tags: ['brain'], security: bearer };
   const managers = app.requireRole('admin', 'manager');
 
@@ -77,6 +78,41 @@ export const brainRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (ap
       },
     },
     async (req) => saveProfile(ctx, req.user.tenantId, req.user.id, req.body.profile, req.body.note),
+  );
+
+  app.post(
+    '/brain/playground',
+    {
+      preHandler: managers,
+      schema: {
+        ...meta,
+        description:
+          'Testar o agente: roda um turno real (prompt, ferramentas, revisor) sobre o histórico digitado. Não envia WhatsApp nem grava no CRM; handoff só é informado. A última mensagem precisa ser do lead.',
+        body: z.object({
+          history: z
+            .array(z.object({ role: z.enum(['lead', 'ai']), text: z.string().trim().min(1).max(4000) }))
+            .min(1)
+            .max(40)
+            .refine((h) => h.at(-1)?.role === 'lead', { message: 'a última mensagem precisa ser do lead' }),
+          profileVersion: z.number().int().min(1).optional(),
+        }),
+        response: {
+          200: z.object({
+            status: z.enum(['replied', 'handoff', 'skipped']),
+            skipReason: z.string().optional(),
+            replies: z.array(z.string()),
+            handoff: z.object({ reason: z.string(), summary: z.string() }).optional(),
+            reviewerVerdict: z.string(),
+            reviewerReason: z.string().optional(),
+            toolCalls: z.array(z.object({ name: z.string(), ok: z.boolean().optional(), latencyMs: z.number().optional() })),
+            costUsd: z.number(),
+            model: z.string(),
+          }),
+          ...authErrors,
+        },
+      },
+    },
+    async (req) => runPlayground(ctx, playground, req.user.tenantId, req.body),
   );
 
   app.get(

@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",
+    "@crm/agent-core": "workspace:*",
     "@crm/db": "workspace:*",
     "@crm/shared": "workspace:*",
     "@fastify/cors": "^11.4.3",
