@@ -20,7 +20,7 @@ e `apps/agent-worker` deve seguir estes pontos.
 ## Captação
 - Consentimento de formulário (`consent_contact`) só quando o formulário tiver campo explícito de consentimento.
 
-## Em andamento no Forja (schema)
+## Schema pronto (Forja), integração na API em andamento (Ponte)
 - `outbox_events`: publicar eventos pela outbox (hoje é após o commit; se o Redis falhar, o evento se perde).
 - `lead_touches`: registrar 2º lead numa oportunidade aberta.
-- `conversation_access_logs`: log de acesso LGPD no banco (hoje só no log pino).
+- `access_logs` (tabela genérica): log de acesso LGPD no banco (hoje só no log pino).
