@@ -5,9 +5,11 @@ import { authRoutes } from './auth.js';
 import { contactRoutes } from './contacts.js';
 import { conversationRoutes } from './conversations.js';
 import { handoffRoutes } from './handoffs.js';
+import { internalRoutes } from './internal.js';
 import { knowledgeRoutes } from './knowledge.js';
 import { opportunityRoutes } from './opportunities.js';
 import { userRoutes } from './users.js';
+import { webhookRoutes } from './webhooks.js';
 
 export const API_PREFIX = '/v1';
 
@@ -26,4 +28,6 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
     },
     { prefix: API_PREFIX },
   );
+  await app.register(internalRoutes, { ctx, prefix: '/internal' });
+  await app.register(webhookRoutes, { ctx, config: deps.config });
 };

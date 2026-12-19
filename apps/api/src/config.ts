@@ -69,7 +69,11 @@ export const configSchema = z
     META_APP_SECRET: optionalSecret,
     META_VERIFY_TOKEN: optionalSecret,
     META_PAGE_TENANTS: pageTenantMap,
+    /** Page access token for the Graph API (fetches the answers of a Meta lead form). */
+    META_PAGE_ACCESS_TOKEN: optionalSecret,
     GOOGLE_LEADFORM_KEY: optionalSecret,
+    /** Run the queue workers (lead forms) inside the API process. */
+    RUN_WORKERS: z.preprocess(emptyToUndefined, z.stringbool().default(true)),
     /**
      * Single-tenant phase only: tenant for webhooks when META_PAGE_TENANTS is empty.
      * Once the map has entries, unknown pages are dropped, never sent to this tenant.
