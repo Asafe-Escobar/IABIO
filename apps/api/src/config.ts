@@ -66,6 +66,10 @@ export const configSchema = z
     JWT_SECRET: z.string().min(1),
     JWT_EXPIRES_IN: z.string().default('12h'),
     INTERNAL_API_TOKEN: z.string().min(1),
+    /** WhatsApp gateway (separate service): base URL, our token there, and the secret of its webhooks (HMAC-SHA256). */
+    GATEWAY_URL: z.url(),
+    GATEWAY_API_TOKEN: z.string().min(16),
+    GATEWAY_WEBHOOK_SECRET: z.string().min(16),
     /** HMAC pepper for phone hashes in LGPD erasure records. Required everywhere (fail-fast). */
     PII_HASH_PEPPER: z.string().superRefine((v, ctx) => {
       try {
@@ -134,7 +138,7 @@ export const configSchema = z
         message: 'with META_APP_SECRET set, map pages to tenants or set DEFAULT_TENANT_ID (leads would be lost)',
       });
     }
-    for (const key of ['JWT_SECRET', 'INTERNAL_API_TOKEN'] as const) {
+    for (const key of ['JWT_SECRET', 'INTERNAL_API_TOKEN', 'GATEWAY_API_TOKEN', 'GATEWAY_WEBHOOK_SECRET'] as const) {
       const value = cfg[key];
       if (value.length < 32 || value === 'change-me') {
         ctx.addIssue({ code: 'custom', path: [key], message: 'must be at least 32 chars in production' });

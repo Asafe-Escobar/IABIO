@@ -90,6 +90,8 @@ export interface ToolRuntime {
   profile: AgentProfile;
   handoffThreshold: number;
   state: ToolState;
+  /** Handoff reasons turned off by the tenant. */
+  disabledHandoffs?: ReadonlySet<HandoffReason>;
 }
 
 export interface ToolOutcome {
@@ -123,7 +125,7 @@ export async function executeTool(rt: ToolRuntime, name: string, input: unknown)
       const useful = hits.filter((h) => h.similarity >= MIN_KNOWLEDGE_SIMILARITY);
       if (useful.length === 0) {
         rt.state.consecutiveKnowledgeGaps += 1;
-        if (rt.state.consecutiveKnowledgeGaps >= 2 && !rt.state.handoff) {
+        if (rt.state.consecutiveKnowledgeGaps >= 2 && !rt.state.handoff && !rt.disabledHandoffs?.has('knowledge_gap')) {
           rt.state.handoff = {
             reason: 'knowledge_gap',
             summary: `A base de conhecimento não respondeu: "${parsed.data.query}".`,
@@ -189,6 +191,13 @@ export async function executeTool(rt: ToolRuntime, name: string, input: unknown)
     case 'handoff_to_human': {
       const parsed = handoffInput.safeParse(input);
       if (!parsed.success) return invalid(parsed.error);
+      if (rt.disabledHandoffs?.has(parsed.data.reason)) {
+        return {
+          content:
+            'A empresa desativou a passagem para humano por esse motivo. Continue o atendimento você mesma, dentro das regras; se não souber algo, diga que vai verificar.',
+          isError: true,
+        };
+      }
       // Deferred to the end of the turn: the reply goes out first, then the API silences the AI.
       rt.state.handoff = parsed.data;
       return { content: 'Handoff registrado. Responda ao lead avisando que alguém do time vai continuar.', isError: false };

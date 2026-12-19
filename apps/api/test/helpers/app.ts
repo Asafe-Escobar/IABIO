@@ -6,6 +6,7 @@ import { createMemoryPublisher, type RecordedJob } from '../../src/lib/queue.js'
 import { REALTIME_PAYLOADS, type RealtimeEvent } from '../../src/plugins/realtime.js';
 import type { ServiceCtx } from '../../src/services/context.js';
 import { testConfig } from './config.js';
+import { createFakeGateway, type FakeGateway } from './gateway.js';
 
 export interface TestUser {
   id: string;
@@ -19,6 +20,8 @@ export interface TestEnv {
   app: App;
   db: TestDb['db'];
   jobs: RecordedJob[];
+  /** Fake WhatsApp gateway (sends land in gateway.sent). */
+  gateway: FakeGateway;
   emitted: { tenantId: string; event: RealtimeEvent; payload: unknown }[];
   ctx: ServiceCtx;
   tenantId: string;
@@ -34,7 +37,8 @@ let seq = 0;
 export async function createTestEnv(configOverrides: Record<string, string> = {}): Promise<TestEnv> {
   const tdb = await createSeededTestDb({ adminPassword: 'admin-password-123' });
   const publisher = createMemoryPublisher();
-  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, healthChecks: { db: async () => true } });
+  const gateway = createFakeGateway();
+  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, healthChecks: { db: async () => true } });
   await app.ready();
 
   // record realtime emissions without needing a socket client
@@ -66,6 +70,7 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
     app,
     db: tdb.db,
     jobs: publisher.jobs,
+    gateway,
     emitted,
     ctx: { db: tdb.db, publisher, outbox: app.outbox, realtime: app.realtime, piiHashPepper: testConfig(configOverrides).PII_HASH_PEPPER },
     tenantId: tdb.seed.tenantId,

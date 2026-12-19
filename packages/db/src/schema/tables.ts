@@ -136,12 +136,20 @@ export const users = pgTable('users', {
 // ---------------------------------------------------------------------------
 // WhatsApp (sections 3 and 5)
 // ---------------------------------------------------------------------------
-export interface DeviceIdentity {
-  /** Baileys `browser` tuple, fixed after pairing. */
-  browser: [string, string, string];
+/** Ramp snapshot from the gateway (cache for the screen). */
+export interface InstanceRampCache {
+  tier?: number;
+  maxNewConversationsPerDay?: number;
+  maxMessagesPerMinute?: number;
+  newConversationsToday?: number;
   [key: string]: unknown;
 }
 
+/**
+ * Light cache of the gateway's instances (docs/gateway-split.md). The gateway
+ * (own repo and database) owns numbers, sessions and the Number Guard; `id` is
+ * the gateway's instance id, filled from its API/webhooks.
+ */
 export const whatsappInstances = pgTable('whatsapp_instances', {
   id: id(),
   tenantId: tenantId(),
@@ -149,58 +157,27 @@ export const whatsappInstances = pgTable('whatsapp_instances', {
   /** E.164, null until paired. */
   phone: text('phone'),
   status: instanceStatusEnum('status').notNull().default('DISCONNECTED'),
-  connectedSince: tstz('connected_since'),
-  deviceIdentity: jsonb('device_identity').$type<DeviceIdentity>(),
-  throttleFactor: real('throttle_factor').notNull().default(1),
-  followupsPaused: boolean('followups_paused').notNull().default(false),
-  sendingPausedUntil: tstz('sending_paused_until'),
-  dailyNewConvoCount: integer('daily_new_convo_count').notNull().default(0),
-  /** Day (tenant timezone) that `daily_new_convo_count` refers to. */
-  dailyNewConvoDate: date('daily_new_convo_date', { mode: 'string' }),
-  proxyIp: text('proxy_ip'),
+  /** Number Guard summary from the gateway, e.g. ok | throttled | paused. */
+  healthStatus: text('health_status'),
+  ramp: jsonb('ramp').$type<InstanceRampCache>(),
+  /** 24 h counters from the gateway (sent, failed, inbound...). */
+  counters: jsonb('counters').$type<Record<string, number>>(),
+  lastEventAt: tstz('last_event_at'),
   ...timestamps(),
 }, (t) => [
   unique('whatsapp_instances_tenant_id_id_key').on(t.tenantId, t.id),
-  // A WhatsApp number is paired in one place only, across all tenants (session conflict = ban risk).
-  uniqueIndex('whatsapp_instances_phone_key').on(t.phone).where(sql`${t.phone} is not null`),
-  check('whatsapp_instances_throttle_range', sql`${t.throttleFactor} > 0 and ${t.throttleFactor} <= 1`),
 ]);
 
-export const whatsappSessions = pgTable('whatsapp_sessions', {
-  id: id(),
+/** Gateway webhooks already processed (idempotency by `eventId` = `id`). */
+export const gatewayWebhookEvents = pgTable('gateway_webhook_events', {
+  /** The gateway's `eventId`. */
+  id: uuid('id').primaryKey(),
   tenantId: tenantId(),
-  instanceId: uuid('instance_id').notNull(),
-  /** AES-256-GCM ciphertext of Baileys `creds` (base64). */
-  encryptedCreds: text('encrypted_creds').notNull(),
-  /** Map "<type>:<id>" → AES-256-GCM ciphertext of each Signal key. */
-  encryptedKeys: jsonb('encrypted_keys').$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
+  type: text('type').notNull(),
+  receivedAt: tstz('received_at').notNull().defaultNow(),
   ...timestamps(),
 }, (t) => [
-  uniqueIndex('whatsapp_sessions_instance_key').on(t.instanceId),
-  foreignKey({
-    name: 'whatsapp_sessions_instance_fk',
-    columns: [t.tenantId, t.instanceId],
-    foreignColumns: [whatsappInstances.tenantId, whatsappInstances.id],
-  }).onDelete('cascade'),
-]);
-
-export const instanceHealthEvents = pgTable('instance_health_events', {
-  id: id(),
-  tenantId: tenantId(),
-  instanceId: uuid('instance_id').notNull(),
-  signal: healthSignalEnum('signal').notNull(),
-  value: numeric('value', { precision: 12, scale: 4, mode: 'number' }),
-  threshold: numeric('threshold', { precision: 12, scale: 4, mode: 'number' }),
-  actionTaken: healthActionEnum('action_taken').notNull(),
-  details: jsonb('details').$type<Record<string, unknown>>(),
-  ...timestamps(),
-}, (t) => [
-  foreignKey({
-    name: 'instance_health_events_instance_fk',
-    columns: [t.tenantId, t.instanceId],
-    foreignColumns: [whatsappInstances.tenantId, whatsappInstances.id],
-  }).onDelete('cascade'),
-  index('instance_health_events_instance_idx').on(t.tenantId, t.instanceId, t.createdAt),
+  index('gateway_webhook_events_received_idx').on(t.receivedAt),
 ]);
 
 // ---------------------------------------------------------------------------
@@ -394,11 +371,6 @@ export const conversations = pgTable('conversations', {
     columns: [t.tenantId, t.contactId],
     foreignColumns: [contacts.tenantId, contacts.id],
   }).onDelete('cascade'),
-  foreignKey({
-    name: 'conversations_instance_fk',
-    columns: [t.tenantId, t.instanceId],
-    foreignColumns: [whatsappInstances.tenantId, whatsappInstances.id],
-  }),
   foreignKey({
     name: 'conversations_summarized_until_fk',
     columns: [t.tenantId, t.id, t.summarizedUntilMessageId],

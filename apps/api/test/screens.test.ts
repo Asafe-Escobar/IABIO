@@ -1,4 +1,4 @@
-import { instanceHealthEvents, opportunities, eq, whatsappInstances } from '@crm/db';
+import { opportunities, eq, whatsappInstances } from '@crm/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { recordInbound } from '../src/services/conversations.js';
 import { createHandoff } from '../src/services/handoffs.js';
@@ -10,31 +10,45 @@ const inbound = (from: string, id: string) => ({ instanceId: 'i', messageId: id,
 
 beforeAll(async () => {
   env = await createTestEnv();
-  await env.db.insert(whatsappInstances).values({
-    id: inst, tenantId: env.tenantId, label: 'Comercial 01', phone: '+5585999991020', status: 'CONNECTED',
-    connectedSince: new Date(Date.now() - 10 * 86_400_000), throttleFactor: 0.5,
-  });
+  await env.db.insert(whatsappInstances).values({ id: inst, tenantId: env.tenantId, label: 'Comercial 01', phone: '+5585999991020', status: 'CONNECTED' });
+  const base = {
+    tenantId: env.tenantId, phone: null, connectedSince: new Date(Date.now() - 10 * 86_400_000).toISOString(),
+    counters24h: { sent: 0, failed: 0, blocked: 0, inbound: 0 }, updatedAt: new Date().toISOString(),
+    ramp: { tier: 1, daysConnected: 10, maxNewConversationsPerDay: 20, maxMessagesPerMinute: 3, newConversationsToday: 4, routingThreshold: 0.6 },
+    signals: { throttleFactor: 0.5, followupsPaused: false, sendingPausedUntil: null },
+  };
+  env.gateway.instances = [
+    { ...base, id: inst, label: 'Comercial 01', status: 'CONNECTED', healthStatus: 'throttled' },
+    { ...base, id: '00000000-0000-4000-8000-0000000000a2', label: 'Reserva', status: 'DISCONNECTED', healthStatus: 'ok', connectedSince: null },
+  ];
 });
 afterAll(() => env.close());
 
 describe('data for the panel screens', () => {
-  it('Saúde dos números: ramp from shared rules, summary, Number Guard events, pause (admin)', async () => {
-    await env.db.insert(instanceHealthEvents).values({ tenantId: env.tenantId, instanceId: inst, signal: 'unanswered_rate', value: 0.34, threshold: 0.3, actionTaken: 'throttle' });
+  it('Saúde dos números: read from the gateway (cached), screen status, totals, Number Guard events, pause (admin)', async () => {
+    env.gateway.events = [
+      { id: '00000000-0000-4000-8000-0000000000f1', instanceId: inst, signal: 'unanswered_rate', action: 'throttle', value: 0.34, threshold: 0.3, details: null, createdAt: new Date().toISOString() },
+    ];
     const res = await env.app.inject({ url: '/v1/instances', headers: env.admin.auth });
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(body.items[0]).toMatchObject({ healthStatus: 'braked', label: 'Comercial 01', daysConnected: 10, recentAlerts: true, ramp: { tierIndex: 1, maxNewConversationsPerDay: 20, maxMessagesPerMinute: 3, throttleFactor: 0.5 } });
-    expect(body.summary).toMatchObject({ connected: 1, pausedByGuard90d: 0 });
+    expect(body.items[0]).toMatchObject({ healthStatus: 'braked', label: 'Comercial 01', daysConnected: 10, newConversationsToday: 4, recentAlerts: true, ramp: { tierIndex: 1, maxNewConversationsPerDay: 20, throttleFactor: 0.5 } });
+    expect(body.items[1]).toMatchObject({ healthStatus: 'reserve' });
+    expect(body.summary).toMatchObject({ connected: 1, reserves: 1, pausedByGuard90d: 0 });
     expect(body.summary.rampTiers).toHaveLength(4);
+
+    // gateway down: the cached copy is served
+    env.gateway.down = true;
+    expect((await env.app.inject({ url: '/v1/instances', headers: env.admin.auth })).statusCode).toBe(200);
+    env.gateway.down = false;
 
     const ev = (await env.app.inject({ url: '/v1/instances/events', headers: env.admin.auth })).json();
     expect(ev.items[0]).toMatchObject({ instanceLabel: 'Comercial 01', signal: 'unanswered_rate', actionTaken: 'throttle', value: 0.34 });
 
     const manager = await env.user('manager');
-    expect((await env.app.inject({ method: 'POST', url: `/v1/instances/${inst}/pause`, headers: manager.auth, payload: {} })).statusCode).toBe(403);
-    expect((await env.app.inject({ method: 'POST', url: `/v1/instances/${inst}/pause`, headers: env.admin.auth, payload: { minutes: 60 } })).statusCode).toBe(204);
-    const [row] = await env.db.select().from(whatsappInstances).where(eq(whatsappInstances.id, inst));
-    expect(row?.sendingPausedUntil).toBeInstanceOf(Date);
+    expect((await env.app.inject({ method: 'POST', url: `/v1/instances/${inst}/pause`, headers: manager.auth })).statusCode).toBe(403);
+    expect((await env.app.inject({ method: 'POST', url: `/v1/instances/${inst}/pause`, headers: env.admin.auth })).statusCode).toBe(204);
+    expect(env.gateway.pauses).toEqual([{ instanceId: inst, paused: true }]);
   });
 
   it('Pipeline: items embed contact, owner, attribution, summary; stats', async () => {

@@ -4,7 +4,7 @@
  *  - agent-turns / agent.turn            -> processTurn (one at a time per conversation)
  *  - memory / memory.extract             -> processMemory
  */
-import { canRunAgent, processLearning, processMemory, processOnboarding, processTurn, type AgentApi, type LearningApi } from '@crm/agent-core';
+import { canRunAgent, disabledHandoffReasons, processLearning, processMemory, processOnboarding, processTurn, type AgentApi, type LearningApi } from '@crm/agent-core';
 import {
   EVENTS,
   INBOUND_DEBOUNCE_MS,
@@ -103,6 +103,7 @@ export async function handleAgentTurn(deps: JobDeps, data: unknown) {
         embedder: runtime.embedder,
         settings: runtime.modelSettings,
         mcpServers: runtime.settings.mcpServers,
+        disabledHandoffs: disabledHandoffReasons(runtime.settings),
         ...(deps.now ? { now: deps.now } : {}),
       },
       job,

@@ -1,4 +1,6 @@
 import type { AttributionSource } from '@crm/shared';
+import { GATEWAY_QUEUES } from '../gateway/relay.js';
+import type { SendMessageRequest } from '../gateway/contract/index.js';
 import {
   and,
   contacts,
@@ -15,6 +17,7 @@ import {
   ne,
   opportunities,
   sql,
+  type Contact,
   type Conversation,
   type DbOrTx,
   type Message,
@@ -25,13 +28,11 @@ import {
   EVENT_QUEUE,
   MESSAGE_TYPES,
   isOptOutMessage,
-  outboundQueueName,
   type ConversationStatus,
   type DeliveryStatus,
   type InboundMessage,
   type MessageReceivedEvent,
   type MessageType,
-  type OutboundText,
 } from '@crm/shared';
 import { AppError, conflict, forbidden, notFound } from '../errors.js';
 import { addOutboxEvent } from '../lib/outbox.js';
@@ -274,17 +275,10 @@ export async function sendHumanMessage(
       })
       .returning();
     if (!message) throw new AppError('INTERNAL_ERROR', 'message insert failed');
-    const job: OutboundText & { messageId: string } = {
-      tenantId,
-      instanceId,
-      toPhone: contact.phoneE164,
-      text,
-      conversationId,
-      author: 'human',
-      dedupeKey: message.id,
-      messageId: message.id,
-    };
-    const outboxId = await addOutboxEvent(tx, { tenantId, queue: outboundQueueName(instanceId), name: 'outbound.text', payload: job, jobId: message.id });
+    const outboxId = await addOutboxEvent(
+      tx,
+      gatewaySendEvent({ tenantId, instanceId, contact, conversation, text, kind: 'human', crmMessageId: message.id }),
+    );
     await logAccess(tx, tenantId, client ?? { userId }, 'send_message', 'conversation', conversationId);
     return { message, outboxId };
   });
@@ -400,12 +394,14 @@ export async function recordInbound(
     }
 
     let optedOut = lead.contact.optedOut;
+    let optOutId: string | null = null;
     if (optOut && !optedOut && inserted) {
       await tx
         .update(contacts)
         .set({ optedOut: true, optedOutAt: sql`now()`, updatedAt: sql`now()` })
         .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, lead.contact.id)));
       optedOut = true;
+      optOutId = await addOutboxEvent(tx, gatewayOptOutEvent(tenantId, lead.contact.phoneE164));
     }
 
     // Wake the agent-worker (it debounces bursts): only for a new message of a conversation the
@@ -432,11 +428,11 @@ export async function recordInbound(
         jobId: safeJobId('msg', tenantId, msg.messageId),
       });
     }
-    return { conversation, message, created: !!inserted, optedOut, outboxId };
+    return { conversation, message, created: !!inserted, optedOut, outboxId, optOutId };
   });
 
   if (out.created) {
-    await ctx.outbox.flush([out.outboxId]);
+    await ctx.outbox.flush([out.outboxId, out.optOutId]);
     ctx.realtime.emitToTenant(tenantId, 'message.created', out.message);
     ctx.realtime.emitToTenant(tenantId, 'conversation.updated', out.conversation);
   }
@@ -553,3 +549,59 @@ export async function updateDelivery(
   ctx.realtime.emitToTenant(tenantId, 'message.updated', row);
   return row;
 }
+
+/**
+ * Gateway refused the send (409). Final refusals mark the message `blocked`; temporary ones only
+ * record why it waits (`raw.gatewayRejection`), the message stays `queued` and is retried.
+ */
+export async function noteRejection(
+  db: DbOrTx,
+  tenantId: string,
+  messageId: string,
+  rejection: { reason: string; retryAt?: string },
+  final: boolean,
+): Promise<Message | null> {
+  const [row] = await db
+    .update(messages)
+    .set({
+      ...(final ? { deliveryStatus: 'blocked' as const } : {}),
+      raw: sql`coalesce(${messages.raw}, '{}'::jsonb) || ${JSON.stringify({ gatewayRejection: rejection })}::jsonb`,
+      updatedAt: sql`now()`,
+    })
+    .where(and(eq(messages.tenantId, tenantId), eq(messages.id, messageId)))
+    .returning();
+  return row ?? null;
+}
+
+/** Outbox row that the relay delivers as POST /v1/messages to the gateway (see gateway/relay.ts). */
+export function gatewaySendEvent(i: {
+  tenantId: string;
+  instanceId: string | null;
+  contact: Pick<Contact, 'phoneE164' | 'optedOut' | 'consentContact'>;
+  conversation: Pick<Conversation, 'lastInboundAt'>;
+  text: string;
+  kind: SendMessageRequest['kind'];
+  crmMessageId: string;
+  replyToMessageId?: string | undefined;
+}) {
+  const payload: SendMessageRequest = {
+    ...(i.instanceId ? { instanceId: i.instanceId } : {}),
+    tenantId: i.tenantId,
+    toPhone: i.contact.phoneE164,
+    text: i.text,
+    kind: i.kind,
+    crmMessageId: i.crmMessageId,
+    ...(i.replyToMessageId ? { replyToMessageId: i.replyToMessageId } : {}),
+    contact: { optedOut: i.contact.optedOut, consentContact: i.contact.consentContact, hasReplied: !!i.conversation.lastInboundAt },
+  };
+  return { tenantId: i.tenantId, queue: GATEWAY_QUEUES.send, name: 'message.send', payload, jobId: i.crmMessageId };
+}
+
+/** Opt-out decided in the CRM (keyword, manual): the gateway blocks the number at once. */
+export const gatewayOptOutEvent = (tenantId: string, phone: string) => ({
+  tenantId,
+  queue: GATEWAY_QUEUES.optOut,
+  name: 'contact.opt-out',
+  payload: { tenantId, phone },
+  jobId: safeJobId('optout', tenantId, phone),
+});

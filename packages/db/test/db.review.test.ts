@@ -16,7 +16,6 @@ import {
   trackingCodes,
   users,
   whatsappInstances,
-  whatsappSessions,
 } from '../src/schema/index.js';
 import { seed } from '../src/seed.js';
 import { createTestDb, type TestDb } from '../src/testing.js';
@@ -98,12 +97,6 @@ describe('cross-tenant links are refused by composite FKs', () => {
     );
   });
 
-  it('whatsapp session of tenant B for an instance of tenant A', async () => {
-    const [inst] = await t.db.insert(whatsappInstances).values({ tenantId: A }).returning();
-    expect(
-      await pgError(t.db.insert(whatsappSessions).values({ tenantId: B, instanceId: inst!.id, encryptedCreds: 'c' })),
-    ).toMatch(/whatsapp_sessions_instance_fk/);
-  });
 });
 
 describe('attribution immutability', () => {
@@ -158,12 +151,6 @@ describe('uniqueness scopes', () => {
     await t.db.insert(trackingCodes).values({ tenantId: B, code: 'ABC123' });
   });
 
-  // Finding: the same WhatsApp number can be registered as an instance in two tenants
-  // (two gateways pairing the same number = session conflict / ban risk).
-  it('a WhatsApp number belongs to a single instance across all tenants', async () => {
-    await t.db.insert(whatsappInstances).values({ tenantId: A, phone: '+5511900001111' });
-    expect(await pgError(t.db.insert(whatsappInstances).values({ tenantId: B, phone: '+5511900001111' }))).toMatch(/phone/);
-  });
 
   it('users.email is unique globally and must be lower-case', async () => {
     expect(

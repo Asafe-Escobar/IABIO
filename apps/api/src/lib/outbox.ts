@@ -71,6 +71,18 @@ export interface OutboxRelayOptions {
 }
 
 export const OUTBOX_MAX_ATTEMPTS = 20;
+
+/**
+ * Thrown by a publisher when the target said "not now, try at `notBefore`" (gateway 409
+ * outside_hours / ramp_full / paused). The row stays pending with `payload.notBefore`, and the
+ * attempt is not counted: it is not a failure and must never make the event dead.
+ */
+export class RetryLaterError extends Error {
+  constructor(message: string, readonly notBefore: Date) {
+    super(message);
+  }
+}
+const notBeforeDue = sql`(${outboxEvents.payload}->>'notBefore' is null or (${outboxEvents.payload}->>'notBefore')::timestamptz <= now())`;
 /** Retry a row that failed n times after base * 2^(n-1) seconds (capped at 1 h) from its last attempt. */
 const retryDue = (baseSeconds: number) =>
   sql`(${outboxEvents.attempts} = 0 or ${outboxEvents.updatedAt} <= now() - make_interval(secs => least(${baseSeconds}::float8 * power(2, ${outboxEvents.attempts} - 1), 3600)))`;
@@ -97,6 +109,7 @@ export function createOutboxRelay(opts: OutboxRelayOptions): OutboxRelay {
             isNull(outboxEvents.publishedAt),
             lt(outboxEvents.attempts, OUTBOX_MAX_ATTEMPTS),
             due,
+            notBeforeDue,
             ids ? inArray(outboxEvents.id, ids) : undefined,
           ),
         )
@@ -107,7 +120,7 @@ export function createOutboxRelay(opts: OutboxRelayOptions): OutboxRelay {
       for (const row of rows) {
         try {
           await withTimeout(
-            opts.publisher.publish(row.queue, row.name, row.payload, { jobId: outboxJobId(row) }),
+            opts.publisher.publish(row.queue, row.name, row.payload, { jobId: outboxJobId(row), tx }),
             publishTimeoutMs,
             'outbox publish',
           );
@@ -118,6 +131,16 @@ export function createOutboxRelay(opts: OutboxRelayOptions): OutboxRelay {
           published++;
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
+          if (err instanceof RetryLaterError) {
+            await tx
+              .update(outboxEvents)
+              .set({
+                payload: sql`jsonb_set(${outboxEvents.payload}, '{notBefore}', to_jsonb(${err.notBefore.toISOString()}::text))`,
+                lastError: message.slice(0, 500),
+              })
+              .where(inArray(outboxEvents.id, [row.id]));
+            continue;
+          }
           await tx
             .update(outboxEvents)
             .set({ attempts: sql`${outboxEvents.attempts} + 1`, lastError: message.slice(0, 500) })

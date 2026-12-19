@@ -8,6 +8,7 @@
  * change and every test writes `access_logs` in the same transaction. Test errors
  * are our own messages, scrubbed of secret values before they are stored.
  */
+import { handoffTriggersOf } from './onboarding.js';
 import { randomUUID } from 'node:crypto';
 import {
   agentRuns,
@@ -516,7 +517,7 @@ export async function updateMcpTool(
 // ---------------------------------------------------------------------------
 export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, tenantId: string) {
   const [tenant] = await ctx.db
-    .select({ aiEnabled: tenants.aiEnabled, timezone: tenants.timezone })
+    .select({ aiEnabled: tenants.aiEnabled, timezone: tenants.timezone, handoffThreshold: tenants.handoffThreshold, agentConfig: tenants.agentConfig })
     .from(tenants)
     .where(eq(tenants.id, tenantId));
   if (!tenant) throw notFound('Tenant');
@@ -552,6 +553,9 @@ export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, ten
   const voyage = voyageRow ? INTEGRATION_CONFIG_SCHEMAS.voyage.parse(voyageRow.config) : null;
   return {
     aiEnabled: tenant.aiEnabled,
+    handoffThreshold: tenant.handoffThreshold,
+    /** Situations that trigger handoff_to_human besides the score (false = the agent must not hand off for it). */
+    handoffTriggers: handoffTriggersOf(tenant.agentConfig),
     anthropic: {
       keySource: anthropic.keySource,
       apiKey: anthropic.keySource === 'own' ? (anthropicSecrets.apiKey ?? null) : null,
