@@ -15,6 +15,7 @@ import { messageText, type AgentApi, type ContextMessage, type ConversationConte
 import { parseAgentProfile } from './profile.js';
 import { getPrompts, selectPromptVersion } from './prompts/index.js';
 import { reviewDraft } from './reviewer.js';
+import { buildMcpParts, MCP_BETA, type McpServerSetting } from './settings.js';
 import { executeTool, type ToolState } from './tools.js';
 
 /** AGENTS.md 7.1: at most 8 tool calls per turn. */
@@ -54,6 +55,8 @@ export interface TurnDeps {
   now?: () => Date;
   settings?: Partial<AgentModelSettings>;
   includeImages?: boolean;
+  /** Tenant MCP servers; only enabled tools are passed (allowlist). */
+  mcpServers?: readonly McpServerSetting[];
 }
 
 export interface ToolCallLog {
@@ -112,6 +115,39 @@ async function findExamples(deps: TurnDeps, ctx: ConversationContext): Promise<E
 
 type Draft = { ok: true; output: TurnOutput } | { ok: false; reason: string };
 
+const resultText = (content: Anthropic.Beta.BetaMCPToolResultBlock['content']): string =>
+  typeof content === 'string' ? content : content.map((c) => (c.type === 'text' ? c.text : '[imagem]')).join('\n');
+
+/**
+ * MCP calls run on Anthropic's side within the response: log them (they count toward the turn's
+ * tool budget), make read results a source for the price guard and the reviewer, and hand
+ * side-effect calls to the reviewer so the reply never confirms an action that failed.
+ */
+function recordMcpCalls(
+  content: readonly Anthropic.Beta.BetaContentBlock[],
+  modes: Map<string, Map<string, 'read' | 'action'>>,
+  toolCalls: ToolCallLog[],
+  state: ToolState,
+  actions: { tool: string; input: unknown; result: string; isError: boolean }[],
+) {
+  const uses = new Map<string, Anthropic.Beta.BetaMCPToolUseBlock>();
+  for (const b of content) {
+    if (b.type === 'mcp_tool_use') uses.set(b.id, b);
+    if (b.type === 'mcp_tool_result') {
+      const use = uses.get(b.tool_use_id);
+      if (!use) continue;
+      const tool = `${use.server_name}.${use.name}`;
+      const text = resultText(b.content);
+      toolCalls.push({ name: tool, ok: !b.is_error, latencyMs: 0 });
+      if (modes.get(use.server_name)?.get(use.name) === 'action') {
+        actions.push({ tool, input: use.input, result: text, isError: b.is_error });
+      } else if (!b.is_error) {
+        state.knowledgeHits.push({ id: use.id, title: tool, content: text.slice(0, 4000), similarity: 1 });
+      }
+    }
+  }
+}
+
 export async function runTurn(deps: TurnDeps, context: ConversationContext): Promise<TurnResult> {
   const started = Date.now();
   const settings = { ...DEFAULT_MODEL_SETTINGS, ...deps.settings };
@@ -164,7 +200,9 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
   }
 
   const examples = await findExamples(deps, ctx);
-  const request = buildTurnRequest({ ctx, profile, prompts, now, examples, includeImages: deps.includeImages ?? false });
+  const mcp = buildMcpParts(deps.mcpServers ?? []);
+  const connectedSystems = (deps.mcpServers ?? []).filter((s) => s.tools.length > 0).map((s) => ({ name: s.name, description: s.description ?? null }));
+  const request = buildTurnRequest({ ctx, profile, prompts, now, examples, connectedSystems, includeImages: deps.includeImages ?? false });
   if (!request) {
     return result({ status: 'skipped', skipReason: 'last message is not from the lead', replies: [], reviewerVerdict: 'skipped', attempts: 0 });
   }
@@ -186,6 +224,9 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
   // Append-only within the turn: every response is pushed back unchanged (thinking blocks included).
   const messages: BetaParam[] = [...request.messages];
   let modelCalls = 0;
+  const actions: { tool: string; input: unknown; result: string; isError: boolean }[] = [];
+  const betas = [...(settings.refusalFallback ? [FALLBACK_BETA] : []), ...(mcp ? [MCP_BETA] : [])];
+  const tools: Anthropic.Beta.BetaToolUnion[] = mcp ? [...request.tools, ...mcp.toolsets] : request.tools;
 
   const generate = async (): Promise<Draft> => {
     for (;;) {
@@ -193,17 +234,20 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
       const res = await deps.client.beta.messages.create({
         model: settings.turnModel,
         max_tokens: settings.maxTokens,
-        ...(settings.refusalFallback ? { betas: [FALLBACK_BETA], fallbacks: 'default' as const } : {}),
+        ...(betas.length ? { betas } : {}),
+        ...(settings.refusalFallback ? { fallbacks: 'default' as const } : {}),
+        ...(mcp ? { mcp_servers: mcp.servers } : {}),
         thinking: { type: 'adaptive', display: 'summarized' },
         output_config: { effort: settings.turnEffort, format: { type: 'json_schema', schema: turnOutputFormat.schema } },
         tool_choice: { type: 'auto' },
-        tools: request.tools,
+        tools,
         system: request.system,
         messages,
       });
       servedBy = res.model;
       account(res.model, usageFrom(res.usage));
       for (const b of res.content) if (b.type === 'thinking' && b.thinking) thinking.push(b.thinking);
+      if (mcp) recordMcpCalls(res.content, mcp.modes, toolCalls, state, actions);
 
       if (res.stop_reason === 'refusal') return { ok: false, reason: 'model refused' };
       if (res.stop_reason === 'max_tokens') return { ok: false, reason: 'max_tokens reached' };
@@ -287,6 +331,7 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
         recentAiMessages: recentAi,
         leadMessages: burst.map((m) => messageText(m) || `[${m.type}]`),
         firstReply,
+        actions,
       });
       account(review.model, review.usage);
       approved = review.approved;

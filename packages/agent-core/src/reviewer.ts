@@ -35,6 +35,8 @@ export interface ReviewInput {
   recentAiMessages: readonly string[];
   leadMessages: readonly string[];
   firstReply: boolean;
+  /** Side-effect tools (MCP mode `action`) run in this turn, with their results. */
+  actions?: readonly { tool: string; input: unknown; result: string; isError: boolean }[];
 }
 
 export interface ReviewResult extends Review {
@@ -51,6 +53,13 @@ export async function reviewDraft(client: ClaudeClient, prompts: PromptSet, inpu
     `<conhecimento_consultado>\n${knowledge}\n</conhecimento_consultado>`,
     `<ultimas_mensagens_da_assistente>\n${input.recentAiMessages.join('\n') || '(nenhuma)'}\n</ultimas_mensagens_da_assistente>`,
     `<mensagens_do_lead>\n${input.leadMessages.join('\n')}\n</mensagens_do_lead>`,
+    ...(input.actions?.length
+      ? [
+          `<acoes_executadas>\n${input.actions
+            .map((a) => `${a.tool} ${JSON.stringify(a.input)} -> ${a.isError ? 'ERRO: ' : ''}${a.result.slice(0, 1500)}`)
+            .join('\n')}\n</acoes_executadas>`,
+        ]
+      : []),
     `<resposta_a_revisar>\n${input.draft.messages.join('\n---\n')}\n</resposta_a_revisar>`,
   ].join('\n\n');
 
