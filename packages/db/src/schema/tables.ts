@@ -35,11 +35,18 @@ import type {
   AgentProfile,
   BrainEntryEvidence,
   BrainVersionMetrics,
+  OnboardingAnswers,
+  SecretHints,
 } from '@crm/shared';
 import { DEFAULT_HANDOFF_THRESHOLD, DEFAULT_TIMEZONE } from '@crm/shared';
 import { id, timestamps, tstz } from './columns.js';
 import {
   agentRunStatusEnum,
+  businessSegmentEnum,
+  connectionTestStatusEnum,
+  integrationProviderEnum,
+  mcpToolModeEnum,
+  onboardingStatusEnum,
   attributionSourceEnum,
   brainEntrySourceEnum,
   brainEntryStatusEnum,
@@ -97,6 +104,11 @@ export const tenants = pgTable('tenants', {
   timezone: text('timezone').notNull().default(DEFAULT_TIMEZONE),
   agentConfig: jsonb('agent_config').$type<AgentConfig>().notNull().default(sql`'{"qualificationCriteria":[]}'::jsonb`),
   handoffThreshold: integer('handoff_threshold').notNull().default(DEFAULT_HANDOFF_THRESHOLD),
+  /**
+   * The AI answers leads only when true. Can only be turned on once the tenant
+   * has a submitted onboarding form (trigger `tenants_ai_requires_onboarding`).
+   */
+  aiEnabled: boolean('ai_enabled').notNull().default(false),
   ...timestamps(),
 }, (t) => [
   check('tenants_handoff_threshold_range', sql`${t.handoffThreshold} between 0 and 100`),
@@ -891,6 +903,179 @@ export const contactMemories = pgTable('contact_memories', {
   check('contact_memories_key_format', sql`${t.key} ~ '^[a-z0-9_]{1,64}$'`),
   check('contact_memories_value_not_empty', sql`length(btrim(${t.value})) > 0`),
   check('contact_memories_confidence_range', sql`${t.confidence} between 0 and 1`),
+]);
+
+// ---------------------------------------------------------------------------
+// Onboarding form and connectors (docs/onboarding-and-connectors.md)
+// ---------------------------------------------------------------------------
+/**
+ * Onboarding form answers. At most one `draft` per tenant (autosave); submitting
+ * turns it into `submitted` with version n (per tenant). A submitted row is
+ * immutable (trigger `onboarding_submissions_immutable`) except for the
+ * processing columns the profile job fills (`processed_at`, `processing_error`,
+ * `agent_profile_version`). `form_version` = `ONBOARDING_FORM_VERSION` used.
+ */
+export const onboardingSubmissions = pgTable('onboarding_submissions', {
+  id: id(),
+  tenantId: tenantId(),
+  status: onboardingStatusEnum('status').notNull().default('draft'),
+  version: integer('version'),
+  formVersion: integer('form_version').notNull(),
+  segment: businessSegmentEnum('segment'),
+  answers: jsonb('answers').$type<OnboardingAnswers>().notNull().default(sql`'{}'::jsonb`),
+  createdBy: uuid('created_by'),
+  submittedBy: uuid('submitted_by'),
+  submittedAt: tstz('submitted_at'),
+  processedAt: tstz('processed_at'),
+  processingError: text('processing_error'),
+  /** Profile version generated from this submission. */
+  agentProfileVersion: integer('agent_profile_version'),
+  ...timestamps(),
+}, (t) => [
+  unique('onboarding_submissions_tenant_id_id_key').on(t.tenantId, t.id),
+  unique('onboarding_submissions_tenant_version_key').on(t.tenantId, t.version),
+  uniqueIndex('onboarding_submissions_one_draft_per_tenant').on(t.tenantId).where(sql`${t.status} = 'draft'`),
+  foreignKey({
+    name: 'onboarding_submissions_created_by_fk',
+    columns: [t.tenantId, t.createdBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  foreignKey({
+    name: 'onboarding_submissions_submitted_by_fk',
+    columns: [t.tenantId, t.submittedBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  foreignKey({
+    name: 'onboarding_submissions_agent_profile_version_fk',
+    columns: [t.tenantId, t.agentProfileVersion],
+    foreignColumns: [agentProfiles.tenantId, agentProfiles.version],
+  }),
+  check('onboarding_submissions_form_version_positive', sql`${t.formVersion} >= 1`),
+  check(
+    'onboarding_submissions_status_fields',
+    sql`(${t.status} = 'draft' and ${t.version} is null and ${t.submittedAt} is null)
+      or (${t.status} = 'submitted' and ${t.version} >= 1 and ${t.submittedAt} is not null
+          and ${t.submittedBy} is not null and ${t.segment} is not null)`,
+  ),
+  index('onboarding_submissions_tenant_submitted_idx').on(t.tenantId, t.submittedAt),
+]);
+
+/**
+ * One row per (tenant, provider). Secrets live only in `secrets_ciphertext`
+ * (AES-256-GCM envelope from `encryptSecrets(..., integrationAad(tenantId,
+ * provider))`); the API returns `config` + `secret_hints` (last 4 chars and
+ * change date per secret), never the secret.
+ */
+export const tenantIntegrations = pgTable('tenant_integrations', {
+  id: id(),
+  tenantId: tenantId(),
+  provider: integrationProviderEnum('provider').notNull(),
+  enabled: boolean('enabled').notNull().default(true),
+  /** Non-secret settings, validated by `INTEGRATION_CONFIG_SCHEMAS[provider]`. */
+  config: jsonb('config').$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+  secretsCiphertext: text('secrets_ciphertext'),
+  secretHints: jsonb('secret_hints').$type<SecretHints>().notNull().default(sql`'{}'::jsonb`),
+  lastTestStatus: connectionTestStatusEnum('last_test_status').notNull().default('untested'),
+  lastTestedAt: tstz('last_tested_at'),
+  lastTestError: text('last_test_error'),
+  updatedBy: uuid('updated_by'),
+  ...timestamps(),
+}, (t) => [
+  unique('tenant_integrations_tenant_id_id_key').on(t.tenantId, t.id),
+  uniqueIndex('tenant_integrations_tenant_provider_key').on(t.tenantId, t.provider),
+  foreignKey({
+    name: 'tenant_integrations_updated_by_fk',
+    columns: [t.tenantId, t.updatedBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  check('tenant_integrations_ciphertext_format', sql`${t.secretsCiphertext} is null or ${t.secretsCiphertext} ~ '^v1\\.[0-9a-f]{8}\\.'`),
+  check('tenant_integrations_hints_need_secret', sql`${t.secretsCiphertext} is not null or ${t.secretHints} = '{}'::jsonb`),
+  check(
+    'tenant_integrations_test_fields',
+    sql`${t.lastTestStatus} = 'untested' or (${t.lastTestedAt} is not null and (${t.lastTestStatus} = 'ok' or ${t.lastTestError} is not null))`,
+  ),
+]);
+
+/**
+ * MCP servers used through the Claude API MCP connector: public HTTPS only.
+ * The access token is stored encrypted (`integrationAad(tenantId, 'mcp:' + id)`).
+ * A server starts disabled.
+ */
+export const mcpServers = pgTable('mcp_servers', {
+  id: id(),
+  tenantId: tenantId(),
+  name: text('name').notNull(),
+  url: text('url').notNull(),
+  /** When the agent should use it (goes to the prompt as data). */
+  description: text('description'),
+  tokenCiphertext: text('token_ciphertext'),
+  tokenLast4: text('token_last4'),
+  tokenUpdatedAt: tstz('token_updated_at'),
+  enabled: boolean('enabled').notNull().default(false),
+  lastTestStatus: connectionTestStatusEnum('last_test_status').notNull().default('untested'),
+  lastTestedAt: tstz('last_tested_at'),
+  lastTestError: text('last_test_error'),
+  lastDiscoveredAt: tstz('last_discovered_at'),
+  createdBy: uuid('created_by'),
+  ...timestamps(),
+}, (t) => [
+  unique('mcp_servers_tenant_id_id_key').on(t.tenantId, t.id),
+  uniqueIndex('mcp_servers_tenant_name_key').on(t.tenantId, t.name),
+  foreignKey({
+    name: 'mcp_servers_created_by_fk',
+    columns: [t.tenantId, t.createdBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  check('mcp_servers_name_not_empty', sql`length(btrim(${t.name})) between 1 and 100`),
+  check('mcp_servers_url_https', sql`${t.url} ~ '^https://[^/?#\\s]+' and length(${t.url}) <= 2000`),
+  check('mcp_servers_token_format', sql`${t.tokenCiphertext} is null or ${t.tokenCiphertext} ~ '^v1\\.[0-9a-f]{8}\\.'`),
+  check(
+    'mcp_servers_token_hint_needs_token',
+    sql`${t.tokenCiphertext} is not null or (${t.tokenLast4} is null and ${t.tokenUpdatedAt} is null)`,
+  ),
+  check('mcp_servers_token_last4_len', sql`${t.tokenLast4} is null or length(${t.tokenLast4}) = 4`),
+  check(
+    'mcp_servers_test_fields',
+    sql`${t.lastTestStatus} = 'untested' or (${t.lastTestedAt} is not null and (${t.lastTestStatus} = 'ok' or ${t.lastTestError} is not null))`,
+  ),
+]);
+
+/**
+ * Tools discovered on an MCP server. Every tool starts disabled and in mode
+ * `action` (the safer one: the reviewer checks the call); the admin enables
+ * each one and may mark it `read`. `available = false` when the last discovery
+ * no longer listed it; such a tool cannot be enabled.
+ */
+export const mcpServerTools = pgTable('mcp_server_tools', {
+  id: id(),
+  tenantId: tenantId(),
+  serverId: uuid('server_id').notNull(),
+  name: text('name').notNull(),
+  description: text('description'),
+  inputSchema: jsonb('input_schema').$type<Record<string, unknown>>(),
+  mode: mcpToolModeEnum('mode').notNull().default('action'),
+  enabled: boolean('enabled').notNull().default(false),
+  available: boolean('available').notNull().default(true),
+  enabledBy: uuid('enabled_by'),
+  enabledAt: tstz('enabled_at'),
+  discoveredAt: tstz('discovered_at').notNull().defaultNow(),
+  ...timestamps(),
+}, (t) => [
+  unique('mcp_server_tools_tenant_id_id_key').on(t.tenantId, t.id),
+  foreignKey({
+    name: 'mcp_server_tools_server_fk',
+    columns: [t.tenantId, t.serverId],
+    foreignColumns: [mcpServers.tenantId, mcpServers.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'mcp_server_tools_enabled_by_fk',
+    columns: [t.tenantId, t.enabledBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  uniqueIndex('mcp_server_tools_server_name_key').on(t.tenantId, t.serverId, t.name),
+  check('mcp_server_tools_name_format', sql`${t.name} ~ '^[a-zA-Z0-9_-]{1,64}$'`),
+  check('mcp_server_tools_enabled_available', sql`not ${t.enabled} or ${t.available}`),
+  check('mcp_server_tools_enabled_has_who', sql`not ${t.enabled} or (${t.enabledBy} is not null and ${t.enabledAt} is not null)`),
 ]);
 
 // ---------------------------------------------------------------------------

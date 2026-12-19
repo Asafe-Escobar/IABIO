@@ -1,6 +1,10 @@
 import { relations } from 'drizzle-orm';
 import {
   agentProfiles,
+  mcpServerTools,
+  mcpServers,
+  onboardingSubmissions,
+  tenantIntegrations,
   agentRuns,
   brainEntries,
   brainExamples,
@@ -164,4 +168,22 @@ export const brainExamplesRelations = relations(brainExamples, ({ one }) => ({
 export const contactMemoriesRelations = relations(contactMemories, ({ one }) => ({
   contact: one(contacts, { fields: [contactMemories.contactId], references: [contacts.id] }),
   sourceMessage: one(messages, { fields: [contactMemories.sourceMessageId], references: [messages.id] }),
+}));
+
+export const onboardingSubmissionsRelations = relations(onboardingSubmissions, ({ one }) => ({
+  tenant: one(tenants, { fields: [onboardingSubmissions.tenantId], references: [tenants.id] }),
+  submittedByUser: one(users, { fields: [onboardingSubmissions.submittedBy], references: [users.id] }),
+}));
+
+export const tenantIntegrationsRelations = relations(tenantIntegrations, ({ one }) => ({
+  tenant: one(tenants, { fields: [tenantIntegrations.tenantId], references: [tenants.id] }),
+}));
+
+export const mcpServersRelations = relations(mcpServers, ({ one, many }) => ({
+  tenant: one(tenants, { fields: [mcpServers.tenantId], references: [tenants.id] }),
+  tools: many(mcpServerTools),
+}));
+
+export const mcpServerToolsRelations = relations(mcpServerTools, ({ one }) => ({
+  server: one(mcpServers, { fields: [mcpServerTools.serverId], references: [mcpServers.id] }),
 }));

@@ -85,6 +85,13 @@
       "when": 1797646740446,
       "tag": "0011_brain_pii_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797646829231,
+      "tag": "0012_onboarding_connectors_mcp",
+      "breakpoints": true
     }
   ]
 }

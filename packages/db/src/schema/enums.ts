@@ -1,6 +1,11 @@
 import { pgEnum } from 'drizzle-orm/pg-core';
 import {
   AGENT_RUN_STATUSES,
+  BUSINESS_SEGMENTS,
+  CONNECTION_TEST_STATUSES,
+  INTEGRATION_PROVIDERS,
+  MCP_TOOL_MODES,
+  ONBOARDING_STATUSES,
   ATTRIBUTION_SOURCES,
   BRAIN_ENTRY_SOURCES,
   BRAIN_ENTRY_STATUSES,
@@ -60,3 +65,8 @@ export const brainEntrySourceEnum = pgEnum('brain_entry_source', BRAIN_ENTRY_SOU
 export const brainVersionStatusEnum = pgEnum('brain_version_status', BRAIN_VERSION_STATUSES);
 export const brainExampleOutcomeEnum = pgEnum('brain_example_outcome', BRAIN_EXAMPLE_OUTCOMES);
 export const contactMemorySourceEnum = pgEnum('contact_memory_source', CONTACT_MEMORY_SOURCES);
+export const businessSegmentEnum = pgEnum('business_segment', BUSINESS_SEGMENTS);
+export const onboardingStatusEnum = pgEnum('onboarding_status', ONBOARDING_STATUSES);
+export const integrationProviderEnum = pgEnum('integration_provider', INTEGRATION_PROVIDERS);
+export const connectionTestStatusEnum = pgEnum('connection_test_status', CONNECTION_TEST_STATUSES);
+export const mcpToolModeEnum = pgEnum('mcp_tool_mode', MCP_TOOL_MODES);
