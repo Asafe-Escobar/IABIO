@@ -3,6 +3,15 @@ import { createDb } from '../client.js';
 import { seed } from '../seed.js';
 
 const log = createLogger('db-seed');
+
+if (process.env.NODE_ENV === 'production') {
+  const pwd = process.env.SEED_ADMIN_PASSWORD ?? '';
+  if (!process.env.SEED_ADMIN_EMAIL || pwd.length < 12) {
+    log.error('in production SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD (>= 12 chars) are required');
+    process.exit(1);
+  }
+}
+
 const handle = createDb(undefined, { max: 1 });
 
 const opts = {

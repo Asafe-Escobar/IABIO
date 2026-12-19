@@ -124,7 +124,8 @@ export const whatsappInstances = pgTable('whatsapp_instances', {
   ...timestamps(),
 }, (t) => [
   unique('whatsapp_instances_tenant_id_id_key').on(t.tenantId, t.id),
-  uniqueIndex('whatsapp_instances_tenant_phone_key').on(t.tenantId, t.phone),
+  // A WhatsApp number is paired in one place only, across all tenants (session conflict = ban risk).
+  uniqueIndex('whatsapp_instances_phone_key').on(t.phone).where(sql`${t.phone} is not null`),
   check('whatsapp_instances_throttle_range', sql`${t.throttleFactor} > 0 and ${t.throttleFactor} <= 1`),
 ]);
 
@@ -287,7 +288,11 @@ export const trackingCodes = pgTable('tracking_codes', {
   raw: jsonb('raw').$type<unknown>(),
   consumedAt: tstz('consumed_at'),
   ...timestamps(),
-}, (t) => [uniqueIndex('tracking_codes_code_key').on(t.code)]);
+}, (t) => [
+  unique('tracking_codes_tenant_id_id_key').on(t.tenantId, t.id),
+  // Look codes up with the tenant resolved from the instance that received the message.
+  uniqueIndex('tracking_codes_tenant_code_key').on(t.tenantId, t.code),
+]);
 
 export const conversations = pgTable('conversations', {
   id: id(),
@@ -493,6 +498,9 @@ export const knowledgeChunks = pgTable('knowledge_chunks', {
   }).onDelete('cascade'),
   uniqueIndex('knowledge_chunks_doc_index_key').on(t.docId, t.chunkIndex),
   index('knowledge_chunks_tenant_idx').on(t.tenantId),
+  // Global HNSW index; tenant_id is filtered after the ANN scan, so a small tenant may get fewer
+  // than k rows. On pgvector >= 0.8 run `SET LOCAL hnsw.iterative_scan = relaxed_order` in the search
+  // transaction; partial index / partitioning per tenant later if needed.
   index('knowledge_chunks_embedding_hnsw_idx').using('hnsw', t.embedding.op('vector_cosine_ops')),
 ]);
 

@@ -139,7 +139,7 @@ describe('opt-out is permanent (§3.1.4)', () => {
   });
 
   // Finding: nothing stops opted_out from going back to false (e.g. a webhook upsert with default values).
-  it.fails('opted_out cannot be reverted to false', async () => {
+  it('opted_out cannot be reverted to false', async () => {
     const [c] = await t.db
       .insert(contacts)
       .values({ tenantId: A, phoneE164: nextPhone(), optedOut: true, optedOutAt: new Date() })
@@ -153,14 +153,14 @@ describe('opt-out is permanent (§3.1.4)', () => {
 describe('uniqueness scopes', () => {
   // Finding: tracking_codes.code is unique globally and has no (tenant_id, id) key; lookups by code
   // would be a query without tenant_id. Tenant B can "burn" a code that tenant A will generate.
-  it.fails('tracking code is unique per tenant (two tenants may use the same code)', async () => {
+  it('tracking code is unique per tenant (two tenants may use the same code)', async () => {
     await t.db.insert(trackingCodes).values({ tenantId: A, code: 'ABC123' });
     await t.db.insert(trackingCodes).values({ tenantId: B, code: 'ABC123' });
   });
 
   // Finding: the same WhatsApp number can be registered as an instance in two tenants
   // (two gateways pairing the same number = session conflict / ban risk).
-  it.fails('a WhatsApp number belongs to a single instance across all tenants', async () => {
+  it('a WhatsApp number belongs to a single instance across all tenants', async () => {
     await t.db.insert(whatsappInstances).values({ tenantId: A, phone: '+5511900001111' });
     expect(await pgError(t.db.insert(whatsappInstances).values({ tenantId: B, phone: '+5511900001111' }))).toMatch(/phone/);
   });
@@ -177,7 +177,7 @@ describe('uniqueness scopes', () => {
 
 describe('updated_at', () => {
   // Finding (minor): only bumped by Drizzle $onUpdate; raw SQL / other clients leave it stale.
-  it.fails('is bumped by the database even on raw SQL updates', async () => {
+  it('is bumped by the database even on raw SQL updates', async () => {
     const { contact } = await opp(A);
     await new Promise((r) => setTimeout(r, 10));
     await t.db.execute(sql`update contacts set city = 'Recife' where id = ${contact.id}`);

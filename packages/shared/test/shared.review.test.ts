@@ -36,7 +36,7 @@ describe('normalizePhone — Brazilian formats (checklist §5)', () => {
   });
 
   // Finding (LGPD): the error message carries the raw phone; it ends up in logs/HTTP errors.
-  it.fails('InvalidPhoneError does not echo the input in its message', () => {
+  it('InvalidPhoneError does not echo the input in its message', () => {
     try {
       toE164('11 1234');
       expect.unreachable();

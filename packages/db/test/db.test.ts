@@ -206,3 +206,35 @@ describe('attributions.external_lead_id', () => {
     await t.db.insert(attributions).values({ tenantId: tenantA, opportunityId: o2, source: 'meta_ctwa' });
   });
 });
+
+describe('opt-out permanence', () => {
+  it('keeps the first opted_out_at and only reverts via reactivateOptedOutContact', async () => {
+    const { reactivateOptedOutContact } = await import('../src/contacts.js');
+    const first = new Date('2026-01-01T00:00:00Z');
+    const [c] = await t.db
+      .insert(contacts)
+      .values({ tenantId: tenantA, phoneE164: '+5591991234567', optedOut: true, optedOutAt: first })
+      .returning();
+    const [u] = await t.db
+      .update(contacts)
+      .set({ optedOutAt: new Date(), city: 'Belém' })
+      .where(eq(contacts.id, c!.id))
+      .returning();
+    expect(u!.optedOutAt!.toISOString()).toBe(first.toISOString());
+
+    expect(await pgError(t.db.update(contacts).set({ optedOut: false }).where(eq(contacts.id, c!.id)))).toMatch(
+      /opt-out is permanent/,
+    );
+    // wrong tenant: not found, untouched
+    expect(await reactivateOptedOutContact(t.db, { tenantId: tenantB, contactId: c!.id, consentSource: 'manual' })).toBe(false);
+    expect(await reactivateOptedOutContact(t.db, { tenantId: tenantA, contactId: c!.id, consentSource: 'manual' })).toBe(true);
+    const [r] = await t.db.select().from(contacts).where(eq(contacts.id, c!.id));
+    expect(r!.optedOut).toBe(false);
+    expect(r!.consentContact).toBe(true);
+    // flag is transaction-local: ordinary updates are guarded again
+    await t.db.update(contacts).set({ optedOut: true, optedOutAt: new Date() }).where(eq(contacts.id, c!.id));
+    expect(await pgError(t.db.update(contacts).set({ optedOut: false }).where(eq(contacts.id, c!.id)))).toMatch(
+      /opt-out is permanent/,
+    );
+  });
+});

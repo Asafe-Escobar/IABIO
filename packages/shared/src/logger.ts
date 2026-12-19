@@ -1,42 +1,40 @@
-import { pino, type Logger, type LoggerOptions } from 'pino';
+import { pino, type DestinationStream, type Logger, type LoggerOptions } from 'pino';
+import { CENSOR, scrubPii } from './scrub.js';
 
 export type { Logger };
 
-/** Paths never written to logs (secrets, session material, PII-heavy fields). */
+/** Fixed-depth redaction for headers (pino `redact`); everything else goes through `scrubPii`. */
 export const REDACT_PATHS = [
-  'password',
-  '*.password',
-  'passwordHash',
-  '*.passwordHash',
-  'token',
-  '*.token',
-  'authorization',
   'req.headers.authorization',
   'req.headers.cookie',
-  'headers.authorization',
-  'encryptedCreds',
-  'encryptedKeys',
-  '*.encryptedCreds',
-  '*.encryptedKeys',
-  'creds',
-  '*.creds',
+  'req.headers["x-internal-token"]',
+  'req.headers["x-hub-signature-256"]',
 ];
 
 export interface CreateLoggerOptions {
   level?: string;
   /** Extra fields bound to every line. */
   base?: Record<string, unknown>;
+  /** Output stream (default stdout); mainly for tests. */
+  destination?: DestinationStream;
 }
 
-/** Creates a pino logger named after the module (e.g. "api", "gateway"). */
+/**
+ * Creates a pino logger named after the module (e.g. "api", "gateway").
+ * Every log object is deep-scrubbed of PII and secrets (phone, text, raw, …).
+ * Do not put PII in the message string itself.
+ */
 export function createLogger(name: string, opts: CreateLoggerOptions = {}): Logger {
   const level = opts.level ?? process.env.LOG_LEVEL ?? (process.env.NODE_ENV === 'test' ? 'silent' : 'info');
   const options: LoggerOptions = {
     name,
     level,
     base: { service: name, ...opts.base },
-    redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
+    redact: { paths: REDACT_PATHS, censor: CENSOR },
+    formatters: {
+      log: (obj) => scrubPii(obj) as Record<string, unknown>,
+    },
     timestamp: pino.stdTimeFunctions.isoTime,
   };
-  return pino(options);
+  return opts.destination ? pino(options, opts.destination) : pino(options);
 }

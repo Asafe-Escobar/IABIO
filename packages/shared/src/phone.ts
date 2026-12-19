@@ -3,9 +3,13 @@ import { parsePhoneNumberFromString, type CountryCode } from 'libphonenumber-js/
 export const DEFAULT_PHONE_COUNTRY: CountryCode = 'BR';
 
 export class InvalidPhoneError extends Error {
-  constructor(public readonly input: string) {
-    super(`Invalid phone number: "${input}"`);
+  /** The rejected input. Non-enumerable so it does not leak into logs/serialized errors. */
+  declare readonly input: string;
+
+  constructor(input: string) {
+    super('Invalid phone number');
     this.name = 'InvalidPhoneError';
+    Object.defineProperty(this, 'input', { value: input, enumerable: false });
   }
 }
 
