@@ -88,7 +88,7 @@ export function loggerOptions(config: Config, override?: AppDeps['logger']): Log
     redact: { paths: LOG_REDACT_PATHS, censor: CENSOR },
     serializers: {
       // Query strings may carry hub.verify_token and similar secrets: log only the path.
-      req: (req: { method: string; url: string; id: string }) => ({ id: req.id, method: req.method, path: req.url.split('?')[0] }),
+      req: (req: { method?: string; url?: string; id?: string; raw?: { url?: string } }) => ({ id: req.id, method: req.method, path: (req.url ?? req.raw?.url ?? '').split('?')[0] }),
     },
   };
   const extra: LoggerOpts = typeof override === 'object' && override ? override : {};
