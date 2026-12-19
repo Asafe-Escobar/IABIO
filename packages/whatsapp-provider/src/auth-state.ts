@@ -31,5 +31,8 @@ export async function createAuthState(kv: AuthKV): Promise<{ state: Authenticati
       },
     },
   };
-  return { state, saveCreds: () => kv.writeCreds(JSON.stringify(state.creds, BufferJSON.replacer)) };
+  const saveCreds = () => kv.writeCreds(JSON.stringify(state.creds, BufferJSON.replacer));
+  // Persist fresh creds first: the session row must exist before any key is written.
+  if (!stored) await saveCreds();
+  return { state, saveCreds };
 }

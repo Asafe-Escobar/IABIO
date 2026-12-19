@@ -24,6 +24,8 @@ export class MockDriver implements WhatsAppDriver {
 
   async open(opts: OpenOptions): Promise<DriverSocket> {
     this.opened.push(opts);
+    // Like the real driver: fresh creds are persisted right away.
+    if ((await opts.auth.readCreds()) === null) await opts.auth.writeCreds(JSON.stringify({ mock: true, noiseKey: 'secret' }));
     this.events.set(opts.instanceId, opts.events);
     const rec = (op: MockCall['op'], ...args: unknown[]) => this.calls.push({ instanceId: opts.instanceId, op, args, at: Date.now() });
     const sock: DriverSocket = {
