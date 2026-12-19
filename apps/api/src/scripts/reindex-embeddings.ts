@@ -1,7 +1,7 @@
 /**
  * Re-embeds every knowledge chunk, brain entry and example with the current model (OpenAI
  * text-embedding-3-small, 1024 dims). Run once after switching from Voyage.
- * Usage: pnpm --filter @crm/api embeddings:reindex [tenantId]
+ * Usage: pnpm --filter @crm/api embeddings:reindex [tenantId]   (all tenants, even if up to date)
  */
 import { createDb } from '@crm/db';
 import { loadEncryptionKeys } from '@crm/shared';

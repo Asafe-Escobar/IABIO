@@ -25,8 +25,10 @@ describe('knowledge index', () => {
     const [entry] = await env.db.insert(brainEntries).values({ tenantId: env.tenantId, type: 'fact', status: 'proposed', source: 'manual', title: 'Prazo', content: 'Cinco dias' }).returning();
     const [ex] = await env.db.insert(brainExamples).values({ tenantId: env.tenantId, content: 'Lead: prazo? Atendente: 5 dias', outcome: 'won' }).returning();
     const embedder = new FakeEmbedder();
-    const counts = await reindexEmbeddings(env.db, async () => embedder, { tenantId: env.tenantId });
-    expect(counts).toMatchObject({ docs: 1, chunks: 1, entries: 1, examples: 1 });
+    const counts = await reindexEmbeddings(env.db, async () => embedder, { tenantId: env.tenantId, staleOnly: true });
+    expect(counts).toMatchObject({ tenants: 1, docs: 1, chunks: 1, entries: 1, examples: 1 });
+    // recorded: a second stale-only run skips the tenant
+    expect((await reindexEmbeddings(env.db, async () => embedder, { tenantId: env.tenantId, staleOnly: true })).tenants).toBe(0);
     const [e] = await env.db.select({ v: brainEntries.embedding }).from(brainEntries).where(eq(brainEntries.id, entry!.id));
     const [x] = await env.db.select({ v: brainExamples.embedding }).from(brainExamples).where(eq(brainExamples.id, ex!.id));
     expect(e?.v).toHaveLength(1024);

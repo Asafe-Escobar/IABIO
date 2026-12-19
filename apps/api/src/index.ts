@@ -3,6 +3,7 @@
  * Graceful shutdown on SIGTERM/SIGINT closes everything in reverse order.
  */
 import { createDb, sql } from '@crm/db';
+import { reindexEmbeddings } from './services/embeddings.js';
 import { buildApp } from './app.js';
 import { ConfigError, loadConfig } from './config.js';
 import { createBullPublisher } from './lib/queue.js';
@@ -37,6 +38,10 @@ async function main() {
 
   let workers: Workers | undefined;
   if (config.RUN_WORKERS) {
+    // Tenants indexed with another embedding model are re-embedded in the background.
+    void reindexEmbeddings(database.db, app.embedderFor, { staleOnly: true, log: (m) => app.log.info(m) }).catch((err: unknown) =>
+      app.log.error({ err: err instanceof Error ? err.message : String(err) }, 'embedding reindex failed; run pnpm embeddings:reindex'),
+    );
     workers = startWorkers({
       redisUrl: config.REDIS_URL,
       log: app.log,

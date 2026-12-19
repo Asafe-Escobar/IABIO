@@ -84,5 +84,7 @@ describe('attendant style profile', () => {
 
     const pii = await post({ ...body(true), examples: [{ lead: 'meu número é 41 99999-8888', reply: 'ok' }] });
     expect(pii.statusCode).toBe(422);
+    expect((await post({ ...body(true), traits: { price: 'cobra R$ 200' } })).statusCode).toBe(422);
+    expect((await post(body(true, 'Fala de exames e diagnóstico'))).statusCode).toBe(422);
   });
 });

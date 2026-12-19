@@ -3,10 +3,11 @@
  * relay's transaction (no worker consumes that queue). Documents are chunked and embedded with
  * OpenAI text-embedding-3-small at 1024 dimensions, the same model the agent-worker uses for
  * queries (`OpenAIEmbedder` from @crm/agent-core); facts without an embedding get one.
- * Errors throw, so the outbox retries with backoff.
+ * Errors throw, so the outbox retries with backoff. A model change (EMBEDDING_MODEL_ID) is
+ * caught at start: tenants indexed with another model are re-embedded (reindexEmbeddings).
  */
-import { OpenAIEmbedder, type Embedder } from '@crm/agent-core';
-import { and, brainEntries, brainExamples, eq, isNull, knowledgeChunks, knowledgeDocs, type Database, type DbOrTx } from '@crm/db';
+import { EMBEDDING_MODEL_ID, OpenAIEmbedder, type Embedder } from '@crm/agent-core';
+import { and, brainEntries, brainExamples, eq, isNull, knowledgeChunks, knowledgeDocs, sql, tenants, type Database, type DbOrTx } from '@crm/db';
 import type { EncryptionKey } from '@crm/shared';
 import { QUEUES } from '@crm/shared';
 import { addOutboxEvent } from '../lib/outbox.js';
@@ -98,47 +99,46 @@ export function knowledgeIndexPublisher(inner: JobPublisher, db: Database, embed
 }
 
 /**
- * Re-embeds everything with the current model (switch from Voyage to OpenAI): every doc's chunks,
- * every brain entry and every example. Per tenant, in small batches; returns the counts.
+ * Re-embeds everything with the current model (EMBEDDING_MODEL_ID, e.g. after the switch from
+ * Voyage): every doc's chunks, brain entry and example, tenant by tenant. The model id is then
+ * recorded in tenants.agent_config.embeddingModel; `staleOnly` skips tenants already on it.
  */
-export async function reindexEmbeddings(db: Database, embedderFor: EmbedderFor, opts: { tenantId?: string; log?: (msg: string) => void } = {}) {
+export async function reindexEmbeddings(
+  db: Database,
+  embedderFor: EmbedderFor,
+  opts: { tenantId?: string; staleOnly?: boolean; log?: (msg: string) => void } = {},
+) {
   const log = opts.log ?? (() => {});
-  const byTenant = <T extends { tenantId: string }>(rows: T[]) => rows.filter((r) => !opts.tenantId || r.tenantId === opts.tenantId);
-  const counts = { docs: 0, chunks: 0, entries: 0, examples: 0 };
-
-  for (const d of byTenant(await db.select({ id: knowledgeDocs.id, tenantId: knowledgeDocs.tenantId }).from(knowledgeDocs))) {
-    counts.chunks += await db.transaction((tx) => indexKnowledgeDoc(tx, embedderFor, d.tenantId, d.id));
-    counts.docs++;
+  const counts = { tenants: 0, docs: 0, chunks: 0, entries: 0, examples: 0 };
+  const all = await db.select({ id: tenants.id, cfg: tenants.agentConfig }).from(tenants);
+  const targets = all.filter(
+    (t) => (!opts.tenantId || t.id === opts.tenantId) && !(opts.staleOnly && (t.cfg as { embeddingModel?: string }).embeddingModel === EMBEDDING_MODEL_ID),
+  );
+  for (const { id: tenantId } of targets) {
+    for (const d of await db.select({ id: knowledgeDocs.id }).from(knowledgeDocs).where(eq(knowledgeDocs.tenantId, tenantId))) {
+      counts.chunks += await db.transaction((tx) => indexKnowledgeDoc(tx, embedderFor, tenantId, d.id));
+      counts.docs++;
+    }
+    const entries = await db.select({ id: brainEntries.id, title: brainEntries.title, content: brainEntries.content }).from(brainEntries).where(eq(brainEntries.tenantId, tenantId));
+    for (let i = 0; i < entries.length; i += 64) {
+      const batch = entries.slice(i, i + 64);
+      const vectors = await (await embedderFor(tenantId)).embed(batch.map(entryText), 'document');
+      for (const [j, e] of batch.entries()) await db.update(brainEntries).set({ embedding: vectors[j]! }).where(eq(brainEntries.id, e.id));
+      counts.entries += batch.length;
+    }
+    const examples = await db.select({ id: brainExamples.id, content: brainExamples.content }).from(brainExamples).where(eq(brainExamples.tenantId, tenantId));
+    for (let i = 0; i < examples.length; i += 64) {
+      const batch = examples.slice(i, i + 64);
+      const vectors = await (await embedderFor(tenantId)).embed(batch.map((e) => e.content), 'document');
+      for (const [j, e] of batch.entries()) await db.update(brainExamples).set({ embedding: vectors[j]! }).where(eq(brainExamples.id, e.id));
+      counts.examples += batch.length;
+    }
+    await db
+      .update(tenants)
+      .set({ agentConfig: sql`jsonb_set(${tenants.agentConfig}, '{embeddingModel}', ${JSON.stringify(EMBEDDING_MODEL_ID)}::jsonb)` })
+      .where(eq(tenants.id, tenantId));
+    counts.tenants++;
+    log(`tenant ${tenantId} reindexed (${EMBEDDING_MODEL_ID})`);
   }
-  log(`docs: ${counts.docs}, chunks: ${counts.chunks}`);
-
-  const entries = byTenant(await db.select({ id: brainEntries.id, tenantId: brainEntries.tenantId, title: brainEntries.title, content: brainEntries.content }).from(brainEntries));
-  for (const batch of batches(entries, 64)) {
-    const vectors = await (await embedderFor(batch[0]!.tenantId)).embed(batch.map(entryText), 'document');
-    for (const [i, e] of batch.entries()) await db.update(brainEntries).set({ embedding: vectors[i]! }).where(eq(brainEntries.id, e.id));
-    counts.entries += batch.length;
-  }
-  log(`brain entries: ${counts.entries}`);
-
-  const examples = byTenant(await db.select({ id: brainExamples.id, tenantId: brainExamples.tenantId, content: brainExamples.content }).from(brainExamples));
-  for (const batch of batches(examples, 64)) {
-    const vectors = await (await embedderFor(batch[0]!.tenantId)).embed(batch.map((e) => e.content), 'document');
-    for (const [i, e] of batch.entries()) await db.update(brainExamples).set({ embedding: vectors[i]! }).where(eq(brainExamples.id, e.id));
-    counts.examples += batch.length;
-  }
-  log(`brain examples: ${counts.examples}`);
   return counts;
 }
-
-/** Batches of one tenant each (a tenant may use its own key). */
-function batches<T extends { tenantId: string }>(rows: T[], size: number): T[][] {
-  const out: T[][] = [];
-  const sorted = [...rows].sort((a, b) => a.tenantId.localeCompare(b.tenantId));
-  for (const r of sorted) {
-    const last = out.at(-1);
-    if (last && last.length < size && last[0]!.tenantId === r.tenantId) last.push(r);
-    else out.push([r]);
-  }
-  return out;
-}
-

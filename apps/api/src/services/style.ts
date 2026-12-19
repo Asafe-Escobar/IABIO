@@ -3,6 +3,7 @@
  * conversations. One active per tenant; it is activated directly only in learning mode `auto`,
  * otherwise it waits as `proposed` for an admin/manager.
  */
+import { isStyleSafe } from '@crm/agent-core';
 import { agentStyleProfiles, and, desc, eq, sql, type AgentStyleProfile, type DbOrTx } from '@crm/db';
 import { AppError, conflict, notFound } from '../errors.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
@@ -55,6 +56,13 @@ const piiRefused = (err: unknown) =>
 /** Agent-worker: records a mined style; `activate` only takes effect in learning mode auto. */
 export async function createStyleProfile(ctx: ServiceCtx, input: StyleProfileInput) {
   const { tenantId } = input;
+  // No digits, amounts, contact or health data anywhere in the style (summary, traits, examples).
+  const texts = [
+    input.summary,
+    ...Object.entries(input.traits).flatMap(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]),
+    ...input.examples.flatMap((e) => [e.lead, e.reply]),
+  ];
+  if (!texts.every((t) => isStyleSafe(t))) throw new AppError('UNPROCESSABLE', 'Estilo recusado: não pode ter números, valores, dados pessoais ou de saúde');
   try {
     return await ctx.db.transaction(async (tx) => {
       await lockTenant(tx, tenantId);
