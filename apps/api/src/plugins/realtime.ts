@@ -1,5 +1,7 @@
 import fp from 'fastify-plugin';
 import { Server, type Socket } from 'socket.io';
+import type { ZodType } from 'zod';
+import { contactDto, conversationDto, handoffDto, messageDto, opportunityDto, qualificationDto } from '../schemas.js';
 import { claimsToUser, type AuthUser } from './auth.js';
 
 /**
@@ -19,6 +21,22 @@ export const REALTIME_EVENTS = [
   'session.expired',
 ] as const;
 export type RealtimeEvent = (typeof REALTIME_EVENTS)[number];
+
+/**
+ * Payload of each event = the REST DTO (same OpenAPI schema), so the panel reuses its types and
+ * columns that the API never exposes (e.g. messages.raw) never reach the browser.
+ * `instance.updated` comes from the gateway as is; `session.expired` is `{}`.
+ */
+export const REALTIME_PAYLOADS: Partial<Record<RealtimeEvent, ZodType>> = {
+  'contact.updated': contactDto,
+  'opportunity.updated': opportunityDto,
+  'conversation.updated': conversationDto,
+  'message.created': messageDto,
+  'message.updated': messageDto,
+  'handoff.created': handoffDto,
+  'handoff.accepted': handoffDto,
+  'qualification.updated': qualificationDto,
+};
 
 export interface RealtimeBus {
   emitToTenant(tenantId: string, event: RealtimeEvent, payload: unknown): void;
@@ -101,13 +119,25 @@ export const realtimePlugin = fp<{ corsOrigins: string[] }>(
       }
     });
 
+    /** DTO-shaped payload, or undefined (logged, not sent) if it does not match: never throws after a commit. */
+    const shape = (event: RealtimeEvent, payload: unknown) => {
+      const schema = REALTIME_PAYLOADS[event];
+      if (!schema) return payload;
+      const parsed = schema.safeParse(payload);
+      if (parsed.success) return parsed.data;
+      app.log.error({ event, issues: parsed.error.issues.map((i) => i.path.join('.')) }, 'realtime payload does not match its DTO; not sent');
+      return undefined;
+    };
+
     app.decorate('io', io);
     app.decorate('realtime', {
       emitToTenant: (tenantId, event, payload) => {
-        io.to(tenantRoom(tenantId)).emit(event, payload);
+        const data = shape(event, payload);
+        if (data !== undefined) io.to(tenantRoom(tenantId)).emit(event, data);
       },
       emitToUser: (userId, event, payload) => {
-        io.to(userRoom(userId)).emit(event, payload);
+        const data = shape(event, payload);
+        if (data !== undefined) io.to(userRoom(userId)).emit(event, data);
       },
       disconnectUser: (userId) => {
         io.in(userRoom(userId)).disconnectSockets(true);

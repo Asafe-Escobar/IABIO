@@ -3,6 +3,39 @@
 Levantados pelo Ponte e pelo Lince ao entregar `apps/api`. Quem construir `apps/gateway`
 e `apps/agent-worker` deve seguir estes pontos.
 
+## Painel (frontend): REST e tempo real
+- Tipos REST: `apps/api/openapi.json` (OpenAPI 3.1, só `/v1` e `/health`), gerado por
+  `pnpm --filter @crm/api openapi:export` sem Postgres/Redis. Um teste falha se o arquivo commitado
+  estiver desatualizado. Erros sempre no formato `ErrorResponse` (`{ error: { code, message, details?, requestId } }`).
+- Auth: `POST /v1/auth/login` `{ email, password }` → `{ accessToken, tokenType: "Bearer", user }`.
+  JWT HS256 com `sub` (usuário), `tid` (tenant), `role` (`admin|manager|agent`) e `exp`
+  (`JWT_EXPIRES_IN`, padrão 12 h). Não há refresh token: ao receber 401 (ou `session.expired`
+  no socket), fazer login de novo. Enviar `Authorization: Bearer <token>`. Papel e status do
+  usuário são relidos do banco a cada requisição: desativar ou trocar o papel vale na hora.
+  Login tem limite de tentativas (429 com `RATE_LIMITED`).
+- Socket.IO: path `/socket.io`, `io(API_URL, { auth: { token } })` (com ou sem prefixo `Bearer `).
+  Handshake inválido → `connect_error` com `message` `UNAUTHORIZED` (ou `UNAVAILABLE` se o banco
+  falhar). O servidor coloca o socket nas salas `tenant:<tenantId>` e `user:<userId>`; o cliente
+  não entra em salas. O socket é derrubado quando o token expira (antes recebe `session.expired`)
+  e quando o usuário é desativado ou muda de papel; reconectar com um token novo.
+
+| Evento | Sala | Payload (schema do OpenAPI) | Quando |
+| --- | --- | --- | --- |
+| `contact.updated` | tenant | `Contact` | lead novo/atualizado, edição no painel |
+| `opportunity.updated` | tenant | `Opportunity` | criação, troca de etapa, dono, score, aceite de handoff |
+| `qualification.updated` | tenant | `Qualification` | IA ou painel grava um campo |
+| `conversation.updated` | tenant | `Conversation` | nova mensagem recebida, takeover/devolução/encerramento, handoff |
+| `message.created` | tenant | `Message` | mensagem recebida, resposta da IA, mensagem do atendente |
+| `message.updated` | tenant | `Message` | status de entrega (`sent`, `delivered`, `read`, `failed`, `blocked`) |
+| `handoff.created` | tenant | `Handoff` | IA pede um humano |
+| `handoff.accepted` | tenant | `Handoff` | atendente aceita |
+| `instance.updated` | tenant | livre (vem do gateway; ex.: `{ id, status }`) | número conectado/pausado/caído |
+| `session.expired` | só o socket | `{}` | token expirou; o socket cai logo em seguida |
+
+Datas chegam como string ISO 8601 (mesmo formato do REST). Os payloads passam pelo mesmo schema
+do REST antes de sair, então colunas internas (ex.: `messages.raw`) nunca chegam ao navegador.
+Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não há replay).
+
 ## Entrega de eventos (vale para todos os consumidores)
 - Eventos de mudança de estado (`opportunity.stage_changed`, `handoff.created`, `outbound.text` do
   painel, `knowledge.doc_changed`) saem da `outbox_events`: gravados na mesma transação da mudança e

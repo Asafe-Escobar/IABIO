@@ -114,10 +114,11 @@ describe('socket.io tenant isolation', () => {
     const a = await connect(app.signAccessToken({ id: USER, tenantId: TENANT_A, role: 'agent' }));
     const b = await connect(app.signAccessToken({ id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', tenantId: TENANT_B, role: 'agent' }));
     const leaked: unknown[] = [];
-    b.on('message.created', (p) => leaked.push(p));
-    const got = new Promise((r) => a.on('message.created', r));
-    app.realtime.emitToTenant(TENANT_A, 'message.created', { id: 'a1' });
-    app.realtime.emitToUser(USER, 'message.created', { id: 'u1' });
+    // instance.updated is relayed as is (DTO events are shaped by their schema).
+    b.on('instance.updated', (p) => leaked.push(p));
+    const got = new Promise((r) => a.on('instance.updated', r));
+    app.realtime.emitToTenant(TENANT_A, 'instance.updated', { id: 'a1' });
+    app.realtime.emitToUser(USER, 'instance.updated', { id: 'u1' });
     expect(await got).toEqual({ id: 'a1' });
     await new Promise((r) => setTimeout(r, 100));
     expect(leaked).toEqual([]);

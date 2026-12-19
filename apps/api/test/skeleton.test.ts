@@ -136,11 +136,37 @@ describe('socket.io', () => {
       good.on('connect', resolve);
       good.on('connect_error', reject);
     });
-    const received = new Promise<unknown>((resolve) => good.on('message.created', resolve));
+    const received = new Promise<unknown>((resolve) => good.on('instance.updated', resolve));
     // other tenant must not receive it
-    app.realtime.emitToTenant('99999999-9999-4999-8999-999999999999', 'message.created', { leak: true });
-    app.realtime.emitToTenant(TENANT, 'message.created', { id: 'm1' });
+    app.realtime.emitToTenant('99999999-9999-4999-8999-999999999999', 'instance.updated', { leak: true });
+    app.realtime.emitToTenant(TENANT, 'instance.updated', { id: 'm1' });
     expect(await received).toEqual({ id: 'm1' });
+
+    // DTO events carry exactly the REST DTO: internal columns (messages.raw) never reach the panel
+    const msg = new Promise<Record<string, unknown>>((resolve) => good.on('message.created', resolve));
+    const row = {
+      id: '11111111-1111-4111-8111-111111111111',
+      tenantId: TENANT,
+      conversationId: '22222222-2222-4222-8222-222222222222',
+      direction: 'inbound',
+      author: 'lead',
+      authorUserId: null,
+      type: 'text',
+      text: 'oi',
+      mediaUrl: null,
+      transcription: null,
+      deliveryStatus: 'received',
+      waMessageId: 'wa-1',
+      raw: { secret: 'gateway payload' },
+      createdAt: new Date('2026-01-02T03:04:05.000Z'),
+      updatedAt: new Date(),
+    };
+    app.realtime.emitToTenant(TENANT, 'message.created', { invalid: true }); // dropped, not sent
+    app.realtime.emitToTenant(TENANT, 'message.created', row);
+    const got = await msg;
+    expect(got).toMatchObject({ id: row.id, text: 'oi', createdAt: '2026-01-02T03:04:05.000Z' });
+    expect(got).not.toHaveProperty('raw');
+    expect(got).not.toHaveProperty('tenantId');
     good.close();
 
     // a socket is dropped when its token expires

@@ -3,7 +3,7 @@ import { createSeededTestDb, type TestDb } from '@crm/db/testing';
 import type { UserRole } from '@crm/shared';
 import { buildApp, type App } from '../../src/app.js';
 import { createMemoryPublisher, type RecordedJob } from '../../src/lib/queue.js';
-import type { RealtimeEvent } from '../../src/plugins/realtime.js';
+import { REALTIME_PAYLOADS, type RealtimeEvent } from '../../src/plugins/realtime.js';
 import type { ServiceCtx } from '../../src/services/context.js';
 import { testConfig } from './config.js';
 
@@ -41,6 +41,9 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
   const emitted: TestEnv['emitted'] = [];
   const original = app.realtime.emitToTenant;
   app.realtime.emitToTenant = (tenantId, event, payload) => {
+    // every real emit must match its DTO (otherwise production drops it)
+    const check = REALTIME_PAYLOADS[event]?.safeParse(payload);
+    if (check && !check.success) throw new Error(`realtime ${event} payload does not match its DTO: ${check.error.message}`);
     emitted.push({ tenantId, event, payload });
     original(tenantId, event, payload);
   };
