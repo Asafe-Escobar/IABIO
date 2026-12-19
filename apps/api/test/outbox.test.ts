@@ -169,6 +169,35 @@ describe('lead_touches', () => {
   });
 });
 
+describe('message.received for the agent-worker', () => {
+  const received = (waId: string) => env.jobs.filter((j) => j.name === 'message.received' && (j.data as { message: { messageId: string } }).message.messageId === waId);
+
+  it('new message of an AI conversation → one job (deduped by wa id), no gateway raw', async () => {
+    const p = phone();
+    const m = inbound(p, `mr-${seq}`, { raw: { pushName: 'Maria' } });
+    const r = await recordInbound(env.ctx, env.tenantId, m, instanceId);
+    await recordInbound(env.ctx, env.tenantId, m, instanceId);
+    const jobs = received(m.messageId);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ queue: 'inbound-messages', data: { tenantId: env.tenantId, contactId: r.contactId, conversationId: r.conversationId, message: { text: 'Olá', fromPhone: p } } });
+    expect(JSON.stringify(jobs[0]!.data)).not.toContain('pushName');
+  });
+
+  it('nothing for a conversation with a human or an opted-out lead', async () => {
+    const p = phone();
+    const r = await recordInbound(env.ctx, env.tenantId, inbound(p, `mh-${seq}`), instanceId);
+    await env.app.inject({ method: 'PATCH', url: `/v1/conversations/${r.conversationId}/status`, headers: agent.auth, payload: { status: 'human' } });
+    const human = inbound(p, `mh2-${seq}`);
+    await recordInbound(env.ctx, env.tenantId, human, instanceId);
+    expect(received(human.messageId)).toHaveLength(0);
+
+    const stop = inbound(phone(), `mo-${seq}`, { text: 'parar' });
+    const o = await recordInbound(env.ctx, env.tenantId, stop, instanceId);
+    expect(o.optedOut).toBe(true);
+    expect(received(stop.messageId)).toHaveLength(0);
+  });
+});
+
 describe('inbound dedupe by wa_message_id', () => {
   it('redelivery after the conversation was closed returns the stored message', async () => {
     const p = phone();

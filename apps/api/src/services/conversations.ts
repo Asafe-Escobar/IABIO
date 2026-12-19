@@ -15,18 +15,22 @@ import {
   type Message,
 } from '@crm/db';
 import {
+  EVENTS,
+  EVENT_QUEUE,
   MESSAGE_TYPES,
   isOptOutMessage,
   outboundQueueName,
   type ConversationStatus,
   type DeliveryStatus,
   type InboundMessage,
+  type MessageReceivedEvent,
   type MessageType,
   type OutboundText,
 } from '@crm/shared';
 import { AppError, conflict, forbidden, notFound } from '../errors.js';
 import { addOutboxEvent } from '../lib/outbox.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
+import { safeJobId } from '../lib/queue.js';
 import { logAccess, type AccessClient } from './access-logs.js';
 import { canOverride, type Actor, type ServiceCtx } from './context.js';
 import { ingestLead } from './leads.js';
@@ -331,10 +335,32 @@ export async function recordInbound(
         .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, lead.contact.id)));
       optedOut = true;
     }
-    return { conversation, message, created: !!inserted, optedOut };
+
+    // Wake the agent-worker (it debounces bursts): only for a new message of a conversation the
+    // AI still owns, from a lead who has not opted out. The gateway's raw payload stays here.
+    let outboxId: string | null = null;
+    if (inserted && conversation.status === 'ai' && !optedOut) {
+      const event: MessageReceivedEvent = {
+        type: EVENTS.messageReceived,
+        tenantId,
+        occurredAt: new Date().toISOString(),
+        message: { ...msg, fromPhone: lead.contact.phoneE164, raw: null },
+        contactId: lead.contact.id,
+        conversationId: conversation.id,
+      };
+      outboxId = await addOutboxEvent(tx, {
+        tenantId,
+        queue: EVENT_QUEUE[event.type],
+        name: event.type,
+        payload: event,
+        jobId: safeJobId('msg', msg.messageId),
+      });
+    }
+    return { conversation, message, created: !!inserted, optedOut, outboxId };
   });
 
   if (out.created) {
+    await ctx.outbox.flush([out.outboxId]);
     ctx.realtime.emitToTenant(tenantId, 'message.created', out.message);
     ctx.realtime.emitToTenant(tenantId, 'conversation.updated', out.conversation);
   }
