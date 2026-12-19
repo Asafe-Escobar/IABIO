@@ -245,6 +245,13 @@ describe('internal routes', () => {
     expect(conv.json().status).toBe('human');
   });
 
+  it('outbound with a repeated waMessageId is a 409, not a 500', async () => {
+    const r = (await env.app.inject({ method: 'POST', url: '/internal/inbound-messages', headers: auth, payload: { ...msg('w7'), message: { ...msg('w7').message, fromPhone: '+5511911110000' } } })).json();
+    const body = { tenantId: env.tenantId, conversationId: r.conversationId, author: 'ai', text: 'oi', waMessageId: 'dup-out' };
+    expect((await env.app.inject({ method: 'POST', url: '/internal/messages', headers: auth, payload: body })).statusCode).toBe(201);
+    expect((await env.app.inject({ method: 'POST', url: '/internal/messages', headers: auth, payload: body })).statusCode).toBe(409);
+  });
+
   it('stage by the AI: disqualify needs a reason', async () => {
     const r = (await env.app.inject({ method: 'POST', url: '/internal/inbound-messages', headers: auth, payload: { ...msg('w9'), message: { ...msg('w9').message, fromPhone: '+5511922221111' } } })).json();
     const bad = await env.app.inject({ method: 'PATCH', url: `/internal/opportunities/${r.opportunityId}/stage`, headers: auth, payload: { tenantId: env.tenantId, stage: 'DISQUALIFIED' } });

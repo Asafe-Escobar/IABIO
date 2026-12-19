@@ -8,7 +8,7 @@ import { authErrors, bearer } from './common.js';
 const docBody = z.object({
   title: z.string().trim().min(1).max(200),
   content: z.string().min(1).max(200_000),
-  sourceUrl: z.url().max(2000).nullable().optional(),
+  sourceUrl: z.url({ protocol: /^https?$/, hostname: z.regexes.domain }).max(2000).nullable().optional(),
   active: z.boolean().optional(),
 });
 

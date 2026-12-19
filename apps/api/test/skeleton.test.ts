@@ -16,7 +16,8 @@ let dbUp = true;
 beforeAll(async () => {
   app = await buildApp({
     config: testConfig(),
-    db: {} as Db, // skeleton routes below never touch the db
+    db: {} as Db,
+    userLookup: async (u) => u, // skeleton routes below never touch the db
     publisher: createMemoryPublisher(),
     healthChecks: { db: async () => dbUp },
   });
@@ -31,7 +32,9 @@ beforeAll(async () => {
 });
 afterAll(() => app.close());
 
-const tokenFor = (role: 'admin' | 'manager' | 'agent') => app.signAccessToken({ id: USER, tenantId: TENANT, role });
+// One user per role: the auth cache is keyed by user, as roles come from the database.
+const USERS = { agent: USER, manager: '33333333-3333-4333-8333-333333333333', admin: '44444444-4444-4444-8444-444444444444' } as const;
+const tokenFor = (role: 'admin' | 'manager' | 'agent') => app.signAccessToken({ id: USERS[role], tenantId: TENANT, role });
 
 describe('health', () => {
   it('reports ok when all checks pass', async () => {
@@ -150,7 +153,8 @@ describe('socket.io', () => {
 });
 
 async function buildForeignToken() {
-  const other = await buildApp({ config: testConfig({ JWT_SECRET: 'another-secret-another-secret-xx' }), db: {} as Db, publisher: createMemoryPublisher() });
+  const other = await buildApp({ config: testConfig({ JWT_SECRET: 'another-secret-another-secret-xx' }), db: {} as Db,
+    userLookup: async (u) => u, publisher: createMemoryPublisher() });
   const t = other.signAccessToken({ id: USER, tenantId: TENANT, role: 'admin' });
   await other.close();
   return t;

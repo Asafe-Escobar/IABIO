@@ -23,8 +23,9 @@ import {
   type MessageType,
   type OutboundText,
 } from '@crm/shared';
-import { AppError, conflict, notFound } from '../errors.js';
-import type { Actor, ServiceCtx } from './context.js';
+import { AppError, conflict, forbidden, notFound } from '../errors.js';
+import { PG, pgErrorCode } from '../lib/pg-errors.js';
+import { canOverride, type Actor, type ServiceCtx } from './context.js';
 import { ingestLead } from './leads.js';
 
 export interface ConversationFilter {
@@ -65,6 +66,34 @@ export async function getConversation(ctx: Pick<ServiceCtx, 'db'>, tenantId: str
  * Changes who is talking: `human` silences the AI (takeover), `ai` gives the conversation back,
  * `closed` ends it. Taking over also makes the human the owner of the open opportunity.
  */
+/** The open (non-terminal) opportunity of a contact, most recent first. */
+async function openOpportunityOf(db: ServiceCtx['db'], tenantId: string, contactId: string) {
+  const [opp] = await db
+    .select()
+    .from(opportunities)
+    .where(
+      and(
+        eq(opportunities.tenantId, tenantId),
+        eq(opportunities.contactId, contactId),
+        sql`${opportunities.stage} not in ('WON', 'LOST', 'DISQUALIFIED')`,
+      ),
+    )
+    .orderBy(desc(opportunities.createdAt))
+    .limit(1);
+  return opp;
+}
+
+/**
+ * An agent may act on a conversation only if no other human owns the deal;
+ * managers/admins may take over anything (same rule as accepting a handoff).
+ */
+function assertMayAct(opp: { ownerType: string; ownerUserId: string | null } | undefined, actor: Actor) {
+  if (actor.type !== 'human' || canOverride(actor) || !opp) return;
+  if (opp.ownerType === 'human' && opp.ownerUserId && opp.ownerUserId !== actor.userId) {
+    throw forbidden('Conversa atendida por outro atendente');
+  }
+}
+
 export async function setConversationStatus(
   ctx: ServiceCtx,
   tenantId: string,
@@ -72,6 +101,8 @@ export async function setConversationStatus(
   status: ConversationStatus,
   actor: Actor,
 ): Promise<Conversation> {
+  const conv = await getConversation(ctx, tenantId, id);
+  assertMayAct(await openOpportunityOf(ctx.db, tenantId, conv.contactId), actor);
   const row = await ctx.db.transaction(async (tx) => {
     const [updated] = await tx
       .update(conversations)
@@ -126,9 +157,10 @@ export async function sendHumanMessage(
   ctx: ServiceCtx,
   tenantId: string,
   conversationId: string,
-  userId: string,
+  actor: Extract<Actor, { type: 'human' }>,
   text: string,
 ): Promise<Message> {
+  const userId = actor.userId;
   const [row] = await ctx.db
     .select({ conversation: conversations, contact: contacts })
     .from(conversations)
@@ -139,6 +171,7 @@ export async function sendHumanMessage(
   if (conversation.status !== 'human') {
     throw conflict('Assuma a conversa antes de responder (status precisa ser "human")', { status: conversation.status });
   }
+  assertMayAct(await openOpportunityOf(ctx.db, tenantId, contact.id), actor);
   if (contact.optedOut) throw new AppError('UNPROCESSABLE', 'Contato pediu para não receber mensagens (opt-out)');
   if (!conversation.instanceId) throw new AppError('UNPROCESSABLE', 'Conversa sem número de WhatsApp vinculado');
 
@@ -226,6 +259,25 @@ export async function recordInbound(
 
   const optOut = isOptOutMessage(msg.text);
   const at = new Date(msg.timestamp);
+
+  // Gateway retry after the conversation was closed: the message already exists elsewhere.
+  const [seen] = await ctx.db
+    .select({ message: messages, conversation: conversations })
+    .from(messages)
+    .innerJoin(conversations, and(eq(conversations.tenantId, messages.tenantId), eq(conversations.id, messages.conversationId)))
+    .where(and(eq(messages.tenantId, tenantId), eq(messages.direction, 'inbound'), eq(messages.waMessageId, msg.messageId)))
+    .limit(1);
+  if (seen) {
+    return {
+      contactId: lead.contact.id,
+      opportunityId: lead.opportunity.id,
+      conversationId: seen.conversation.id,
+      messageId: seen.message.id,
+      created: false,
+      optedOut: lead.contact.optedOut,
+      conversationStatus: seen.conversation.status,
+    };
+  }
 
   const out = await ctx.db.transaction(async (tx) => {
     // The open conversation of this contact (one at a time); created on first message.
@@ -336,7 +388,11 @@ export async function recordOutbound(ctx: ServiceCtx, tenantId: string, input: R
       deliveryStatus: input.deliveryStatus,
       waMessageId: input.waMessageId ?? null,
     })
-    .returning();
+    .returning()
+    .catch((err: unknown) => {
+      if (pgErrorCode(err) === PG.uniqueViolation) throw conflict('Mensagem já registrada (waMessageId repetido)');
+      throw err;
+    });
   if (!message) throw new AppError('INTERNAL_ERROR', 'message insert failed');
   await ctx.db
     .update(conversations)

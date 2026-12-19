@@ -15,14 +15,15 @@ import {
 import {
   EVENTS,
   EVENT_QUEUE,
+  isTerminalStage,
   stageRequiresReason,
   type OpportunityStageChangedEvent,
   type OwnerType,
   type PipelineStage,
 } from '@crm/shared';
-import { AppError, notFound } from '../errors.js';
+import { AppError, forbidden, notFound } from '../errors.js';
 import { safeJobId } from '../lib/queue.js';
-import type { Actor, ServiceCtx } from './context.js';
+import { canOverride, type Actor, type ServiceCtx } from './context.js';
 
 export interface OpportunityFilter {
   stage?: PipelineStage | undefined;
@@ -96,6 +97,9 @@ export async function changeStage(
       .where(and(eq(opportunities.tenantId, tenantId), eq(opportunities.id, id)))
       .for('update');
     if (!current) throw notFound('Oportunidade');
+    if (isTerminalStage(current.stage) && current.stage !== input.stage && !canOverride(actor)) {
+      throw forbidden(`Oportunidade em ${current.stage}: só gestor ou admin pode reabrir`);
+    }
     if (current.stage === input.stage && (current.lostReason ?? undefined) === (stageRequiresReason(input.stage) ? reason : undefined)) {
       return { before: current, after: current };
     }

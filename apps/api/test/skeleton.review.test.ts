@@ -33,7 +33,8 @@ let app: App;
 let url: string;
 
 beforeAll(async () => {
-  app = await buildApp({ config: testConfig(), db: {} as Db, publisher: createMemoryPublisher() });
+  app = await buildApp({ config: testConfig(), db: {} as Db,
+    userLookup: async (u) => u, publisher: createMemoryPublisher() });
   app.get('/r/me', { preHandler: app.authenticate }, async (req) => ({ user: req.user }));
   app.get('/r/internal', { preHandler: app.requireInternal }, async () => ({ ok: true }));
   app.get('/r/app-500', async () => {
@@ -148,6 +149,7 @@ describe('log redaction (LOG_REDACT_PATHS)', () => {
     const logApp = await buildApp({
       config: testConfig(),
       db: {} as Db,
+    userLookup: async (u) => u, // no database in these tests
       publisher: createMemoryPublisher(),
       logger: { level: 'info', stream, redact: { paths: LOG_REDACT_PATHS, censor: '[redacted]' } },
     });

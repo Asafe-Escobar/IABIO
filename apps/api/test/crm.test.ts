@@ -215,7 +215,7 @@ describe('opportunities', () => {
 
     const dq = await env.app.inject({ method: 'PATCH', url: `/v1/opportunities/${oppId}/stage`, headers: agent.auth, payload: { stage: 'DISQUALIFIED', reason: 'Fora da região' } });
     expect(dq.json().lostReason).toBe('Fora da região');
-    const nurture = await env.app.inject({ method: 'PATCH', url: `/v1/opportunities/${oppId}/stage`, headers: agent.auth, payload: { stage: 'NURTURE' } });
+    const nurture = await env.app.inject({ method: 'PATCH', url: `/v1/opportunities/${oppId}/stage`, headers: manager.auth, payload: { stage: 'NURTURE' } });
     expect(nurture.json().lostReason).toBeNull();
   });
 
@@ -223,6 +223,15 @@ describe('opportunities', () => {
     const before = env.jobs.length;
     await env.app.inject({ method: 'PATCH', url: `/v1/opportunities/${oppId}/stage`, headers: agent.auth, payload: { stage: 'NURTURE' } });
     expect(env.jobs.length).toBe(before);
+  });
+
+  it('only managers/admins reopen a terminal stage', async () => {
+    const lead = await ingestLead(env.ctx, { tenantId: env.tenantId, phone: '5551977776666', attribution: { source: 'organic' } });
+    const url = `/v1/opportunities/${lead.opportunity.id}/stage`;
+    await env.app.inject({ method: 'PATCH', url, headers: agent.auth, payload: { stage: 'WON' } });
+    const reopen = await env.app.inject({ method: 'PATCH', url, headers: agent.auth, payload: { stage: 'NEW' } });
+    expect(reopen.statusCode).toBe(403);
+    expect((await env.app.inject({ method: 'PATCH', url, headers: manager.auth, payload: { stage: 'NEW' } })).json().stage).toBe('NEW');
   });
 
   it('owner/value edits are for managers; owner must be in the tenant', async () => {

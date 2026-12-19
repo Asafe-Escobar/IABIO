@@ -173,7 +173,7 @@ describe('human messages', () => {
 
 describe('findings', () => {
   // [M] Deactivated user keeps full access until the JWT expires (12h): authenticate only checks the signature.
-  it.fails('a deactivated user is locked out immediately', async () => {
+  it('a deactivated user is locked out immediately', async () => {
     const victim = await env.user('agent');
     const off = await env.app.inject({ method: 'PATCH', url: `/v1/users/${victim.id}`, headers: env.admin.auth, payload: { active: false } });
     expect(off.statusCode).toBe(200);
@@ -182,7 +182,7 @@ describe('findings', () => {
   });
 
   // [M] Demoted admin keeps admin powers (role read from token).
-  it.fails('a demoted admin loses admin routes immediately', async () => {
+  it('a demoted admin loses admin routes immediately', async () => {
     const other = await env.user('admin');
     await env.app.inject({ method: 'PATCH', url: `/v1/users/${other.id}`, headers: env.admin.auth, payload: { role: 'agent' } });
     const res = await env.app.inject({
@@ -195,7 +195,7 @@ describe('findings', () => {
   });
 
   // [m] Admin can lock the tenant out (deactivate/demote the last admin, including themselves).
-  it.fails('the last active admin cannot deactivate or demote themselves', async () => {
+  it('the last active admin cannot deactivate or demote themselves', async () => {
     const { tenantId } = env;
     const tId = await env.newTenant(`solo-${++seq}`);
     const solo = await env.user('admin', { tenantId: tId });
@@ -205,7 +205,7 @@ describe('findings', () => {
   });
 
   // [m] Stored XSS vector: sourceUrl accepts javascript: URLs, later rendered as a link in the panel.
-  it.fails('knowledge sourceUrl only accepts http(s)', async () => {
+  it('knowledge sourceUrl only accepts http(s)', async () => {
     const res = await env.app.inject({
       method: 'POST',
       url: '/v1/knowledge-docs',
@@ -216,7 +216,7 @@ describe('findings', () => {
   });
 
   // [m] Any agent can take over a conversation already owned by another attendant (bypasses acceptHandoff rules).
-  it.fails('an agent cannot take over a conversation owned by another agent', async () => {
+  it('an agent cannot take over a conversation owned by another agent', async () => {
     const f = await fixtureA();
     const acc = await env.app.inject({ method: 'POST', url: `/v1/handoffs/${f.handoffId}/accept`, headers: agentA.auth });
     expect(acc.statusCode).toBe(200);
@@ -232,7 +232,7 @@ describe('findings', () => {
   });
 
   // [M] Login has no brute-force protection (no rate limit / lockout).
-  it.fails('login is rate limited after repeated failures', async () => {
+  it('login is rate limited after repeated failures', async () => {
     let last = 0;
     for (let i = 0; i < 30; i++) {
       last = (

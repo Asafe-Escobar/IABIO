@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import fastifyCors from '@fastify/cors';
+import fastifyRateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Config } from './config.js';
 import type { Db } from './db.js';
-import { registerErrorHandling } from './errors.js';
+import { AppError, registerErrorHandling } from './errors.js';
 import { CENSOR, scrubPii } from '@crm/shared';
 import type { JobPublisher } from './lib/queue.js';
-import { authPlugin } from './plugins/auth.js';
+import { and, eq, users } from '@crm/db';
+import { authPlugin, type UserLookup } from './plugins/auth.js';
 import { realtimePlugin } from './plugins/realtime.js';
 import { swaggerPlugin } from './plugins/swagger.js';
 import { registerRoutes } from './routes/index.js';
@@ -20,6 +22,19 @@ export interface AppDeps {
   /** Extra readiness checks; `redis` comes from the publisher. */
   healthChecks?: Record<string, HealthCheck>;
   logger?: FastifyServerOptions['logger'];
+  /** Defaults to reading `users` from `db`. Tests without a database pass a stub. */
+  userLookup?: UserLookup;
+}
+
+/** Current role of an active user of the token's tenant, or null. */
+export function createDbUserLookup(db: Db): UserLookup {
+  return async (u) => {
+    const [row] = await db
+      .select({ id: users.id, tenantId: users.tenantId, role: users.role, active: users.active })
+      .from(users)
+      .where(and(eq(users.tenantId, u.tenantId), eq(users.id, u.id)));
+    return row?.active ? { id: row.id, tenantId: row.tenantId, role: row.role } : null;
+  };
 }
 
 export type App = FastifyInstance;
@@ -77,12 +92,19 @@ export async function buildApp(deps: AppDeps) {
   app.setSerializerCompiler(serializerCompiler);
   registerErrorHandling(app);
 
+  // Per-route limits only (login); counters in memory per process.
+  await app.register(fastifyRateLimit, {
+    global: false,
+    errorResponseBuilder: (_req, ctx) =>
+      new AppError('RATE_LIMITED', `Muitas tentativas; tente novamente em ${Math.ceil(ctx.ttl / 1000)} s`),
+  });
   await app.register(fastifyCors, { origin: config.CORS_ORIGINS.length ? config.CORS_ORIGINS : false, credentials: true });
   await app.register(swaggerPlugin, { exposeUi: config.NODE_ENV !== 'production' });
   await app.register(authPlugin, {
     jwtSecret: config.JWT_SECRET,
     jwtExpiresIn: config.JWT_EXPIRES_IN,
     internalToken: config.INTERNAL_API_TOKEN,
+    userLookup: deps.userLookup ?? createDbUserLookup(deps.db),
   });
   await app.register(realtimePlugin, { corsOrigins: config.CORS_ORIGINS });
 

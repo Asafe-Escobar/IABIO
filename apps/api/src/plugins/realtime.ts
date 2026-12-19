@@ -23,6 +23,8 @@ export type RealtimeEvent = (typeof REALTIME_EVENTS)[number];
 export interface RealtimeBus {
   emitToTenant(tenantId: string, event: RealtimeEvent, payload: unknown): void;
   emitToUser(userId: string, event: RealtimeEvent, payload: unknown): void;
+  /** Disconnects every socket of a user (deactivation, role change). */
+  disconnectUser(userId: string): void;
 }
 
 export const tenantRoom = (tenantId: string) => `tenant:${tenantId}`;
@@ -54,7 +56,7 @@ export const realtimePlugin = fp<{ corsOrigins: string[] }>(
       },
     );
 
-    io.use((socket: Socket, next) => {
+    io.use(async (socket: Socket, next) => {
       const raw: unknown = socket.handshake.auth?.['token'];
       const token = typeof raw === 'string' ? raw.replace(/^Bearer /, '') : '';
       let claims: { exp?: number };
@@ -63,7 +65,14 @@ export const realtimePlugin = fp<{ corsOrigins: string[] }>(
       } catch {
         return next(new Error('UNAUTHORIZED'));
       }
-      const user = claimsToUser(claims);
+      const fromToken = claimsToUser(claims);
+      if (!fromToken) return next(new Error('UNAUTHORIZED'));
+      let user: AuthUser | null;
+      try {
+        user = await app.resolveUser(fromToken);
+      } catch {
+        return next(new Error('UNAVAILABLE'));
+      }
       if (!user) return next(new Error('UNAUTHORIZED'));
       socket.data.user = user;
       socket.data.expiresAt = typeof claims.exp === 'number' ? claims.exp * 1000 : undefined;
@@ -99,6 +108,9 @@ export const realtimePlugin = fp<{ corsOrigins: string[] }>(
       },
       emitToUser: (userId, event, payload) => {
         io.to(userRoom(userId)).emit(event, payload);
+      },
+      disconnectUser: (userId) => {
+        io.in(userRoom(userId)).disconnectSockets(true);
       },
     } satisfies RealtimeBus);
 

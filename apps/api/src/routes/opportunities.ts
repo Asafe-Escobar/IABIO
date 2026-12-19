@@ -63,7 +63,7 @@ export const opportunityRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = asy
         response: { 200: opportunityDto, ...authErrors },
       },
     },
-    async (req) => changeStage(ctx, req.user.tenantId, req.params.id, req.body, { type: 'human', userId: req.user.id }),
+    async (req) => changeStage(ctx, req.user.tenantId, req.params.id, req.body, { type: 'human', userId: req.user.id, role: req.user.role }),
   );
 
   app.patch(

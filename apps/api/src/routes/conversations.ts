@@ -45,7 +45,7 @@ export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = as
         response: { 200: conversationDto, ...authErrors },
       },
     },
-    async (req) => setConversationStatus(ctx, req.user.tenantId, req.params.id, req.body.status, { type: 'human', userId: req.user.id }),
+    async (req) => setConversationStatus(ctx, req.user.tenantId, req.params.id, req.body.status, { type: 'human', userId: req.user.id, role: req.user.role }),
   );
 
   app.get(
@@ -78,6 +78,6 @@ export const conversationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = as
         response: { 202: messageDto, ...authErrors },
       },
     },
-    async (req, reply) => reply.status(202).send(await sendHumanMessage(ctx, req.user.tenantId, req.params.id, req.user.id, req.body.text)),
+    async (req, reply) => reply.status(202).send(await sendHumanMessage(ctx, req.user.tenantId, req.params.id, { type: 'human', userId: req.user.id, role: req.user.role }, req.body.text)),
   );
 };

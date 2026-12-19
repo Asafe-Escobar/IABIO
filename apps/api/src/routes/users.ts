@@ -53,6 +53,14 @@ export const userRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app
         response: { 200: userDto, ...authErrors },
       },
     },
-    async (req) => updateUser(ctx, req.user.tenantId, req.params.id, req.body),
+    async (req) => {
+      const user = await updateUser(ctx, req.user.tenantId, req.params.id, req.body);
+      // Role/active/password changes apply now, not when the token expires.
+      app.invalidateUser(user.id);
+      if (req.body.role !== undefined || req.body.active !== undefined || req.body.password !== undefined) {
+        ctx.realtime.disconnectUser(user.id);
+      }
+      return user;
+    },
   );
 };

@@ -68,19 +68,33 @@ export async function updateUser(
   id: string,
   input: { name?: string | undefined; role?: UserRole | undefined; active?: boolean | undefined; password?: string | undefined },
 ): Promise<User> {
-  const [row] = await ctx.db
-    .update(users)
-    .set({
-      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-      ...(input.role !== undefined ? { role: input.role } : {}),
-      ...(input.active !== undefined ? { active: input.active, ...(input.active ? {} : { online: false }) } : {}),
-      ...(input.password !== undefined ? { passwordHash: await hashPassword(input.password) } : {}),
-      updatedAt: sql`now()`,
-    })
-    .where(and(eq(users.tenantId, tenantId), eq(users.id, id)))
-    .returning();
-  if (!row) throw notFound('Usuário');
-  return row;
+  const passwordHash = input.password !== undefined ? await hashPassword(input.password) : undefined;
+  return ctx.db.transaction(async (tx) => {
+    // Lock the tenant's active admins so two concurrent demotions cannot both pass the check.
+    const admins = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.tenantId, tenantId), eq(users.role, 'admin'), eq(users.active, true)))
+      .for('update');
+    const isActiveAdmin = admins.some((a) => a.id === id);
+    const losesAdmin = (input.role !== undefined && input.role !== 'admin') || input.active === false;
+    if (isActiveAdmin && losesAdmin && admins.length <= 1) {
+      throw conflict('O tenant precisa de ao menos um administrador ativo');
+    }
+    const [row] = await tx
+      .update(users)
+      .set({
+        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+        ...(input.role !== undefined ? { role: input.role } : {}),
+        ...(input.active !== undefined ? { active: input.active, ...(input.active ? {} : { online: false }) } : {}),
+        ...(passwordHash !== undefined ? { passwordHash } : {}),
+        updatedAt: sql`now()`,
+      })
+      .where(and(eq(users.tenantId, tenantId), eq(users.id, id)))
+      .returning();
+    if (!row) throw notFound('Usuário');
+    return row;
+  });
 }
 
 /** Attendant availability, used by the round-robin of handoffs (§9). */
