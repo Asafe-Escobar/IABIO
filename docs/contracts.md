@@ -24,7 +24,7 @@ e `apps/agent-worker` deve seguir estes pontos.
 | `contact.updated` | tenant | `Contact` | lead novo/atualizado, edição no painel |
 | `opportunity.updated` | tenant | `Opportunity` | criação, troca de etapa, dono, score, aceite de handoff |
 | `qualification.updated` | tenant | `Qualification` | IA ou painel grava um campo |
-| `conversation.updated` | tenant | `Conversation` | nova mensagem recebida, takeover/devolução/encerramento, handoff |
+| `conversation.updated` | tenant | `Conversation` | nova mensagem recebida, resposta da IA (turno), takeover/devolução/encerramento, handoff |
 | `message.created` | tenant | `Message` | mensagem recebida, resposta da IA, mensagem do atendente |
 | `message.updated` | tenant | `Message` | status de entrega (`sent`, `delivered`, `read`, `failed`, `blocked`) |
 | `handoff.created` | tenant | `Handoff` | IA pede um humano |
@@ -36,6 +36,24 @@ O gateway publica `instance.updated` via `POST /internal/realtime`; payload fora
 Datas chegam como string ISO 8601 (mesmo formato do REST). Os payloads passam pelo mesmo schema
 do REST antes de sair, então colunas internas (ex.: `messages.raw`) nunca chegam ao navegador.
 Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não há replay).
+
+### Inbox
+- `GET /v1/conversations` devolve `ConversationListItem`: a conversa + `contact { id, name, phoneE164, optedOut }`
+  + `lastMessage` (ou `null`), ordenada pela atividade mais recente (entrada ou saída). `q` busca por nome
+  ou dígitos do telefone. A lista não grava `access_logs`; abrir a conversa ou as mensagens grava `view`.
+
+### Cérebro do agente (admin e gestor)
+- Perfil e persona: `GET/PUT /v1/brain/profile` (cada `PUT` cria a versão n+1 ativa),
+  `GET /v1/brain/profile/versions`, `POST /v1/brain/profile/versions/{version}/activate` (voltar versão).
+- Aprendizado: `GET/PUT /v1/brain/learning` (`mode`: `manual` ou `auto`).
+- Entradas: `GET /v1/brain/entries?type&status&source&q`, `POST .../{id}/approve`, `.../reject`, `.../retire`
+  e `.../answer` (só lacuna: vira fato aprovado + documento de conhecimento; lacuna nunca é "aprovada").
+  Fato e lacuna só com humano (o banco também recusa).
+- Versões: cada aprovação/aposentadoria gera a versão n+1. A primeira entra ativa; as seguintes em
+  `canary` (percentual `promptRolloutPercent`, padrão 10%). `GET /v1/brain/versions`,
+  `POST /v1/brain/versions/{version}/promote` e `.../discard`.
+- Memória do lead na ficha: `GET /v1/contacts/{id}/memories` (qualquer atendente);
+  `PUT/DELETE /v1/contacts/{id}/memories/{key}` (gestor; o extrator nunca sobrescreve o que um humano escreveu).
 
 ## Entrega de eventos (vale para todos os consumidores)
 - Eventos de mudança de estado (`opportunity.stage_changed`, `handoff.created`, `outbound.text` do
@@ -62,11 +80,26 @@ Eventos são avisos: depois de reconectar, recarregue as listas pelo REST (não 
   (nunca X-Forwarded-For): liste o endereço do proxy/sidecar se houver um na frente.
 
 ## Agent-worker / workers
+- Gatilho: a API publica `message.received` (fila `inbound-messages`, via outbox, jobId `msg__<waId>`)
+  para mensagem nova de conversa com a IA e lead sem opt-out; `message.raw` vai `null`.
+- Rotas do turno (todas com `tenantId`, token interno):
+  - `GET /internal/conversations/{id}/context?tenantId=`: tenant (fuso, `handoffThreshold`, `agentConfig` cru),
+    perfil ativo (versão), cérebro (versão do canary ou ativa, estável por conversa, + playbook),
+    contato sem telefone/e-mail + memórias, oportunidade (atribuição, qualificações, `missingFields`),
+    conversa (`summary`, cursor, `aiTurnCount`, `maxAiTurns` 40), até 20 mensagens após o resumo em ordem
+    crescente, `latestInboundMessageId` (debounce) e sinais (`firstMessage`, `daysSinceLastInbound`,
+    `outsideBusinessHours`, `now`).
+  - `POST /internal/knowledge/search` `{ embedding[1024], limit<=10 }` → `{ items: [{ kind: chunk|fact, id, docId, title, content, similarity }] }`.
+  - `POST /internal/brain/examples/search` `{ embedding, limit<=5 }` → `{ items: [{ id, content, outcome, similarity }] }`.
+  - `POST /internal/agent-runs` → `{ id }` (status `error` exige `error`; `triggerMessageId` precisa ser desta conversa).
+  - `PUT /internal/contacts/{id}/memories` `{ memories: [{ key, value, confidence, sourceMessageId? }] }` → lista atualizada.
+  - `PATCH /internal/conversations/{id}/summary` `{ summary, summarizedUntilMessageId }` (mensagem desta conversa).
+  - `POST /internal/conversations/{id}/replies` `{ messages[1..3], dedupeKey, agentRunId?, triggerMessageId? }`
+    → `{ messageIds, created }`: grava `queued`, enfileira no gateway via outbox, conta 1 turno; mesmo
+    `dedupeKey` devolve as mesmas mensagens. 409 sem IA ou com 40 turnos (faça o handoff), 422 opt-out.
 - `POST /internal/messages` com `author: "ai"` responde **409** se a conversa não estiver com a IA
   (houve handoff/takeover): parar o turno e não enviar.
 - Worker de conversões deduplica por `(opportunity, event, platform)`.
-- Fila `knowledge` (job `knowledge.doc_changed`) precisa entrar em `QUEUES` de `@crm/shared`
-  (hoje a constante fica em `apps/api/src/services/knowledge.ts`).
 - Follow-ups: não agendar nem enviar para etapa terminal nem para conversa com humano.
 
 ## Captação
