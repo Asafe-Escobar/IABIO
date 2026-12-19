@@ -43,6 +43,21 @@ export const configSchema = z
     API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
     API_PUBLIC_URL: z.preprocess(emptyToUndefined, z.url().optional()),
     CORS_ORIGINS: csv,
+    /**
+     * Which proxies may set X-Forwarded-For. Default false (trust none). Accepts "true"
+     * or a comma-separated list of proxy IPs/CIDRs ("10.0.0.0/8,127.0.0.1").
+     */
+    TRUST_PROXY: z.preprocess(
+      emptyToUndefined,
+      z
+        .string()
+        .optional()
+        .transform((v): boolean | string[] => {
+          if (!v || v === 'false') return false;
+          if (v === 'true') return true;
+          return v.split(',').map((s) => s.trim()).filter(Boolean);
+        }),
+    ),
 
     DATABASE_URL: z.string().min(1),
     REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
@@ -55,7 +70,10 @@ export const configSchema = z
     META_VERIFY_TOKEN: optionalSecret,
     META_PAGE_TENANTS: pageTenantMap,
     GOOGLE_LEADFORM_KEY: optionalSecret,
-    /** Single-tenant phase: tenant used when a webhook cannot be mapped to one. */
+    /**
+     * Single-tenant phase only: tenant for webhooks when META_PAGE_TENANTS is empty.
+     * Once the map has entries, unknown pages are dropped, never sent to this tenant.
+     */
     DEFAULT_TENANT_ID: z.preprocess(emptyToUndefined, z.uuid().optional()),
   })
   .superRefine((cfg, ctx) => {

@@ -46,6 +46,22 @@ export interface AuthPluginOptions {
 }
 
 const isRole = (v: unknown): v is UserRole => typeof v === 'string' && (USER_ROLES as readonly string[]).includes(v);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const JWT_ALGORITHM = 'HS256';
+
+/**
+ * The only way a token becomes a user (HTTP and Socket.IO): rejects tokens that are
+ * correctly signed but lack a valid user id, tenant id or role.
+ */
+export function claimsToUser(payload: unknown): AuthUser | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const { sub, tid, role } = payload as Record<string, unknown>;
+  if (typeof sub !== 'string' || !UUID_RE.test(sub)) return null;
+  if (typeof tid !== 'string' || !UUID_RE.test(tid)) return null;
+  if (!isRole(role)) return null;
+  return { id: sub, tenantId: tid, role };
+}
 
 /** Constant-time comparison that does not leak the length of the expected value. */
 export function safeEqual(a: string, b: string): boolean {
@@ -58,12 +74,12 @@ export const authPlugin = fp<AuthPluginOptions>(
   async (app, opts) => {
     await app.register(fastifyJwt, {
       secret: opts.jwtSecret,
-      sign: { expiresIn: opts.jwtExpiresIn },
+      sign: { algorithm: JWT_ALGORITHM, expiresIn: opts.jwtExpiresIn },
+      verify: { algorithms: [JWT_ALGORITHM] },
       formatUser: (payload) => {
-        if (typeof payload.sub !== 'string' || typeof payload.tid !== 'string' || !isRole(payload.role)) {
-          throw unauthorized('Token inválido');
-        }
-        return { id: payload.sub, tenantId: payload.tid, role: payload.role };
+        const user = claimsToUser(payload);
+        if (!user) throw unauthorized('Token inválido');
+        return user;
       },
     });
 

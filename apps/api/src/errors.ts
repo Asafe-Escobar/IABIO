@@ -74,7 +74,11 @@ export function registerErrorHandling(app: FastifyInstance): void {
       reply.status(status).send({ error: { code, message, details, requestId: request.id } } satisfies ErrorResponse);
 
     if (err instanceof AppError) {
-      if (err.statusCode >= 500) request.log.error({ err }, err.message);
+      if (err.statusCode >= 500) {
+        // Server-side faults: details stay in the log, the client gets a generic message.
+        request.log.error({ err, details: err.details }, err.message);
+        return send(err.statusCode, err.code === 'SERVICE_UNAVAILABLE' ? err.code : 'INTERNAL_ERROR', err.code === 'SERVICE_UNAVAILABLE' ? err.message : 'Erro interno');
+      }
       return send(err.statusCode, err.code, err.message, err.details);
     }
 

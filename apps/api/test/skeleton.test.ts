@@ -139,6 +139,13 @@ describe('socket.io', () => {
     app.realtime.emitToTenant(TENANT, 'message.created', { id: 'm1' });
     expect(await received).toEqual({ id: 'm1' });
     good.close();
+
+    // a socket is dropped when its token expires
+    const shortLived = app.jwt.sign({ sub: USER, tid: TENANT, role: 'agent' }, { expiresIn: 1 });
+    const brief = ioClient(url, { transports: ['websocket'], auth: { token: shortLived }, reconnection: false });
+    const reason = await new Promise<string>((resolve) => brief.on('disconnect', resolve));
+    expect(reason).toBe('io server disconnect');
+    brief.close();
   });
 });
 

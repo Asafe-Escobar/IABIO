@@ -1,6 +1,6 @@
 import fp from 'fastify-plugin';
 import { Server, type Socket } from 'socket.io';
-import type { AccessTokenClaims, AuthUser } from './auth.js';
+import { claimsToUser, type AuthUser } from './auth.js';
 
 /**
  * Events pushed to the panel over Socket.IO. Rooms: `tenant:<id>` (everyone in the tenant)
@@ -16,6 +16,7 @@ export const REALTIME_EVENTS = [
   'handoff.accepted',
   'qualification.updated',
   'instance.updated',
+  'session.expired',
 ] as const;
 export type RealtimeEvent = (typeof REALTIME_EVENTS)[number];
 
@@ -36,7 +37,11 @@ declare module 'fastify' {
 
 interface SocketData {
   user: AuthUser;
+  expiresAt: number | undefined;
 }
+
+/** setTimeout max (~24.8 days); longer expirations are re-armed. */
+const MAX_TIMER_MS = 2_147_483_647;
 
 export const realtimePlugin = fp<{ corsOrigins: string[] }>(
   async (app, opts) => {
@@ -52,18 +57,39 @@ export const realtimePlugin = fp<{ corsOrigins: string[] }>(
     io.use((socket: Socket, next) => {
       const raw: unknown = socket.handshake.auth?.['token'];
       const token = typeof raw === 'string' ? raw.replace(/^Bearer /, '') : '';
+      let claims: { exp?: number };
       try {
-        const claims = app.jwt.verify<AccessTokenClaims>(token);
-        socket.data.user = { id: claims.sub, tenantId: claims.tid, role: claims.role } satisfies AuthUser;
-        next();
+        claims = app.jwt.verify<{ exp?: number }>(token);
       } catch {
-        next(new Error('UNAUTHORIZED'));
+        return next(new Error('UNAUTHORIZED'));
       }
+      const user = claimsToUser(claims);
+      if (!user) return next(new Error('UNAUTHORIZED'));
+      socket.data.user = user;
+      socket.data.expiresAt = typeof claims.exp === 'number' ? claims.exp * 1000 : undefined;
+      next();
     });
 
     io.on('connection', (socket) => {
       const user = socket.data.user;
       void socket.join([tenantRoom(user.tenantId), userRoom(user.id)]);
+      // The socket must not outlive its token: drop it at `exp`; the client reconnects with a fresh one.
+      const { expiresAt } = socket.data;
+      if (expiresAt !== undefined) {
+        let timer: NodeJS.Timeout;
+        const arm = () => {
+          const ms = expiresAt - Date.now();
+          if (ms <= 0) {
+            socket.emit('session.expired', {});
+            socket.disconnect(true);
+            return;
+          }
+          timer = setTimeout(arm, Math.min(ms, MAX_TIMER_MS));
+          timer.unref();
+        };
+        arm();
+        socket.on('disconnect', () => clearTimeout(timer));
+      }
     });
 
     app.decorate('io', io);

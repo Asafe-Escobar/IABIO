@@ -5,6 +5,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 import { registerErrorHandling } from './errors.js';
+import { CENSOR, scrubPii } from './lib/log-scrub.js';
 import type { JobPublisher } from './lib/queue.js';
 import { authPlugin } from './plugins/auth.js';
 import { realtimePlugin } from './plugins/realtime.js';
@@ -38,29 +39,38 @@ export const LOG_REDACT_PATHS = [
   '*.text',
 ];
 
+/** Logger options. Overrides (tests) keep the PII scrubber: it cannot be turned off. */
+type LoggerOpts = Exclude<FastifyServerOptions['logger'], boolean | undefined>;
+
+export function loggerOptions(config: Config, override?: AppDeps['logger']): LoggerOpts | false {
+  if (override === false || (override === undefined && config.NODE_ENV === 'test')) return false;
+  const base: LoggerOpts = {
+    level: config.LOG_LEVEL,
+    redact: { paths: LOG_REDACT_PATHS, censor: CENSOR },
+    serializers: {
+      // Query strings may carry hub.verify_token and similar secrets: log only the path.
+      req: (req: { method: string; url: string; id: string }) => ({ id: req.id, method: req.method, path: req.url.split('?')[0] }),
+    },
+  };
+  const extra: LoggerOpts = typeof override === 'object' && override ? override : {};
+  return {
+    ...base,
+    ...extra,
+    formatters: { ...extra.formatters, log: (obj: Record<string, unknown>) => scrubPii(obj) as Record<string, unknown> },
+  };
+}
+
 export async function buildApp(deps: AppDeps) {
   const { config } = deps;
-  const loggerOpt =
-    deps.logger ??
-    (config.NODE_ENV === 'test'
-      ? false
-      : {
-          level: config.LOG_LEVEL,
-          redact: { paths: LOG_REDACT_PATHS, censor: '[redacted]' },
-          serializers: {
-            // Query strings may carry hub.verify_token and similar secrets: log only the path.
-            req: (req: { method: string; url: string; id: string }) => ({ id: req.id, method: req.method, path: req.url.split('?')[0] }),
-          },
-        });
 
   const app = Fastify({
-    logger: loggerOpt,
+    logger: loggerOptions(config, deps.logger),
     genReqId: (req) => {
       const incoming = req.headers['x-request-id'];
       return typeof incoming === 'string' && /^[\w-]{8,64}$/.test(incoming) ? incoming : randomUUID();
     },
     bodyLimit: 1_048_576,
-    trustProxy: true,
+    trustProxy: config.TRUST_PROXY,
   }).withTypeProvider<ZodTypeProvider>();
 
   app.setValidatorCompiler(validatorCompiler);

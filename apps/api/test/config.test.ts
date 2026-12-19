@@ -44,4 +44,10 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...base, META_PAGE_TENANTS: `123:${t}` }).META_PAGE_TENANTS.get('123')).toBe(t);
     expect(() => loadConfig({ ...base, META_PAGE_TENANTS: '123:not-a-uuid' })).toThrow(/META_PAGE_TENANTS/);
   });
+
+  it('TRUST_PROXY defaults to false and accepts true or an IP list', () => {
+    expect(loadConfig(base).TRUST_PROXY).toBe(false);
+    expect(loadConfig({ ...base, TRUST_PROXY: 'true' }).TRUST_PROXY).toBe(true);
+    expect(loadConfig({ ...base, TRUST_PROXY: '10.0.0.0/8, 127.0.0.1' }).TRUST_PROXY).toEqual(['10.0.0.0/8', '127.0.0.1']);
+  });
 });

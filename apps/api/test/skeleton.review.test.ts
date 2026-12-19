@@ -69,7 +69,7 @@ describe('JWT hardening', () => {
   });
 
   // Finding: algorithm not pinned. Same secret, so not exploitable, but the spec checklist asks for a fixed alg.
-  it.fails('accepts only HS256 (algorithm pinned)', async () => {
+  it('accepts only HS256 (algorithm pinned)', async () => {
     const t = hsToken({ sub: USER, tid: TENANT_A, role: 'agent', iat: now(), exp: now() + 60 }, 'HS512');
     expect((await app.inject({ url: '/r/me', headers: { authorization: `Bearer ${t}` } })).statusCode).toBe(401);
   });
@@ -91,7 +91,7 @@ describe('internal token', () => {
 
 describe('error responses', () => {
   // Finding: AppError details are sent to the client even on 5xx.
-  it.fails('5xx AppError does not leak details to the client', async () => {
+  it('5xx AppError does not leak details to the client', async () => {
     const res = await app.inject('/r/app-500');
     expect(res.statusCode).toBe(500);
     expect(res.body).not.toContain('select * from');
@@ -130,7 +130,7 @@ describe('socket.io tenant isolation', () => {
   });
 
   // Finding: realtime.ts:56 uses app.jwt.verify without the claim checks of formatUser (auth.ts:63).
-  it.fails('rejects a validly signed token without tid/role (would join room "tenant:undefined")', async () => {
+  it('rejects a validly signed token without tid/role (would join room "tenant:undefined")', async () => {
     const t = hsToken({ sub: USER, iat: now(), exp: now() + 60 });
     await expect(connect(t)).rejects.toThrow('UNAUTHORIZED');
   });
@@ -163,7 +163,7 @@ describe('log redaction (LOG_REDACT_PATHS)', () => {
   });
 
   // Finding: wildcard paths only cover one level; snake_case / inbound names not covered.
-  it.fails('redacts nested and snake_case PII (phone_e164, fromPhone, nested text)', async () => {
+  it('redacts nested and snake_case PII (phone_e164, fromPhone, nested text)', async () => {
     const out = await logged({
       job: { data: { contact: { phone: '+5511911112222' } } },
       row: { phone_e164: '+5511933334444' },
