@@ -49,3 +49,4 @@ e `apps/agent-worker` deve seguir estes pontos.
 - Gateway/workers: jobs publicados no Redis carregam telefone e texto; usar `removeOnComplete`/`removeOnFail` com retenção curta (LGPD), porque a exclusão do titular não alcança jobs já publicados.
 - Outbox: eventos mortos (20 tentativas) nunca são podados; falta alerta no painel e rotina de limpeza.
 - Relay da outbox segura a transação durante o publish (até 5 s por linha). Aceitável no MVP; rever se o volume crescer.
+- LGPD: ainda não há rota de exportação de dados do titular (o `access_logs` já aceita a ação `export`, mas nada a usa).
