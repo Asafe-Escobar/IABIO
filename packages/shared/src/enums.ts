@@ -205,3 +205,47 @@ export type DataSubjectRequestStatus = (typeof DATA_SUBJECT_REQUEST_STATUSES)[nu
 
 /** Opt-out keywords (section 3.1 item 4). Compare against normalized text. */
 export const OPT_OUT_KEYWORDS = ['parar', 'sair', 'não quero', 'pare', 'remover'] as const;
+
+// ---------------------------------------------------------------------------
+// Agent brain and learning (docs/agent-brain.md sections 3, 7 and 8)
+// ---------------------------------------------------------------------------
+/** `fact` (FAQ answer), `playbook` (how to conduct), `gap` (question the brain cannot answer), `example` (good excerpt). */
+export const BRAIN_ENTRY_TYPES = ['fact', 'playbook', 'gap', 'example'] as const;
+export type BrainEntryType = (typeof BRAIN_ENTRY_TYPES)[number];
+
+/** Entry types that always need a human approval, whatever the learning mode. */
+export const HUMAN_APPROVAL_ONLY_ENTRY_TYPES = ['fact', 'gap'] as const satisfies readonly BrainEntryType[];
+
+export const BRAIN_ENTRY_STATUSES = ['proposed', 'approved', 'rejected', 'retired'] as const;
+export type BrainEntryStatus = (typeof BRAIN_ENTRY_STATUSES)[number];
+
+/** `mined` by the daily learning job, or written `manual`ly by a manager. */
+export const BRAIN_ENTRY_SOURCES = ['mined', 'manual'] as const;
+export type BrainEntrySource = (typeof BRAIN_ENTRY_SOURCES)[number];
+
+/** `agent_config.learning.mode`: `manual` (default) or `auto` (playbook/example only). */
+export const LEARNING_MODES = ['manual', 'auto'] as const;
+export type LearningMode = (typeof LEARNING_MODES)[number];
+export const DEFAULT_LEARNING_MODE: LearningMode = 'manual';
+
+/**
+ * Lifecycle of a brain version: `draft` (being assembled), `canary` (rollout % of
+ * conversations), `active` (default for everyone), `retired` (replaced or rolled back).
+ */
+export const BRAIN_VERSION_STATUSES = ['draft', 'canary', 'active', 'retired'] as const;
+export type BrainVersionStatus = (typeof BRAIN_VERSION_STATUSES)[number];
+
+/** How the conversation behind a `brain_examples` row ended. */
+export const BRAIN_EXAMPLE_OUTCOMES = ['qualified', 'scheduled', 'won', 'lost', 'disqualified', 'opted_out'] as const;
+export type BrainExampleOutcome = (typeof BRAIN_EXAMPLE_OUTCOMES)[number];
+
+/** Who wrote a `contact_memories` fact. */
+export const CONTACT_MEMORY_SOURCES = ['extractor', 'human', 'lead_form'] as const;
+export type ContactMemorySource = (typeof CONTACT_MEMORY_SOURCES)[number];
+
+/** Outcome of one agent turn (`agent_runs.status`). */
+export const AGENT_RUN_STATUSES = ['replied', 'handoff', 'skipped', 'error'] as const;
+export type AgentRunStatus = (typeof AGENT_RUN_STATUSES)[number];
+
+/** `contact_memories.key`: snake_case slug, 1–64 chars (DB check uses the same pattern). */
+export const CONTACT_MEMORY_KEY_PATTERN = /^[a-z0-9_]{1,64}$/;

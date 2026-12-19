@@ -7,3 +7,4 @@ export * from './scrub.js';
 export * from './optout.js';
 export * from './rules/index.js';
 export * from './hash.js';
+export * from './brain.js';
