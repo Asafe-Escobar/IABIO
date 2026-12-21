@@ -19,8 +19,13 @@ import { type ClinicalSpecialty, type ProfessionalRegistrationStatus } from '@cr
 import { AppError, conflict, notFound } from '../errors.js';
 import { assertStrongPassword } from './passwords.js';
 
-export async function listPublicInstitutions(db: DbOrTx) {
-  return db.select({ id: tenants.id, name: tenants.name, slug: tenants.slug }).from(tenants).where(eq(tenants.status, 'active')).orderBy(tenants.name);
+/** The institution of a signup link (by slug); never the whole list of tenants. */
+export async function findPublicInstitution(db: DbOrTx, slug: string) {
+  return db
+    .select({ id: tenants.id, name: tenants.name, slug: tenants.slug })
+    .from(tenants)
+    .where(and(eq(tenants.slug, slug.trim().toLowerCase()), eq(tenants.status, 'active')))
+    .limit(1);
 }
 
 export interface ProfessionalRegistrationInput {
@@ -39,11 +44,14 @@ export async function registerProfessional(db: DbOrTx, input: ProfessionalRegist
   if (tenant.status !== 'active') throw new AppError('TENANT_SUSPENDED', 'Instituição indisponível para cadastro');
   const email = input.email.trim().toLowerCase();
   assertStrongPassword(input.password, email, 'password');
+  // Same answer whether the e-mail is known or not (no enumeration): a duplicate is dropped silently.
   const [existingUser] = await db.select({ id: users.id }).from(users).where(eq(users.email, email));
-  if (existingUser) throw conflict('E-mail já cadastrado');
   const [existingReg] = await db.select({ id: professionalRegistrations.id }).from(professionalRegistrations).where(eq(professionalRegistrations.email, email));
-  if (existingReg) throw conflict('Já existe um cadastro com este e-mail');
-  const [row] = await db
+  if (existingUser || existingReg) {
+    await hashPassword(input.password); // same timing as a new signup
+    return { status: 'pending' as const };
+  }
+  await db
     .insert(professionalRegistrations)
     .values({
       tenantId: input.tenantId,
@@ -54,8 +62,8 @@ export async function registerProfessional(db: DbOrTx, input: ProfessionalRegist
       registry: input.registry.trim(),
       phone: input.phone?.trim() || null,
     })
-    .returning({ id: professionalRegistrations.id, status: professionalRegistrations.status, specialty: professionalRegistrations.specialty, createdAt: professionalRegistrations.createdAt });
-  return row!;
+    .onConflictDoNothing();
+  return { status: 'pending' as const };
 }
 
 /** Manager view: requests of the institution with status filter (default pending), never the password hash. */

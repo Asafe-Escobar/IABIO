@@ -1,3 +1,4 @@
+import { grantAiConsents } from './helpers/consents.js';
 import { accessLogs, and, contacts, eq, users } from '@crm/db';
 import { todayInBirthDateTimezone, type UserRole } from '@crm/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -12,6 +13,7 @@ async function mkContact(name: string, extra: Partial<typeof contacts.$inferInse
     .insert(contacts)
     .values({ tenantId: env.tenantId, name, phoneE164: `+55219${String(40_000_000 + ++seq).padStart(8, '0')}`, ...extra })
     .returning();
+  await grantAiConsents(env.db, env.tenantId, c!.id);
   return c!;
 }
 

@@ -7,6 +7,7 @@
  *
  * Private doctor notes are NOT sent to the model and phone/e-mail are never included.
  */
+import { assertOfficialEndpoint } from '../lib/ai-endpoint.js';
 import {
   agentSettingsSchema,
   createAiProvider,
@@ -98,7 +99,8 @@ export function makeDefaultClinicalAiRunner(ctx: ServiceCtx, connectors: Connect
       defaultProvider: connectors.defaultAiProvider ?? 'openai',
       platformOpenAIKey: connectors.platform.openaiApiKey,
     });
-    const client = createAiProvider(ai.provider, ai.apiKey, ai.baseUrl);
+    assertOfficialEndpoint(ai.baseUrl);
+    const client = createAiProvider(ai.provider, ai.apiKey, null);
     const started = Date.now();
     const output: ClinicalAiOutput = input.output ?? 'analysis';
     const responseSchema = output === 'pre_consult_summary' ? preConsultSummarySchema : clinicalAiAnalysisSchema;
@@ -351,7 +353,8 @@ export function makeDefaultTextAiRunner(ctx: ServiceCtx, connectors: ConnectorDe
   return async ({ tenantId, system, user }) => {
     const settings = agentSettingsSchema.parse(await getAgentSettings(ctx, connectors, tenantId));
     const ai = resolveAi(settings, { defaultProvider: connectors.defaultAiProvider ?? 'openai', platformOpenAIKey: connectors.platform.openaiApiKey });
-    const client = createAiProvider(ai.provider, ai.apiKey, ai.baseUrl);
+    assertOfficialEndpoint(ai.baseUrl);
+    const client = createAiProvider(ai.provider, ai.apiKey, null);
     const started = Date.now();
     const res = await client.structured({
       model: ai.modelSettings.turnModel ?? (ai.provider === 'openai' ? 'gpt-5.4-mini' : 'claude-haiku-5-5'),

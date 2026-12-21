@@ -213,6 +213,10 @@ export const authPlugin = fp<AuthPluginOptions>(
       if (current === 'suspended') throw new AppError('TENANT_SUSPENDED', 'Instituição suspensa');
       if (!current || sessionRevoked(request.user, current)) throw unauthorized('Usuário inativo ou removido');
       if (!portalAllows(current.role, request.routeOptions.url ?? '')) throw forbidden('Perfil sem acesso a esta área do sistema');
+      // The platform operator (proxy user) never sees clinical records (LGPD: health data).
+      if (current.platformAdminId && /^\/v1\/(clinical|patient|anamnesis)(\/|$)/.test(request.routeOptions.url ?? '')) {
+        throw forbidden('O operador da plataforma não acessa dados clínicos');
+      }
       request.user = current;
       bindTenantLog(request, _reply, current.tenantId);
       mustChangeGuard(request, current.mustChangePassword);

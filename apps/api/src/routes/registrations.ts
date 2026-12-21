@@ -9,7 +9,7 @@ import type { ServiceCtx } from '../services/context.js';
 import {
   approveProfessionalRegistration,
   listProfessionalRegistrations,
-  listPublicInstitutions,
+  findPublicInstitution,
   registerProfessional,
   rejectProfessionalRegistration,
 } from '../services/professional-registrations.js';
@@ -34,25 +34,36 @@ const regDto = z.object({
 });
 
 export const registrationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app, { ctx }) => {
+  const signupLimit = [
+    app.rateLimit({ max: 10, timeWindow: '15 minutes', keyGenerator: (req) => `signup-ip:${req.ip}` }),
+    app.rateLimit({
+      max: 3,
+      timeWindow: '1 hour',
+      keyGenerator: (req) => `signup-email:${String((req.body as { email?: unknown } | undefined)?.email ?? '').trim().toLowerCase()}`,
+    }),
+  ];
   app.get(
     '/public/institutions',
     {
+      preHandler: app.rateLimit({ max: 30, timeWindow: '15 minutes', keyGenerator: (req) => `institutions-ip:${req.ip}` }),
       schema: {
         tags: ['public'],
-        description: 'Instituições ativas disponíveis para o cadastro de profissionais.',
+        description: 'Instituição do link de cadastro de profissionais, pelo slug (0 ou 1 item). Não lista as instituições.',
+        querystring: z.object({ slug: z.string().trim().min(1).max(80) }),
         response: { 200: z.object({ items: z.array(z.object({ id: z.uuid(), name: z.string(), slug: z.string() })) }) },
       },
     },
-    async () => ({ items: await listPublicInstitutions(ctx.db) }),
+    async (req) => ({ items: await findPublicInstitution(ctx.db, req.query.slug) }),
   );
 
   app.post(
     '/public/professional-registration',
     {
+      preHandler: signupLimit,
       schema: {
         tags: ['public'],
         description:
-          'Cadastro público de profissional da clínica (médico, nutricionista, enfermeiro, fisioterapeuta). Fica pendente até o gestor liberar; ao aprovar, o login usa o e-mail e a senha definidos aqui.',
+          'Cadastro público de profissional da clínica (médico, nutricionista, enfermeiro, fisioterapeuta). Fica pendente até o gestor liberar; ao aprovar, o login usa o e-mail e a senha definidos aqui. Responde 202 {status:pending} sempre, mesmo se o e-mail já existir (não revela cadastros).',
         body: z.object({
           tenantId: z.uuid(),
           name: z.string().trim().min(2).max(120),
@@ -62,10 +73,10 @@ export const registrationRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = as
           registry: z.string().trim().min(3).max(40),
           phone: z.string().trim().max(30).optional(),
         }),
-        response: { 201: z.object({ id: z.uuid(), status: z.enum(PROFESSIONAL_REGISTRATION_STATUSES), specialty: z.enum(CLINICAL_SPECIALTIES), createdAt: z.date() }), ...authErrors },
+        response: { 202: z.object({ status: z.literal('pending') }), ...authErrors },
       },
     },
-    async (req, reply) => reply.status(201).send(await registerProfessional(ctx.db, req.body)),
+    async (req, reply) => reply.status(202).send(await registerProfessional(ctx.db, req.body)),
   );
 
   const manager = { preHandler: app.requireRole('admin', 'manager'), schema: { security: bearer } };

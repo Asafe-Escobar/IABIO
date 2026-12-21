@@ -1,4 +1,5 @@
-import { contacts, users } from '@crm/db';
+import { grantAiConsents } from './helpers/consents.js';
+import { contacts, eq, professionalRegistrations, tenants, users } from '@crm/db';
 import type { UserRole } from '@crm/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestEnv, type TestEnv } from './helpers/app.js';
@@ -8,6 +9,7 @@ let seq = 500;
 
 async function mkContact(name: string) {
   const [c] = await env.db.insert(contacts).values({ tenantId: env.tenantId, name, phoneE164: `+55219${String(20_000_000 + ++seq).padStart(8, '0')}` }).returning();
+  await grantAiConsents(env.db, env.tenantId, c!.id);
   return c!;
 }
 async function mkUser(role: UserRole, extra: Partial<typeof users.$inferInsert> = {}) {
@@ -29,18 +31,28 @@ afterAll(() => env.close());
 
 describe('professional registration per clinic (manager releases)', () => {
   it('public signup stays pending until the manager approves; login then works with the signup password', async () => {
-    const inst = await env.app.inject({ method: 'GET', url: '/v1/public/institutions' });
+    // Only the institution of the link (by slug); no list of tenants.
+    const [t] = await env.db.select({ slug: tenants.slug }).from(tenants).where(eq(tenants.id, env.tenantId));
+    const inst = await env.app.inject({ method: 'GET', url: `/v1/public/institutions?slug=${t!.slug}` });
     expect(inst.statusCode).toBe(200);
-    expect(inst.json().items.some((i: { id: string }) => i.id === env.tenantId)).toBe(true);
+    expect(inst.json().items).toEqual([expect.objectContaining({ id: env.tenantId })]);
+    expect((await env.app.inject({ method: 'GET', url: '/v1/public/institutions?slug=nao-existe' })).json().items).toEqual([]);
+    expect((await env.app.inject({ method: 'GET', url: '/v1/public/institutions' })).statusCode).toBe(400);
 
     const email = `fisio${++seq}@clinic.test`;
     const password = 'Fisio-Pass-2026!';
     const base = { tenantId: env.tenantId, name: 'Dra. Fisio', email, specialty: 'physiotherapist', registry: 'CREFITO-12345' };
     expect((await pub('/v1/public/professional-registration', { ...base, password: 'fraca' })).statusCode).toBe(422);
     const reg = await pub('/v1/public/professional-registration', { ...base, password });
-    expect(reg.statusCode).toBe(201);
-    expect(reg.json()).toMatchObject({ status: 'pending', specialty: 'physiotherapist' });
-    expect((await pub('/v1/public/professional-registration', { ...base, name: 'Outra', password, specialty: 'nurse' })).statusCode).toBe(409);
+    expect(reg.statusCode).toBe(202);
+    expect(reg.json()).toEqual({ status: 'pending' });
+    // A known e-mail gets the very same answer (no enumeration) and changes nothing.
+    const dup = await pub('/v1/public/professional-registration', { ...base, name: 'Outra', password, specialty: 'nurse' });
+    expect(dup.statusCode).toBe(202);
+    expect(dup.json()).toEqual({ status: 'pending' });
+    const [regRow] = await env.db.select().from(professionalRegistrations).where(eq(professionalRegistrations.email, email));
+    expect(regRow).toMatchObject({ name: 'Dra. Fisio', specialty: 'physiotherapist' });
+    const regId = regRow!.id;
 
     // Before approval: login explains that the manager has not released the registration.
     const early = await env.app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email, password } });
@@ -53,13 +65,13 @@ describe('professional registration per clinic (manager releases)', () => {
     expect((await req('GET', '/v1/professional-registrations', agent)).statusCode).toBe(403);
     const queue = await req('GET', '/v1/professional-registrations', manager);
     expect(queue.statusCode).toBe(200);
-    expect(queue.json().items.some((r: { id: string }) => r.id === reg.json().id)).toBe(true);
+    expect(queue.json().items.some((r: { id: string }) => r.id === regId)).toBe(true);
     expect(queue.body).not.toContain('passwordHash');
 
-    const approved = await req('POST', `/v1/professional-registrations/${reg.json().id}/approve`, manager);
+    const approved = await req('POST', `/v1/professional-registrations/${regId}/approve`, manager);
     expect(approved.statusCode).toBe(200);
     expect(approved.json()).toMatchObject({ role: 'doctor', clinicalSpecialty: 'physiotherapist', email });
-    expect((await req('POST', `/v1/professional-registrations/${reg.json().id}/approve`, manager)).statusCode).toBe(409);
+    expect((await req('POST', `/v1/professional-registrations/${regId}/approve`, manager)).statusCode).toBe(409);
 
     // Approved professional logs in with the password chosen at signup.
     const login = await env.app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email, password } });
@@ -68,8 +80,9 @@ describe('professional registration per clinic (manager releases)', () => {
 
     // Rejected registration cannot log in.
     const email2 = `enferma${++seq}@clinic.test`;
-    const reg2 = await pub('/v1/public/professional-registration', { ...base, name: 'Enf. Rejeitada', email: email2, password, specialty: 'nurse', registry: 'COREN-99' });
-    const rejected = await req('POST', `/v1/professional-registrations/${reg2.json().id}/reject`, manager, { reason: 'Registro inválido' });
+    await pub('/v1/public/professional-registration', { ...base, name: 'Enf. Rejeitada', email: email2, password, specialty: 'nurse', registry: 'COREN-99' });
+    const [reg2] = await env.db.select({ id: professionalRegistrations.id }).from(professionalRegistrations).where(eq(professionalRegistrations.email, email2));
+    const rejected = await req('POST', `/v1/professional-registrations/${reg2!.id}/reject`, manager, { reason: 'Registro inválido' });
     expect(rejected.json()).toMatchObject({ status: 'rejected' });
     expect((await env.app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: email2, password } })).statusCode).toBe(401);
   });
@@ -109,8 +122,8 @@ describe('patient <-> team chat, AI suggestion and AI evolution trail', () => {
     expect((await req('GET', '/v1/patient/care-messages', other)).json().items).toHaveLength(0);
     expect((await req('GET', '/v1/patient/care-messages', patient)).json().items).toHaveLength(2);
 
-    // Shared team inbox (reception + clinical): threads, messages and reply.
-    const threads = await req('GET', '/v1/clinical/team-chat/threads', reception);
+    // Shared team inbox: the clinical team sees the whole thread; reception only the administrative part.
+    const threads = await req('GET', '/v1/clinical/team-chat/threads', doctor);
     expect(threads.statusCode).toBe(200);
     expect(threads.json().items.find((t: { patientContactId: string }) => t.patientContactId === contact.id)).toMatchObject({
       patientName: 'Paciente Chat',
@@ -119,6 +132,11 @@ describe('patient <-> team chat, AI suggestion and AI evolution trail', () => {
       lastRoutedTo: 'reception',
     });
     expect((await req('GET', `/v1/clinical/team-chat/threads/${contact.id}/messages`, doctor)).json().items).toHaveLength(2);
+    const recThreads = (await req('GET', '/v1/clinical/team-chat/threads', reception)).json().items;
+    expect(recThreads.find((t: { patientContactId: string }) => t.patientContactId === contact.id)).toMatchObject({ clinicalCount: 0, total: 1 });
+    const recMsgs = (await req('GET', `/v1/clinical/team-chat/threads/${contact.id}/messages`, reception)).json().items;
+    expect(recMsgs.map((m: { body: string }) => m.body)).toEqual(['Quero remarcar minha consulta']);
+    expect((await req('POST', `/v1/clinical/team-chat/threads/${contact.id}/ai-suggest`, reception)).statusCode).toBe(403);
     const reply = await req('POST', `/v1/clinical/team-chat/threads/${contact.id}/messages`, reception, { body: 'Olá! Já vamos remarcar para você.' });
     expect(reply.statusCode).toBe(201);
     expect(reply.json()).toMatchObject({ sender: 'team' });

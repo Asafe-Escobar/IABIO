@@ -5,6 +5,7 @@
  * response text (providers sometimes echo the key back).
  */
 import Anthropic from '@anthropic-ai/sdk';
+import { checkedBaseUrl, noRedirectFetch } from './ai-endpoint.js';
 import type { IntegrationProvider } from '@crm/shared';
 
 export type ConnectionResult = { ok: true } | { ok: false; error: string };
@@ -43,10 +44,14 @@ async function probe(service: string, url: string, init: RequestInit): Promise<C
   return res.ok ? { ok: true } : httpFailure(service, res.status);
 }
 
-/** Custom API base URL configured on the connector (OpenAI-/Anthropic-compatible endpoint), if any. */
-function customBase(config: Record<string, unknown>): string | undefined {
+/**
+ * Custom API base URL (OpenAI-/Anthropic-compatible endpoint): only with the tenant's own key,
+ * https to a public host (checked here, before any request); never followed through redirects.
+ */
+async function customBase(config: Record<string, unknown>): Promise<string | undefined> {
   const v = config.baseUrl;
-  return typeof v === 'string' && v.trim() ? v.trim().replace(/\/+$/, '') : undefined;
+  if (typeof v !== 'string' || !v.trim()) return undefined;
+  return (await checkedBaseUrl({ keySource: typeof config.keySource === 'string' ? config.keySource : undefined, baseUrl: v })) ?? undefined;
 }
 
 function anthropicFailure(err: unknown, model: string): ConnectionResult {
@@ -63,8 +68,13 @@ async function testAnthropic(input: ConnectionTestInput): Promise<ConnectionResu
   const own = input.config.keySource === 'own';
   const apiKey = own ? input.secrets.apiKey : input.platform.anthropicApiKey;
   if (!apiKey) return fail(own ? 'Informe a chave da Anthropic' : 'Chave da plataforma não configurada na API');
-  const base = customBase(input.config);
-  const client = new Anthropic({ apiKey, maxRetries: 0, timeout: TIMEOUT_MS, ...(base ? { baseURL: base } : {}) });
+  let base: string | undefined;
+  try {
+    base = await customBase(input.config);
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : 'URL base inválida');
+  }
+  const client = new Anthropic({ apiKey, maxRetries: 0, timeout: TIMEOUT_MS, ...(base ? { baseURL: base, fetch: noRedirectFetch } : {}) });
   if (base) {
     // Any Anthropic-compatible endpoint: one minimal message proves key, host and model.
     const model = typeof input.config.fastModel === 'string' ? input.config.fastModel : typeof input.config.mainModel === 'string' ? input.config.mainModel : '';
@@ -93,7 +103,12 @@ async function testOpenAI(input: ConnectionTestInput): Promise<ConnectionResult>
   if (!apiKey) return fail(own ? 'Informe a chave da OpenAI' : 'Chave da plataforma não configurada na API');
   const models = [input.config.fastModel, input.config.mainModel].filter((m): m is string => typeof m === 'string');
   const unique = [...new Set(models)];
-  const base = customBase(input.config);
+  let base: string | undefined;
+  try {
+    base = await customBase(input.config);
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : 'URL base inválida');
+  }
   if (base) {
     // Any OpenAI-compatible endpoint: prove the key and that it lists the chosen models.
     let res: Response;

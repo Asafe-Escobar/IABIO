@@ -48,6 +48,18 @@ import { rowsOf } from '../lib/db-rows.js';
 import { logAccess, type AccessClient } from './access-logs.js';
 import type { ServiceCtx } from './context.js';
 
+/**
+ * Stored AI connector config. Configs saved before the base URL rules (https to a public host,
+ * only with the tenant's own key) keep working without their base URL, never with it.
+ */
+function aiConfigOf<P extends 'openai' | 'anthropic'>(provider: P, raw: unknown) {
+  const schema = INTEGRATION_CONFIG_SCHEMAS[provider];
+  const r = schema.safeParse(raw ?? {});
+  if (r.success) return r.data;
+  const { baseUrl: _invalid, ...rest } = (raw ?? {}) as Record<string, unknown>;
+  return schema.parse(rest);
+}
+
 export interface ConnectorDeps {
   keys: EncryptionKey[];
   tester: ConnectionTester;
@@ -123,7 +135,7 @@ export async function getTranscriptionConfig(ctx: ServiceCtx, deps: ConnectorDep
 /** OpenAI key for a tenant: its own (connector enabled, keySource own), else the platform's. */
 export async function openaiKeyFor(db: DbOrTx, keys: EncryptionKey[], tenantId: string, platformKey: string | undefined): Promise<string | undefined> {
   const row = await integrationRow(db, tenantId, 'openai');
-  if (row?.enabled && INTEGRATION_CONFIG_SCHEMAS.openai.parse(row.config ?? {}).keySource === 'own') return readSecrets(row, keys).apiKey ?? platformKey;
+  if (row?.enabled && aiConfigOf('openai', row.config).keySource === 'own') return readSecrets(row, keys).apiKey ?? platformKey;
   return platformKey;
 }
 
@@ -569,9 +581,9 @@ export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, ten
   const anthropicRow = rows.find((r) => r.provider === 'anthropic' && r.enabled);
   const openaiRow = rows.find((r) => r.provider === 'openai' && r.enabled);
   const voyageRow = rows.find((r) => r.provider === 'voyage' && r.enabled);
-  const anthropic = INTEGRATION_CONFIG_SCHEMAS.anthropic.parse(anthropicRow?.config ?? {});
+  const anthropic = aiConfigOf('anthropic', anthropicRow?.config);
   const anthropicSecrets = readSecrets(anthropicRow, deps.keys);
-  const openai = INTEGRATION_CONFIG_SCHEMAS.openai.parse(openaiRow?.config ?? {});
+  const openai = aiConfigOf('openai', openaiRow?.config);
   const openaiSecrets = readSecrets(openaiRow, deps.keys);
   const voyage = voyageRow ? INTEGRATION_CONFIG_SCHEMAS.voyage.parse(voyageRow.config) : null;
   const provider = aiProviderOf(tenant.agentConfig) ?? deps.defaultAiProvider ?? 'openai';
@@ -589,7 +601,8 @@ export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, ten
       apiKey: openai.keySource === 'own' ? (openaiSecrets.apiKey ?? null) : null,
       mainModel: openai.mainModel,
       fastModel: openai.fastModel,
-      baseUrl: openai.baseUrl ?? null,
+      // A custom endpoint only with the tenant's own key (never the platform key).
+      baseUrl: openai.keySource === 'own' ? (openai.baseUrl ?? null) : null,
       effort: openai.effort,
     },
     handoffThreshold: tenant.handoffThreshold,
@@ -600,7 +613,7 @@ export async function getAgentSettings(ctx: ServiceCtx, deps: ConnectorDeps, ten
       apiKey: anthropic.keySource === 'own' ? (anthropicSecrets.apiKey ?? null) : null,
       mainModel: anthropic.mainModel,
       fastModel: anthropic.fastModel,
-      baseUrl: anthropic.baseUrl ?? null,
+      baseUrl: anthropic.keySource === 'own' ? (anthropic.baseUrl ?? null) : null,
       effort: anthropic.effort,
       monthlySpendLimitUsd: anthropic.monthlySpendLimitUsd,
       monthSpendUsd,

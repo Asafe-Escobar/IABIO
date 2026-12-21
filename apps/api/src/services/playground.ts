@@ -12,6 +12,7 @@ import { brainVersionFor, getActiveProfile, playbookOf, profileFor } from './bra
 import { getConversation } from './conversations.js';
 import { addSandboxSpend, getAgentSettings, type ConnectorDeps } from './connectors.js';
 import type { ServiceCtx } from './context.js';
+import { checkedBaseUrl, noRedirectFetch } from '../lib/ai-endpoint.js';
 import type { EmbedderFor } from './embeddings.js';
 
 export type SandboxRunner = typeof runSandboxTurn;
@@ -74,7 +75,7 @@ async function sandboxTurn(
   if (!tenant) throw notFound('Tenant');
 
   const settings = agentSettingsSchema.parse(raw);
-  const client = aiClientFor(raw.provider, settings, deps.connectors.platform);
+  const client = await aiClientFor(raw.provider, settings, deps.connectors.platform);
   const embedder = await deps.embedderFor(tenantId);
 
   // Playbook of the active brain version (the sandbox has no conversation for the canary bucket).
@@ -107,17 +108,19 @@ async function sandboxTurn(
 }
 
 /** Turn client of the tenant's provider: its own key (keySource own) or the platform's. */
-function aiClientFor(
+async function aiClientFor(
   provider: 'openai' | 'anthropic',
   s: ReturnType<typeof agentSettingsSchema.parse>,
   platform: ConnectorDeps['platform'],
-): AiClient {
+): Promise<AiClient> {
   if (provider === 'openai') {
     const apiKey = s.openai.keySource === 'own' ? s.openai.apiKey : platform.openaiApiKey;
     if (!apiKey) throw new AppError('UNPROCESSABLE', 'Sem chave da OpenAI: configure o conector ou a chave da plataforma');
-    return new OpenAIProvider(new OpenAI({ apiKey, maxRetries: 0, ...(s.openai.baseUrl ? { baseURL: s.openai.baseUrl } : {}) }));
+    const baseURL = await checkedBaseUrl(s.openai);
+    return new OpenAIProvider(new OpenAI({ apiKey, maxRetries: 0, ...(baseURL ? { baseURL, fetch: noRedirectFetch } : {}) }));
   }
   const apiKey = s.anthropic.keySource === 'own' ? s.anthropic.apiKey : platform.anthropicApiKey;
   if (!apiKey) throw new AppError('UNPROCESSABLE', 'Sem chave da Anthropic: configure o conector ou a chave da plataforma');
-  return new AnthropicProvider(new Anthropic({ apiKey, maxRetries: 0, ...(s.anthropic.baseUrl ? { baseURL: s.anthropic.baseUrl } : {}) }) as unknown as ClaudeClient);
+  const baseURL = await checkedBaseUrl(s.anthropic);
+  return new AnthropicProvider(new Anthropic({ apiKey, maxRetries: 0, ...(baseURL ? { baseURL, fetch: noRedirectFetch } : {}) }) as unknown as ClaudeClient);
 }

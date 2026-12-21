@@ -17350,7 +17350,7 @@
         "tags": [
           "public"
         ],
-        "description": "Status do link de anamnese enviado ao paciente (sem login; o token é a credencial).",
+        "description": "Status do link de anamnese enviado ao paciente (sem login; o token é a credencial). Vale 7 dias; depois, 404.",
         "parameters": [
           {
             "schema": {
@@ -33113,7 +33113,19 @@
         "tags": [
           "public"
         ],
-        "description": "Instituições ativas disponíveis para o cadastro de profissionais.",
+        "description": "Instituição do link de cadastro de profissionais, pelo slug (0 ou 1 item). Não lista as instituições.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "in": "query",
+            "name": "slug",
+            "required": true
+          }
+        ],
         "responses": {
           "200": {
             "description": "Default Response",
@@ -33164,7 +33176,7 @@
         "tags": [
           "public"
         ],
-        "description": "Cadastro público de profissional da clínica (médico, nutricionista, enfermeiro, fisioterapeuta). Fica pendente até o gestor liberar; ao aprovar, o login usa o e-mail e a senha definidos aqui.",
+        "description": "Cadastro público de profissional da clínica (médico, nutricionista, enfermeiro, fisioterapeuta). Fica pendente até o gestor liberar; ao aprovar, o login usa o e-mail e a senha definidos aqui. Responde 202 {status:pending} sempre, mesmo se o e-mail já existir (não revela cadastros).",
         "requestBody": {
           "required": true,
           "content": {
@@ -33225,45 +33237,22 @@
           }
         },
         "responses": {
-          "201": {
+          "202": {
             "description": "Default Response",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "id": {
-                      "type": "string",
-                      "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                    },
                     "status": {
                       "type": "string",
                       "enum": [
-                        "pending",
-                        "approved",
-                        "rejected"
+                        "pending"
                       ]
-                    },
-                    "specialty": {
-                      "type": "string",
-                      "enum": [
-                        "physician",
-                        "nutritionist",
-                        "nurse",
-                        "physiotherapist"
-                      ]
-                    },
-                    "createdAt": {
-                      "type": "string",
-                      "format": "date-time"
                     }
                   },
                   "required": [
-                    "id",
-                    "status",
-                    "specialty",
-                    "createdAt"
+                    "status"
                   ],
                   "additionalProperties": false
                 }
