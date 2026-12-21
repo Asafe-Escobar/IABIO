@@ -1,5 +1,5 @@
 import { grantAiConsents } from './helpers/consents.js';
-import { accessLogs, and, contacts, eq, users } from '@crm/db';
+import { accessLogs, anamnesisForms, and, contacts, eq, users } from '@crm/db';
 import type { UserRole } from '@crm/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestEnv, type TestEnv } from './helpers/app.js';
@@ -58,10 +58,16 @@ describe('clinical CRM + PEP: sector hierarchy', () => {
     expect(filled.statusCode).toBe(200);
     expect(filled.json().status).toBe('filled');
     expect((await env.app.inject({ method: 'POST', url: `/v1/public/anamnesis/${token}`, payload: { answers: {} } })).statusCode).toBe(409);
+    // An 8-day-old link no longer works (7-day validity).
+    const old = await req('POST', '/v1/anamnesis', reception, { contactId: patient.id, appointmentId: appt.json().id });
+    await env.db.update(anamnesisForms).set({ createdAt: new Date(Date.now() - 8 * 86_400_000) }).where(eq(anamnesisForms.id, old.json().id));
+    expect((await env.app.inject({ method: 'GET', url: `/v1/public/anamnesis/${old.json().token}` })).statusCode).toBe(404);
+    expect((await env.app.inject({ method: 'POST', url: `/v1/public/anamnesis/${old.json().token}`, payload: { answers: { a: 1 } } })).statusCode).toBe(404);
 
     const list = await req('GET', `/v1/anamnesis?contactId=${patient.id}`, reception);
-    expect(list.json().items[0]).toMatchObject({ status: 'filled' });
-    expect(list.json().items[0]).not.toHaveProperty('answers');
+    const filledItem = list.json().items.find((i: { id: string }) => i.id === filled.json().id);
+    expect(filledItem).toMatchObject({ status: 'filled' });
+    expect(filledItem).not.toHaveProperty('answers');
     expect(list.body).not.toContain('dor no joelho');
   });
 

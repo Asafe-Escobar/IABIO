@@ -391,8 +391,12 @@ export async function listAnamnesisForms(db: DbOrTx, tenantId: string, contactId
 }
 
 /** Public link: fills the form once. Answers are clinical content (read only by the clinical sector). */
+/** The patient link works for 7 days after it is created; afterwards it is treated as unknown. */
+export const ANAMNESIS_LINK_DAYS = 7;
+const linkAlive = sql`${anamnesisForms.createdAt} > now() - make_interval(days => ${ANAMNESIS_LINK_DAYS})`;
+
 export async function getAnamnesisStatus(db: DbOrTx, token: string) {
-  const [row] = await db.select({ status: anamnesisForms.status }).from(anamnesisForms).where(eq(anamnesisForms.token, token));
+  const [row] = await db.select({ status: anamnesisForms.status }).from(anamnesisForms).where(and(eq(anamnesisForms.token, token), linkAlive));
   if (!row) throw notFound('Anamnese');
   return row;
 }
@@ -402,10 +406,10 @@ export async function submitAnamnesis(db: DbOrTx, token: string, answers: Record
   const [row] = await db
     .update(anamnesisForms)
     .set({ status: 'filled', answers, filledAt: sql`now()`, updatedAt: sql`now()` })
-    .where(and(eq(anamnesisForms.token, token), eq(anamnesisForms.status, 'pending')))
+    .where(and(eq(anamnesisForms.token, token), eq(anamnesisForms.status, 'pending'), linkAlive))
     .returning({ id: anamnesisForms.id, status: anamnesisForms.status, filledAt: anamnesisForms.filledAt });
   if (!row) {
-    const [existing] = await db.select({ id: anamnesisForms.id }).from(anamnesisForms).where(eq(anamnesisForms.token, token));
+    const [existing] = await db.select({ id: anamnesisForms.id }).from(anamnesisForms).where(and(eq(anamnesisForms.token, token), linkAlive));
     if (existing) throw conflict('Anamnese já preenchida');
     throw notFound('Anamnese');
   }

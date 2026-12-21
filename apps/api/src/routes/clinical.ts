@@ -551,12 +551,15 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
   const contactIdParam = z.object({ patientContactId: z.uuid() });
 
   // ------------------------------------------------------------------ public: pre-consultation anamnesis link
+  // Public capability links: limited per IP (guessing tokens, spam).
+  const publicLimit = { preHandler: app.rateLimit({ max: 30, timeWindow: '15 minutes', keyGenerator: (req) => `anamnesis-ip:${req.ip}` }) };
   app.get(
     '/public/anamnesis/:token',
     {
+      ...publicLimit,
       schema: {
         tags: ['public'],
-        description: 'Status do link de anamnese enviado ao paciente (sem login; o token é a credencial).',
+        description: 'Status do link de anamnese enviado ao paciente (sem login; o token é a credencial). Vale 7 dias; depois, 404.',
         params: z.object({ token: z.uuid() }),
         response: { 200: z.object({ status: z.enum(['pending', 'filled']) }), ...authErrors },
       },
@@ -566,6 +569,7 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
   app.post(
     '/public/anamnesis/:token',
     {
+      ...publicLimit,
       schema: {
         tags: ['public'],
         description: 'Preenche a anamnese pré-consulta pelo link. Conteúdo clínico: nunca retornado à recepção.',
