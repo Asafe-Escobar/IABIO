@@ -20,3 +20,4 @@ export * from './ai/openai.js';
 export * from './style.js';
 export * from './ai/factory.js';
 export * from './clinical.js';
+export * from './ai/endpoint.js';

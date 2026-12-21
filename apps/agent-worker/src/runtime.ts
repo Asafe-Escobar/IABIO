@@ -5,7 +5,7 @@
  */
 import {
   agentSettingsSchema,
-  createAiProvider,
+  createCheckedAiProvider,
   createEmbedder,
   resolveAi,
   type AgentApi,
@@ -45,7 +45,7 @@ export class CachedTenantRuntimes implements TenantRuntimes {
       platformOpenAIKey?: string;
       ttlMs?: number;
       now?: () => number;
-      makeClient?: (provider: AiProviderName, apiKey: string | null, baseUrl?: string | null) => AiProvider;
+      makeClient?: (provider: AiProviderName, apiKey: string | null, baseUrl?: string | null) => AiProvider | Promise<AiProvider>;
       makeEmbedder?: (apiKey: string | null) => Embedder;
     },
   ) {}
@@ -63,8 +63,10 @@ export class CachedTenantRuntimes implements TenantRuntimes {
     const runtime: TenantRuntime = {
       settings,
       provider: ai.provider,
-      client: this.cached(this.clients, `${ai.provider}:${ai.apiKey ? keyHash(ai.apiKey) : 'platform'}:${ai.baseUrl ?? 'default'}`, () =>
-        (this.opts.makeClient ?? createAiProvider)(ai.provider, ai.apiKey, ai.baseUrl),
+      // A tenant base URL is checked (https, public host) before the client is built; the client
+      // re-checks the host on every request and never follows redirects (SSRF).
+      client: await this.cachedAsync(this.clients, `${ai.provider}:${ai.apiKey ? keyHash(ai.apiKey) : 'platform'}:${ai.baseUrl ?? 'default'}`, () =>
+        (this.opts.makeClient ?? createCheckedAiProvider)(ai.provider, ai.apiKey, ai.baseUrl),
       ),
       embedder: this.cached(this.embedders, ai.embeddingKey ? keyHash(ai.embeddingKey) : 'none', () =>
         (this.opts.makeEmbedder ?? createEmbedder)(ai.embeddingKey),
@@ -73,6 +75,12 @@ export class CachedTenantRuntimes implements TenantRuntimes {
     };
     this.cache.set(tenantId, { at: now, runtime });
     return runtime;
+  }
+
+  private async cachedAsync<T>(map: Map<string, T>, id: string, make: () => T | Promise<T>): Promise<T> {
+    let v = map.get(id);
+    if (!v) map.set(id, (v = await make()));
+    return v;
   }
 
   private cached<T>(map: Map<string, T>, id: string, make: () => T): T {

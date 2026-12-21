@@ -3,6 +3,7 @@
  * the API (playground, suggestions), so queries and stored vectors always use the same model.
  */
 import Anthropic from '@anthropic-ai/sdk';
+import { checkPublicBaseUrl, defaultHostResolver, guardedFetch, type HostResolver } from './endpoint.js';
 import OpenAI from 'openai';
 import type { Embedder } from '../embedder.js';
 import { isPricedModel } from '../models.js';
@@ -54,12 +55,32 @@ export function resolveAi(s: AgentSettings, env: AiEnv = {}): ResolvedAi {
 }
 
 /** Builds the provider client for any OpenAI- or Anthropic-compatible endpoint (`baseUrl`). */
-export function createAiProvider(provider: AiProviderName, apiKey: string | null, baseUrl: string | null = null): AiProvider {
+export function createAiProvider(
+  provider: AiProviderName,
+  apiKey: string | null,
+  baseUrl: string | null = null,
+  resolver: HostResolver = defaultHostResolver,
+): AiProvider {
   if (baseUrl && !apiKey) throw new Error('a custom AI endpoint requires the tenant own key');
-  const base = baseUrl ? { baseURL: baseUrl } : {};
+  // A custom endpoint: every request re-checks the host is public and redirects are refused (SSRF).
+  const base = baseUrl ? { baseURL: baseUrl, fetch: guardedFetch(resolver) } : {};
   return provider === 'openai'
     ? new OpenAIProvider(new OpenAI({ ...(apiKey ? { apiKey } : {}), ...base }))
     : new AnthropicProvider(new Anthropic({ ...(apiKey ? { apiKey } : {}), ...base }));
+}
+
+/**
+ * Like createAiProvider, but first refuses a custom endpoint that is not https to a public host
+ * (UnsafeEndpointError). Use this wherever the base URL comes from tenant settings.
+ */
+export async function createCheckedAiProvider(
+  provider: AiProviderName,
+  apiKey: string | null,
+  baseUrl: string | null = null,
+  resolver: HostResolver = defaultHostResolver,
+): Promise<AiProvider> {
+  const checked = baseUrl ? await checkPublicBaseUrl(baseUrl, resolver) : null;
+  return createAiProvider(provider, apiKey, checked, resolver);
 }
 
 /** The only embedder the product uses (EMBEDDING_MODEL_ID). Without a key, calls fail (never crash on start). */
