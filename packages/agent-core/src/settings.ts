@@ -30,8 +30,11 @@ const anthropicSettingsSchema = z.object({
   keySource: z.enum(['platform', 'own']).default('platform'),
   /** Decrypted only when keySource = own. Never log it. */
   apiKey: z.string().nullish(),
-  mainModel: z.string().regex(/^claude-/).default(DEFAULT_MAIN_MODEL),
-  fastModel: z.string().regex(/^claude-/).default(DEFAULT_FAST_MODEL),
+  /** Any model id the endpoint accepts (no vendor lock). */
+  mainModel: z.string().trim().min(1).max(200).default(DEFAULT_MAIN_MODEL),
+  fastModel: z.string().trim().min(1).max(200).default(DEFAULT_FAST_MODEL),
+  /** Custom Anthropic-compatible endpoint; null = official API. */
+  baseUrl: z.string().url().nullish(),
   effort: z.enum(EFFORT_LEVELS).default('low'),
   monthlySpendLimitUsd: z.number().positive().nullable().default(null),
   monthSpendUsd: z.number().min(0).default(0),
@@ -41,8 +44,10 @@ const openaiSettingsSchema = z.object({
   keySource: z.enum(['platform', 'own']).default('platform'),
   /** Decrypted only when keySource = own. Never log it. */
   apiKey: z.string().nullish(),
-  mainModel: z.string().min(1).default(OPENAI_TURN_MODEL),
-  fastModel: z.string().min(1).default(OPENAI_FAST_MODEL),
+  mainModel: z.string().trim().min(1).max(200).default(OPENAI_TURN_MODEL),
+  fastModel: z.string().trim().min(1).max(200).default(OPENAI_FAST_MODEL),
+  /** Custom OpenAI-compatible endpoint; null = official API. */
+  baseUrl: z.string().url().nullish(),
   effort: z.enum(EFFORT_LEVELS).default('low'),
 });
 

@@ -68,10 +68,13 @@ describe('integrations (connectors)', () => {
     expect(list.json().items).toHaveLength(7);
   });
 
-  it('refuses unknown secrets, non-Claude models and own key without a key', async () => {
+  it('refuses unknown secrets, invalid base URL and own key without a key; accepts any model id', async () => {
     const put = (payload: Record<string, unknown>) => env.app.inject({ method: 'PUT', url: '/v1/integrations/voyage', headers: env.admin.auth, payload });
     expect((await put({ secrets: { password: 'x'.repeat(20) } })).statusCode).toBe(400);
-    const bad = await env.app.inject({ method: 'PUT', url: '/v1/integrations/anthropic', headers: env.admin.auth, payload: { config: { mainModel: 'gpt-5' } } });
+    // No vendor lock: any model id and an http(s) API base URL are accepted.
+    const any = await env.app.inject({ method: 'PUT', url: '/v1/integrations/anthropic', headers: env.admin.auth, payload: { config: { mainModel: 'gpt-5', fastModel: 'llama-3.1-8b', baseUrl: 'https://openrouter.ai/api/v1' } } });
+    expect(any.statusCode).toBe(200);
+    const bad = await env.app.inject({ method: 'PUT', url: '/v1/integrations/anthropic', headers: env.admin.auth, payload: { config: { baseUrl: 'ftp://example.com' } } });
     expect(bad.statusCode).toBe(400);
     const noKey = await env.app.inject({
       method: 'PUT',

@@ -25,6 +25,8 @@ export interface ResolvedAi {
   provider: AiProviderName;
   /** Key for the chosen provider; null = platform credentials from the SDK's own env. */
   apiKey: string | null;
+  /** Custom API base URL of the provider connector; null = official API host. */
+  baseUrl: string | null;
   /** Key for embeddings (always OpenAI). */
   embeddingKey: string | null;
   modelSettings: Partial<AgentModelSettings>;
@@ -36,14 +38,17 @@ export function resolveAi(s: AgentSettings, env: AiEnv = {}): ResolvedAi {
   const own = cfg.keySource === 'own' ? (cfg.apiKey ?? null) : null;
   if (cfg.keySource === 'own' && !own) throw new Error(`tenant uses its own ${provider} key but none is configured`);
   const apiKey = own ?? (provider === 'openai' ? (env.platformOpenAIKey ?? null) : null);
+  const baseUrl = cfg.baseUrl || null;
   const embeddingKey = (s.openai.keySource === 'own' ? s.openai.apiKey : null) ?? env.platformOpenAIKey ?? null;
-  return { provider, apiKey, embeddingKey, modelSettings: modelSettingsFrom(s, provider) };
+  return { provider, apiKey, baseUrl, embeddingKey, modelSettings: modelSettingsFrom(s, provider) };
 }
 
-export function createAiProvider(provider: AiProviderName, apiKey: string | null): AiProvider {
+/** Builds the provider client for any OpenAI- or Anthropic-compatible endpoint (`baseUrl`). */
+export function createAiProvider(provider: AiProviderName, apiKey: string | null, baseUrl: string | null = null): AiProvider {
+  const base = baseUrl ? { baseURL: baseUrl } : {};
   return provider === 'openai'
-    ? new OpenAIProvider(new OpenAI(apiKey ? { apiKey } : {}))
-    : new AnthropicProvider(apiKey ? new Anthropic({ apiKey }) : new Anthropic());
+    ? new OpenAIProvider(new OpenAI({ ...(apiKey ? { apiKey } : {}), ...base }))
+    : new AnthropicProvider(new Anthropic({ ...(apiKey ? { apiKey } : {}), ...base }));
 }
 
 /** The only embedder the product uses (EMBEDDING_MODEL_ID). Without a key, calls fail (never crash on start). */

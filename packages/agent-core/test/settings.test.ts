@@ -42,8 +42,12 @@ describe('tenant AI settings', () => {
     expect(canRunAgent(settings({ anthropic: { monthlySpendLimitUsd: 50, monthSpendUsd: 49.9 } }))).toEqual({ ok: true });
   });
 
-  it('rejects non-Claude models', () => {
-    expect(() => settings({ anthropic: { mainModel: 'gpt-5' } })).toThrow();
+  it('accepts any model id and a custom API base URL', () => {
+    expect(settings({ anthropic: { mainModel: 'gpt-5' } }).anthropic.mainModel).toBe('gpt-5');
+    expect(
+      settings({ openai: { mainModel: 'openrouter/meta-llama/llama-3', fastModel: 'groq/llama-3.1-8b', baseUrl: 'https://openrouter.ai/api/v1' } }).openai,
+    ).toMatchObject({ mainModel: 'openrouter/meta-llama/llama-3', fastModel: 'groq/llama-3.1-8b', baseUrl: 'https://openrouter.ai/api/v1' });
+    expect(() => settings({ anthropic: { mainModel: ' ' } })).toThrow();
   });
 });
 

@@ -43,23 +43,45 @@ async function probe(service: string, url: string, init: RequestInit): Promise<C
   return res.ok ? { ok: true } : httpFailure(service, res.status);
 }
 
+/** Custom API base URL configured on the connector (OpenAI-/Anthropic-compatible endpoint), if any. */
+function customBase(config: Record<string, unknown>): string | undefined {
+  const v = config.baseUrl;
+  return typeof v === 'string' && v.trim() ? v.trim().replace(/\/+$/, '') : undefined;
+}
+
+function anthropicFailure(err: unknown, model: string): ConnectionResult {
+  if (err instanceof Anthropic.NotFoundError) return fail(`Anthropic: modelo não encontrado (${model})`);
+  if (err instanceof Anthropic.AuthenticationError) return fail('Anthropic: chave inválida');
+  if (err instanceof Anthropic.PermissionDeniedError) return fail('Anthropic: chave sem permissão');
+  if (err instanceof Anthropic.RateLimitError) return fail('Anthropic: limite de requisições atingido, tente de novo');
+  if (err instanceof Anthropic.APIConnectionError) return fail('Anthropic: falha de conexão');
+  if (err instanceof Anthropic.APIError) return fail(`Anthropic: resposta HTTP ${err.status ?? 'desconhecida'}`);
+  return fail('Anthropic: erro inesperado');
+}
+
 async function testAnthropic(input: ConnectionTestInput): Promise<ConnectionResult> {
   const own = input.config.keySource === 'own';
   const apiKey = own ? input.secrets.apiKey : input.platform.anthropicApiKey;
   if (!apiKey) return fail(own ? 'Informe a chave da Anthropic' : 'Chave da plataforma não configurada na API');
-  const client = new Anthropic({ apiKey, maxRetries: 0, timeout: TIMEOUT_MS });
+  const base = customBase(input.config);
+  const client = new Anthropic({ apiKey, maxRetries: 0, timeout: TIMEOUT_MS, ...(base ? { baseURL: base } : {}) });
+  if (base) {
+    // Any Anthropic-compatible endpoint: one minimal message proves key, host and model.
+    const model = typeof input.config.fastModel === 'string' ? input.config.fastModel : typeof input.config.mainModel === 'string' ? input.config.mainModel : '';
+    if (!model) return fail('Anthropic: informe o modelo rápido');
+    try {
+      await client.messages.create({ model, max_tokens: 8, messages: [{ role: 'user', content: 'ok' }] }, { timeout: TIMEOUT_MS });
+      return { ok: true };
+    } catch (err) {
+      return anthropicFailure(err, model);
+    }
+  }
   const models = [input.config.fastModel, input.config.mainModel].filter((m): m is string => typeof m === 'string');
   for (const model of [...new Set(models)]) {
     try {
       await client.models.retrieve(model);
     } catch (err) {
-      if (err instanceof Anthropic.NotFoundError) return fail(`Anthropic: modelo não encontrado (${model})`);
-      if (err instanceof Anthropic.AuthenticationError) return fail('Anthropic: chave inválida');
-      if (err instanceof Anthropic.PermissionDeniedError) return fail('Anthropic: chave sem permissão');
-      if (err instanceof Anthropic.RateLimitError) return fail('Anthropic: limite de requisições atingido, tente de novo');
-      if (err instanceof Anthropic.APIConnectionError) return fail('Anthropic: falha de conexão');
-      if (err instanceof Anthropic.APIError) return fail(`Anthropic: resposta HTTP ${err.status ?? 'desconhecida'}`);
-      return fail('Anthropic: erro inesperado');
+      return anthropicFailure(err, model);
     }
   }
   return { ok: true };
@@ -70,7 +92,26 @@ async function testOpenAI(input: ConnectionTestInput): Promise<ConnectionResult>
   const apiKey = own ? input.secrets.apiKey : input.platform.openaiApiKey;
   if (!apiKey) return fail(own ? 'Informe a chave da OpenAI' : 'Chave da plataforma não configurada na API');
   const models = [input.config.fastModel, input.config.mainModel].filter((m): m is string => typeof m === 'string');
-  for (const model of [...new Set(models)]) {
+  const unique = [...new Set(models)];
+  const base = customBase(input.config);
+  if (base) {
+    // Any OpenAI-compatible endpoint: prove the key and that it lists the chosen models.
+    let res: Response;
+    try {
+      res = await fetch(`${base}/models`, { headers: { authorization: `Bearer ${apiKey}` }, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
+    } catch {
+      return fail('OpenAI: falha de conexão');
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return httpFailure('OpenAI', res.status);
+    }
+    const body = (await res.json().catch(() => null)) as { data?: { id?: unknown }[] } | null;
+    const ids = Array.isArray(body?.data) ? body.data.map((m) => m?.id).filter((id): id is string => typeof id === 'string') : null;
+    if (ids) for (const model of unique) if (!ids.includes(model)) return fail(`OpenAI: modelo não encontrado (${model})`);
+    return { ok: true };
+  }
+  for (const model of unique) {
     const r = await probe('OpenAI', `https://api.openai.com/v1/models/${encodeURIComponent(model)}`, { headers: { authorization: `Bearer ${apiKey}` } });
     if (!r.ok) return r.error === 'OpenAI: recurso não encontrado' ? fail(`OpenAI: modelo não encontrado (${model})`) : r;
   }

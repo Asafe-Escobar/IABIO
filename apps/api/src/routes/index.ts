@@ -21,6 +21,7 @@ import { knowledgeRoutes } from './knowledge.js';
 import { opportunityRoutes } from './opportunities.js';
 import { userRoutes } from './users.js';
 import { webhookRoutes } from './webhooks.js';
+import { reportRoutes } from './reports.js';
 
 export const API_PREFIX = '/v1';
 
@@ -53,6 +54,7 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
       await v1.register(onboardingRoutes, { ctx });
       await v1.register(instanceRoutes, { ctx });
       await v1.register(brainRoutes, { ctx, playground });
+      await v1.register(reportRoutes, { ctx });
     },
     { prefix: API_PREFIX },
   );

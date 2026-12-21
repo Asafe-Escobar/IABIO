@@ -42,14 +42,31 @@ export const DEFAULT_FAST_MODEL = 'claude-haiku-5-5';
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
-/** Claude models only (fixed decision in AGENTS.md). */
-const claudeModel = z.string().regex(/^claude-[a-z0-9.-]+$/, 'only Claude models are allowed');
+/**
+ * Any model id the configured endpoint accepts: the product no longer locks vendors or model
+ * names (OpenAI, Anthropic, OpenRouter, Groq, Ollama, a proxy…). Defaults are only suggestions.
+ */
+const apiModelId = z.string().trim().min(1).max(200);
+
+/**
+ * Optional custom API base URL of an OpenAI- or Anthropic-compatible endpoint. Empty = the
+ * official API host. http(s) only (local gateways such as Ollama are allowed).
+ */
+export const apiBaseUrlSchema = z
+  .string()
+  .trim()
+  .max(500)
+  .url()
+  .refine((u) => /^https?:\/\//i.test(u), 'baseUrl must be an http(s) URL')
+  .transform((u) => u.replace(/\/+$/, ''));
 
 export const anthropicConfigSchema = z.object({
   /** `platform`: our key (env); `own`: the tenant's key, stored encrypted as secret `apiKey`. */
   keySource: z.enum(['platform', 'own']).default('platform'),
-  mainModel: claudeModel.default(DEFAULT_MAIN_MODEL),
-  fastModel: claudeModel.default(DEFAULT_FAST_MODEL),
+  mainModel: apiModelId.default(DEFAULT_MAIN_MODEL),
+  fastModel: apiModelId.default(DEFAULT_FAST_MODEL),
+  /** Custom Anthropic-compatible endpoint; absent = official Anthropic API. */
+  baseUrl: apiBaseUrlSchema.optional(),
   effort: z.enum(EFFORT_LEVELS).default('low'),
   /** Monthly spend cap in USD; null = no cap. */
   monthlySpendLimitUsd: z.number().positive().nullable().default(null),
@@ -58,13 +75,14 @@ export type AnthropicConfig = z.infer<typeof anthropicConfigSchema>;
 
 export const DEFAULT_OPENAI_MAIN_MODEL = 'gpt-5.5';
 export const DEFAULT_OPENAI_FAST_MODEL = 'gpt-5.4-mini';
-const openaiModel = z.string().min(1);
 
 export const openaiConfigSchema = z.object({
   /** `platform`: our key (env); `own`: the tenant's key, stored encrypted as secret `apiKey`. */
   keySource: z.enum(['platform', 'own']).default('platform'),
-  mainModel: openaiModel.default(DEFAULT_OPENAI_MAIN_MODEL),
-  fastModel: openaiModel.default(DEFAULT_OPENAI_FAST_MODEL),
+  mainModel: apiModelId.default(DEFAULT_OPENAI_MAIN_MODEL),
+  fastModel: apiModelId.default(DEFAULT_OPENAI_FAST_MODEL),
+  /** Custom OpenAI-compatible endpoint (OpenRouter, Groq, Ollama, proxy…); absent = official API. */
+  baseUrl: apiBaseUrlSchema.optional(),
   effort: z.enum(EFFORT_LEVELS).default('low'),
   /** Monthly spend cap in USD; null = no cap. */
   monthlySpendLimitUsd: z.number().positive().nullable().default(null),

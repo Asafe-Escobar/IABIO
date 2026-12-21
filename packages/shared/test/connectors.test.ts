@@ -9,6 +9,7 @@ import {
   anthropicConfigSchema,
   integrationSecretsSchema,
   mcpServerUrlSchema,
+  openaiConfigSchema,
 } from '../src/connectors.js';
 
 describe('connectors', () => {
@@ -21,7 +22,7 @@ describe('connectors', () => {
     expect(MCP_TOOL_MODES).toEqual(['read', 'action']);
   });
 
-  it('anthropic defaults and Claude-only models', () => {
+  it('anthropic defaults, any model id and an optional custom API base URL', () => {
     expect(anthropicConfigSchema.parse({})).toEqual({
       keySource: 'platform',
       mainModel: DEFAULT_MAIN_MODEL,
@@ -29,7 +30,15 @@ describe('connectors', () => {
       effort: 'low',
       monthlySpendLimitUsd: null,
     });
-    expect(anthropicConfigSchema.safeParse({ mainModel: 'gpt-4o' }).success).toBe(false);
+    // No vendor lock: any model id the configured endpoint accepts.
+    expect(anthropicConfigSchema.parse({ mainModel: 'gpt-4o', fastModel: 'openrouter/x' })).toMatchObject({ mainModel: 'gpt-4o', fastModel: 'openrouter/x' });
+    // Custom OpenAI-/Anthropic-compatible endpoint (trailing slash removed; http allowed for local).
+    expect(openaiConfigSchema.parse({ mainModel: 'llama3.1:8b', baseUrl: 'http://localhost:11434/v1/' })).toMatchObject({
+      mainModel: 'llama3.1:8b',
+      baseUrl: 'http://localhost:11434/v1',
+    });
+    expect(anthropicConfigSchema.safeParse({ mainModel: '   ' }).success).toBe(false);
+    expect(anthropicConfigSchema.safeParse({ baseUrl: 'ftp://example.com' }).success).toBe(false);
     expect(anthropicConfigSchema.safeParse({ monthlySpendLimitUsd: -5 }).success).toBe(false);
   });
 

@@ -115,9 +115,9 @@ function aiClientFor(
   if (provider === 'openai') {
     const apiKey = s.openai.keySource === 'own' ? s.openai.apiKey : platform.openaiApiKey;
     if (!apiKey) throw new AppError('UNPROCESSABLE', 'Sem chave da OpenAI: configure o conector ou a chave da plataforma');
-    return new OpenAIProvider(new OpenAI({ apiKey, maxRetries: 0 }));
+    return new OpenAIProvider(new OpenAI({ apiKey, maxRetries: 0, ...(s.openai.baseUrl ? { baseURL: s.openai.baseUrl } : {}) }));
   }
   const apiKey = s.anthropic.keySource === 'own' ? s.anthropic.apiKey : platform.anthropicApiKey;
   if (!apiKey) throw new AppError('UNPROCESSABLE', 'Sem chave da Anthropic: configure o conector ou a chave da plataforma');
-  return new AnthropicProvider(new Anthropic({ apiKey, maxRetries: 0 }) as unknown as ClaudeClient);
+  return new AnthropicProvider(new Anthropic({ apiKey, maxRetries: 0, ...(s.anthropic.baseUrl ? { baseURL: s.anthropic.baseUrl } : {}) }) as unknown as ClaudeClient);
 }

@@ -45,7 +45,7 @@ export class CachedTenantRuntimes implements TenantRuntimes {
       platformOpenAIKey?: string;
       ttlMs?: number;
       now?: () => number;
-      makeClient?: (provider: AiProviderName, apiKey: string | null) => AiProvider;
+      makeClient?: (provider: AiProviderName, apiKey: string | null, baseUrl?: string | null) => AiProvider;
       makeEmbedder?: (apiKey: string | null) => Embedder;
     },
   ) {}
@@ -63,8 +63,8 @@ export class CachedTenantRuntimes implements TenantRuntimes {
     const runtime: TenantRuntime = {
       settings,
       provider: ai.provider,
-      client: this.cached(this.clients, `${ai.provider}:${ai.apiKey ? keyHash(ai.apiKey) : 'platform'}`, () =>
-        (this.opts.makeClient ?? createAiProvider)(ai.provider, ai.apiKey),
+      client: this.cached(this.clients, `${ai.provider}:${ai.apiKey ? keyHash(ai.apiKey) : 'platform'}:${ai.baseUrl ?? 'default'}`, () =>
+        (this.opts.makeClient ?? createAiProvider)(ai.provider, ai.apiKey, ai.baseUrl),
       ),
       embedder: this.cached(this.embedders, ai.embeddingKey ? keyHash(ai.embeddingKey) : 'none', () =>
         (this.opts.makeEmbedder ?? createEmbedder)(ai.embeddingKey),
