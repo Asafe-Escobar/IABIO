@@ -10,7 +10,10 @@ import {
   APPOINTMENT_STATUSES,
   CARE_ROUTINGS,
   CLINICAL_AI_ALERT_LEVELS,
+  CLINICAL_DOCUMENT_KINDS,
+  CLINICAL_DOCUMENT_STATUSES,
   CLINICAL_SPECIALTIES,
+  VITAL_SIGN_LIMITS,
   APPOINTMENT_TYPES,
   ALLERGY_SEVERITIES,
   CHECK_IN_ALERT_LEVELS,
@@ -30,7 +33,29 @@ import { z } from 'zod';
 import { idParam } from '../schemas.js';
 import { AppError } from '../errors.js';
 import type { ServiceCtx } from '../services/context.js';
-import { generateEvolutionReading, listClinicalAiAnalyses, listEvolutionReadings, runClinicalAiAnalysis, tryGenerateEvolutionReading, type ClinicalAiRunner, type TextAiRunner } from '../services/clinical-ai.js';
+import {
+  generateEvolutionReading,
+  listClinicalAiAnalyses,
+  listEvolutionReadings,
+  listPreConsultSummaries,
+  runClinicalAiAnalysis,
+  runPreConsultSummary,
+  tryGenerateEvolutionReading,
+  type ClinicalAiRunner,
+  type TextAiRunner,
+} from '../services/clinical-ai.js';
+import {
+  addVitalSign,
+  cancelClinicalDocument,
+  createClinicalDocument,
+  createSpecialtyAssessment,
+  getClinicalProfile,
+  getPublicClinicalDocument,
+  listClinicalDocuments,
+  listSpecialtyAssessments,
+  listVitalSigns,
+  upsertClinicalProfile,
+} from '../services/clinical-record.js';
 import { buildCareSuggestionInput, listCareThreadMessages, listCareThreads, listPatientCareMessages, sendPatientCareMessage, sendTeamCareMessage } from '../services/care-chat.js';
 import { findExamForAttachment, getExamAttachment, readAttachmentBytes, saveExamAttachment } from '../services/exam-files.js';
 import { logAccess } from '../services/access-logs.js';
@@ -176,6 +201,8 @@ const clinicalNoteDto = z.object({
   objective: z.string(),
   assessment: z.string(),
   plan: z.string(),
+  physicalExam: z.string(),
+  hypotheses: z.array(z.string()),
   icdCodes: z.array(z.string()),
   privateNotes: nullableText,
   status: z.enum(['draft', 'validated']),
@@ -185,6 +212,98 @@ const clinicalNoteDto = z.object({
   updatedAt: z.date(),
   authorName: nullableText.optional(),
   authorSpecialty: z.enum(CLINICAL_SPECIALTIES).optional(),
+});
+const vitalSignDto = z.object({
+  id: z.uuid(),
+  tenantId: z.uuid(),
+  patientContactId: z.uuid(),
+  measuredAt: z.date(),
+  systolic: z.number().int().nullable(),
+  diastolic: z.number().int().nullable(),
+  heartRate: z.number().int().nullable(),
+  respiratoryRate: z.number().int().nullable(),
+  temperatureC: numeric,
+  oxygenSaturation: z.number().int().nullable(),
+  weightKg: numeric,
+  heightCm: numeric,
+  bmi: numeric,
+  painScale: z.number().int().nullable(),
+  notes: nullableText,
+  recordedBy: z.uuid(),
+  createdAt: z.date(),
+  updatedAt: z.date(),
+});
+const clinicalProfileDto = z.object({
+  id: z.uuid(),
+  tenantId: z.uuid(),
+  patientContactId: z.uuid(),
+  bloodType: nullableText,
+  chronicConditions: z.array(z.string()),
+  surgeries: z.array(z.string()),
+  familyHistory: nullableText,
+  currentMedications: z.array(z.string()),
+  lifestyle: nullableText,
+  gynecologicalObstetricHistory: nullableText,
+  notes: nullableText,
+  updatedBy: z.uuid().nullable(),
+  createdAt: z.date(),
+  updatedAt: z.date(),
+});
+const specialtyAssessmentDto = z.object({
+  id: z.uuid(),
+  tenantId: z.uuid(),
+  patientContactId: z.uuid(),
+  professionalUserId: z.uuid(),
+  specialty: z.enum(CLINICAL_SPECIALTIES),
+  assessedAt: z.date(),
+  data: z.record(z.string(), z.unknown()),
+  notes: nullableText,
+  createdAt: z.date(),
+  updatedAt: z.date(),
+});
+const clinicalDocumentDto = z.object({
+  id: z.uuid(),
+  tenantId: z.uuid(),
+  patientContactId: z.uuid(),
+  doctorUserId: z.uuid(),
+  kind: z.enum(CLINICAL_DOCUMENT_KINDS),
+  title: z.string(),
+  body: z.record(z.string(), z.unknown()),
+  status: z.enum(CLINICAL_DOCUMENT_STATUSES),
+  issuedAt: z.date(),
+  verificationCode: z.string(),
+  createdAt: z.date(),
+  updatedAt: z.date(),
+});
+const publicClinicalDocumentDto = z.object({
+  kind: z.enum(CLINICAL_DOCUMENT_KINDS),
+  title: z.string(),
+  patientName: z.string().nullable(),
+  issuedAt: z.date(),
+  issuerName: z.string(),
+  specialty: z.enum(CLINICAL_SPECIALTIES),
+  body: z.record(z.string(), z.unknown()),
+  status: z.enum(CLINICAL_DOCUMENT_STATUSES),
+});
+const preConsultSummaryDto = z.object({
+  id: z.uuid(),
+  tenantId: z.uuid(),
+  patientContactId: z.uuid(),
+  requestedBy: z.uuid(),
+  promptVersion: z.string(),
+  model: z.string(),
+  analysis: z.object({
+    objective: z.string(),
+    relevantHistory: z.array(z.string()),
+    allergiesMedications: z.array(z.string()),
+    pendingExams: z.array(z.string()),
+    attentionPoints: z.array(z.string()),
+  }),
+  tokensIn: z.number().int(),
+  tokensOut: z.number().int(),
+  latencyMs: z.number().int().nullable(),
+  createdAt: z.date(),
+  updatedAt: z.date(),
 });
 const aiAnalysisDto = z.object({
   id: z.uuid(),
@@ -611,6 +730,8 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
     objective: z.string().max(20000).optional(),
     assessment: z.string().max(20000).optional(),
     plan: z.string().max(20000).optional(),
+    physicalExam: z.string().max(20000).optional(),
+    hypotheses: z.array(z.string().trim().min(1).max(300)).max(30).optional(),
     icdCodes: z.array(z.string().max(16)).max(20).optional(),
     privateNotes: z.string().max(20000).optional(),
     appointmentId: z.uuid().optional(),
@@ -802,6 +923,149 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
     async (req, reply) => reply.status(201).send(await createPatientReport(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId, req.body)),
   );
 
+  // ------------------------------------------------------------------ PEP: vital signs, clinical profile, specialty assessments, documents
+  app.get(
+    '/clinical/patients/:patientContactId/vital-signs',
+    { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], description: 'Sinais vitais do paciente, mais recentes primeiro.', params: contactIdParam, response: { 200: z.object({ items: z.array(vitalSignDto) }), ...authErrors } } },
+    async (req) => ({ items: await listVitalSigns(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId) }),
+  );
+  app.post(
+    '/clinical/patients/:patientContactId/vital-signs',
+    {
+      ...doctorOnly,
+      schema: {
+        ...doctorOnly.schema,
+        tags: ['clinical'],
+        description: 'Registra sinais vitais (IMC calculado automaticamente quando peso e altura são informados).',
+        params: contactIdParam,
+        body: z.object({
+          measuredAt: isoDate.optional(),
+          systolic: z.number().int().min(VITAL_SIGN_LIMITS.systolic.min).max(VITAL_SIGN_LIMITS.systolic.max).optional(),
+          diastolic: z.number().int().min(VITAL_SIGN_LIMITS.diastolic.min).max(VITAL_SIGN_LIMITS.diastolic.max).optional(),
+          heartRate: z.number().int().min(VITAL_SIGN_LIMITS.heartRate.min).max(VITAL_SIGN_LIMITS.heartRate.max).optional(),
+          respiratoryRate: z.number().int().min(VITAL_SIGN_LIMITS.respiratoryRate.min).max(VITAL_SIGN_LIMITS.respiratoryRate.max).optional(),
+          temperatureC: z.number().min(VITAL_SIGN_LIMITS.temperatureC.min).max(VITAL_SIGN_LIMITS.temperatureC.max).optional(),
+          oxygenSaturation: z.number().int().min(VITAL_SIGN_LIMITS.oxygenSaturation.min).max(VITAL_SIGN_LIMITS.oxygenSaturation.max).optional(),
+          weightKg: z.number().min(VITAL_SIGN_LIMITS.weightKg.min).max(VITAL_SIGN_LIMITS.weightKg.max).optional(),
+          heightCm: z.number().min(VITAL_SIGN_LIMITS.heightCm.min).max(VITAL_SIGN_LIMITS.heightCm.max).optional(),
+          painScale: z.number().int().min(VITAL_SIGN_LIMITS.painScale.min).max(VITAL_SIGN_LIMITS.painScale.max).optional(),
+          notes: z.string().max(2000).optional(),
+        }),
+        response: { 201: vitalSignDto, ...authErrors },
+      },
+    },
+    async (req, reply) => reply.status(201).send(await addVitalSign(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId, req.body)),
+  );
+
+  app.get(
+    '/clinical/patients/:patientContactId/clinical-profile',
+    { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], description: 'Perfil clínico do paciente (um por paciente/tenant).', params: contactIdParam, response: { 200: clinicalProfileDto.nullable(), ...authErrors } } },
+    async (req) => getClinicalProfile(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId),
+  );
+  app.put(
+    '/clinical/patients/:patientContactId/clinical-profile',
+    {
+      ...doctorOnly,
+      schema: {
+        ...doctorOnly.schema,
+        tags: ['clinical'],
+        description: 'Cria ou atualiza o perfil clínico do paciente (upsert, com auditoria).',
+        params: contactIdParam,
+        body: z.object({
+          bloodType: z.string().trim().max(20).nullable().optional(),
+          chronicConditions: z.array(z.string().trim().max(200)).max(100).optional(),
+          surgeries: z.array(z.string().trim().max(200)).max(100).optional(),
+          familyHistory: z.string().max(10000).nullable().optional(),
+          currentMedications: z.array(z.string().trim().max(200)).max(100).optional(),
+          lifestyle: z.string().max(10000).nullable().optional(),
+          gynecologicalObstetricHistory: z.string().max(10000).nullable().optional(),
+          notes: z.string().max(10000).nullable().optional(),
+        }),
+        response: { 200: clinicalProfileDto, ...authErrors },
+      },
+    },
+    async (req) => upsertClinicalProfile(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId, req.body),
+  );
+
+  app.get(
+    '/clinical/patients/:patientContactId/specialty-assessments',
+    {
+      ...doctorOnly,
+      schema: {
+        ...doctorOnly.schema,
+        tags: ['clinical'],
+        description: 'Avaliações por especialidade do paciente (filtro opcional por especialidade).',
+        params: contactIdParam,
+        querystring: z.object({ specialty: z.enum(CLINICAL_SPECIALTIES).optional() }),
+        response: { 200: z.object({ items: z.array(specialtyAssessmentDto) }), ...authErrors },
+      },
+    },
+    async (req) => ({ items: await listSpecialtyAssessments(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId, { specialty: req.query.specialty }) }),
+  );
+  app.post(
+    '/clinical/patients/:patientContactId/specialty-assessments',
+    {
+      ...doctorOnly,
+      schema: {
+        ...doctorOnly.schema,
+        tags: ['clinical'],
+        description: 'Registra uma avaliação da especialidade (dados validados conforme a especialidade, até 20 mil caracteres).',
+        params: contactIdParam,
+        body: z.object({
+          specialty: z.enum(CLINICAL_SPECIALTIES),
+          assessedAt: isoDate.optional(),
+          data: z.record(z.string(), z.unknown()),
+          notes: z.string().max(5000).optional(),
+        }),
+        response: { 201: specialtyAssessmentDto, ...authErrors },
+      },
+    },
+    async (req, reply) => reply.status(201).send(await createSpecialtyAssessment(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId, req.body)),
+  );
+
+  app.get(
+    '/clinical/patients/:patientContactId/documents',
+    { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], description: 'Documentos clínicos do paciente (atestados, declarações, encaminhamentos, laudos e solicitações de exames).', params: contactIdParam, response: { 200: z.object({ items: z.array(clinicalDocumentDto) }), ...authErrors } } },
+    async (req) => ({ items: await listClinicalDocuments(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId) }),
+  );
+  app.post(
+    '/clinical/patients/:patientContactId/documents',
+    {
+      ...doctorOnly,
+      schema: {
+        ...doctorOnly.schema,
+        tags: ['clinical'],
+        description: 'Emite um documento clínico com código de verificação para QR e corpo validado conforme o tipo.',
+        params: contactIdParam,
+        body: z.object({
+          kind: z.enum(CLINICAL_DOCUMENT_KINDS),
+          title: z.string().trim().min(1).max(200),
+          body: z.record(z.string(), z.unknown()),
+          issuedAt: isoDate.optional(),
+        }),
+        response: { 201: clinicalDocumentDto, ...authErrors },
+      },
+    },
+    async (req, reply) => reply.status(201).send(await createClinicalDocument(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId, req.body)),
+  );
+  app.post(
+    '/clinical/documents/:id/cancel',
+    { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], description: 'Cancela um documento clínico emitido.', params: idParam, response: { 200: clinicalDocumentDto, ...authErrors } } },
+    async (req) => cancelClinicalDocument(ctx.db, req.user.tenantId, doctorOf(req), req.params.id),
+  );
+  app.get(
+    '/public/clinical-documents/:code',
+    {
+      schema: {
+        tags: ['public'],
+        description: 'Verificação pública de documento clínico pelo código do QR (dados mínimos, sem login).',
+        params: z.object({ code: z.string().trim().min(1).max(128) }),
+        response: { 200: publicClinicalDocumentDto, ...authErrors },
+      },
+    },
+    async (req) => getPublicClinicalDocument(ctx.db, req.params.code),
+  );
+
   // ------------------------------------------------------------------ AI clinical analysis (integrated map)
   app.get(
     '/clinical/patients/:patientContactId/ai-analyses',
@@ -823,6 +1087,26 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
       },
     },
     async (req, reply) => reply.status(201).send(await runClinicalAiAnalysis(ctx.db, clinicalAi, req.user.tenantId, doctorOf(req), req.params.patientContactId, req.body ?? {})),
+  );
+
+  app.get(
+    '/clinical/patients/:patientContactId/pre-consult-summary',
+    { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], description: 'Últimos 5 resumos pré-consulta gerados por IA para o paciente.', params: contactIdParam, response: { 200: z.object({ items: z.array(preConsultSummaryDto) }), ...authErrors } } },
+    async (req) => ({ items: await listPreConsultSummaries(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId) }),
+  );
+  app.post(
+    '/clinical/patients/:patientContactId/pre-consult-summary',
+    {
+      ...doctorOnly,
+      schema: {
+        ...doctorOnly.schema,
+        tags: ['clinical'],
+        description: 'Gera um resumo pré-consulta com IA (objetivo, histórico relevante, alergias/medicações, exames pendentes e pontos de atenção) e persiste o resultado.',
+        params: contactIdParam,
+        response: { 201: preConsultSummaryDto, ...authErrors },
+      },
+    },
+    async (req, reply) => reply.status(201).send(await runPreConsultSummary(ctx.db, clinicalAi, req.user.tenantId, doctorOf(req), req.params.patientContactId)),
   );
 
   // ------------------------------------------------------------------ patient portal
@@ -1037,7 +1321,7 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
   // ------------------------------------------------------------------ patient timeline
   const timelineEventDto = z.object({
     id: z.string(),
-    type: z.enum(['appointment', 'clinical_note', 'measurement', 'exam', 'prescription', 'check_in', 'report', 'evolution_ai', 'ai_analysis']),
+    type: z.enum(['appointment', 'clinical_note', 'measurement', 'exam', 'prescription', 'check_in', 'report', 'evolution_ai', 'ai_analysis', 'vital_signs', 'specialty_assessment', 'clinical_document']),
     at: z.date(),
     title: z.string(),
     detail: z.string(),

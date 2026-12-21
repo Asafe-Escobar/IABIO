@@ -5,6 +5,7 @@ import { createSeededTestDb, type TestDb } from '@crm/db/testing';
 import type { UserRole } from '@crm/shared';
 import { FakeEmbedder } from '@crm/agent-core';
 import { buildApp, type App } from '../../src/app.js';
+import type { ClinicalAiRunner } from '../../src/services/clinical-ai.js';
 import { createMemoryPublisher, type RecordedJob } from '../../src/lib/queue.js';
 import { REALTIME_PAYLOADS, type RealtimeEvent } from '../../src/plugins/realtime.js';
 import type { ServiceCtx } from '../../src/services/context.js';
@@ -48,19 +49,36 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
   const publisher = createMemoryPublisher();
   const gateway = createFakeGateway();
   const embedder = new FakeEmbedder();
-  const clinicalAi = async () => ({
-    analysis: {
-      summary: 'Resumo integrado de teste: paciente estável, com pontos de atenção.',
-      trends: ['Peso em queda de 74,2 kg para 72,5 kg'],
-      alerts: [{ level: 'warning' as const, text: 'Ferritina abaixo da meta' }],
-      suggestedQuestions: ['Como está a adesão ao plano alimentar?'],
-      nextSteps: ['Repetir ferritina em 8 semanas'],
-    },
-    model: 'fake-clinical-ai',
-    tokensIn: 120,
-    tokensOut: 60,
-    latencyMs: 12,
-  });
+  const clinicalAi: ClinicalAiRunner = async (input) => {
+    if (input.output === 'pre_consult_summary') {
+      return {
+        analysis: {
+          objective: 'Resumo pré-consulta de teste: revisar adesão e exames.',
+          relevantHistory: ['Peso em queda de 74,2 kg para 72,5 kg'],
+          allergiesMedications: ['Sem alergias conhecidas', 'Vitamina D 2000 UI'],
+          pendingExams: ['Ferritina abaixo da meta'],
+          attentionPoints: ['Reforçar adesão ao plano alimentar'],
+        },
+        model: 'fake-clinical-ai',
+        tokensIn: 100,
+        tokensOut: 50,
+        latencyMs: 10,
+      };
+    }
+    return {
+      analysis: {
+        summary: 'Resumo integrado de teste: paciente estável, com pontos de atenção.',
+        trends: ['Peso em queda de 74,2 kg para 72,5 kg'],
+        alerts: [{ level: 'warning', text: 'Ferritina abaixo da meta' }],
+        suggestedQuestions: ['Como está a adesão ao plano alimentar?'],
+        nextSteps: ['Repetir ferritina em 8 semanas'],
+      },
+      model: 'fake-clinical-ai',
+      tokensIn: 120,
+      tokensOut: 60,
+      latencyMs: 12,
+    };
+  };
   const textAi = async () => ({
     answer: 'Resposta de teste com base nos dados: a clínica tem 3 profissionais clínicos ativos.',
     sources: ['equipe ativa'],

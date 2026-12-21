@@ -19,6 +19,7 @@ import {
   bodyMeasurements,
   checkIns,
   clinicalAiAnalyses,
+  clinicalDocuments,
   clinicalNotes,
   contacts,
   desc,
@@ -27,18 +28,25 @@ import {
   exams,
   examAnalytes,
   inArray,
+  patientClinicalProfiles,
   patientReports,
+  preConsultSummaries,
   prescriptions,
+  specialtyAssessments,
   users,
+  vitalSigns,
   type DbOrTx,
 } from '@crm/db';
 import {
   CLINICAL_AI_PROMPT_VERSION,
+  PRE_CONSULT_SUMMARY_PROMPT_VERSION,
   clinicalAiAnalysisSchema,
   clinicalSpecialtyOf,
   classifyAnalyte,
+  preConsultSummarySchema,
   type ClinicalAiAnalysis,
   type ClinicalSpecialty,
+  type PreConsultSummary,
 } from '@crm/shared';
 import { z } from 'zod';
 import { AppError } from '../errors.js';
@@ -47,14 +55,18 @@ import { assertDoctorPatient } from './clinical.js';
 import { getAgentSettings, type ConnectorDeps } from './connectors.js';
 import type { ServiceCtx } from './context.js';
 
+export type ClinicalAiOutput = 'analysis' | 'pre_consult_summary';
+
 export interface ClinicalAiRunnerInput {
   tenantId: string;
   system: string;
   user: string;
+  /** Which structured output the model must produce (defaults to the integrated analysis). */
+  output?: ClinicalAiOutput | undefined;
 }
 
 export interface ClinicalAiRunnerResult {
-  analysis: ClinicalAiAnalysis;
+  analysis: ClinicalAiAnalysis | PreConsultSummary;
   model: string;
   tokensIn: number;
   tokensOut: number;
@@ -79,7 +91,8 @@ export const CLINICAL_AI_SYSTEM_PROMPT = [
 
 /** Production runner: the tenant's own AI configuration (provider, key, model, base URL). */
 export function makeDefaultClinicalAiRunner(ctx: ServiceCtx, connectors: ConnectorDeps): ClinicalAiRunner {
-  return async ({ tenantId, system, user }) => {
+  return async (input) => {
+    const { tenantId, system, user } = input;
     const settings = agentSettingsSchema.parse(await getAgentSettings(ctx, connectors, tenantId));
     const ai = resolveAi(settings, {
       defaultProvider: connectors.defaultAiProvider ?? 'openai',
@@ -87,18 +100,20 @@ export function makeDefaultClinicalAiRunner(ctx: ServiceCtx, connectors: Connect
     });
     const client = createAiProvider(ai.provider, ai.apiKey, ai.baseUrl);
     const started = Date.now();
+    const output: ClinicalAiOutput = input.output ?? 'analysis';
+    const responseSchema = output === 'pre_consult_summary' ? preConsultSummarySchema : clinicalAiAnalysisSchema;
     const res = await client.structured({
       model: ai.modelSettings.turnModel ?? (ai.provider === 'openai' ? 'gpt-5.4-mini' : 'claude-haiku-5-5'),
       system,
       user,
-      schema: z.toJSONSchema(clinicalAiAnalysisSchema) as Record<string, unknown>,
-      name: 'clinical_analysis',
+      schema: z.toJSONSchema(responseSchema) as Record<string, unknown>,
+      name: output === 'pre_consult_summary' ? 'pre_consult_summary' : 'clinical_analysis',
       effort: 'low',
-      maxTokens: 1600,
+      maxTokens: output === 'pre_consult_summary' ? 1400 : 1600,
     });
-    if (res.stop !== 'ok' || !res.text) throw new Error(`clinical analysis incomplete (${res.stop})`);
-    const parsed = clinicalAiAnalysisSchema.safeParse(JSON.parse(res.text));
-    if (!parsed.success) throw new Error('clinical analysis: response does not match the schema');
+    if (res.stop !== 'ok' || !res.text) throw new Error(`clinical ${output} incomplete (${res.stop})`);
+    const parsed = responseSchema.safeParse(JSON.parse(res.text));
+    if (!parsed.success) throw new Error(`clinical ${output}: response does not match the schema`);
     return {
       analysis: parsed.data,
       model: res.model,
@@ -120,7 +135,7 @@ const day = (d: Date) => d.toISOString().slice(0, 10);
 export async function buildClinicalContext(db: DbOrTx, tenantId: string, patientContactId: string): Promise<string> {
   const [contact] = await db.select({ id: contacts.id, name: contacts.name }).from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, patientContactId)));
   if (!contact) throw new AppError('NOT_FOUND', 'Paciente não encontrado');
-  const [appts, notes, measures, examRows, allergyRows, rxRows, checkRows, reportRows] = await Promise.all([
+  const [appts, notes, measures, examRows, allergyRows, rxRows, checkRows, reportRows, vitalRows, profileRows, assessmentRows, documentRows] = await Promise.all([
     db
       .select({ a: appointments, professional: users.name, specialty: users.clinicalSpecialty })
       .from(appointments)
@@ -141,7 +156,12 @@ export async function buildClinicalContext(db: DbOrTx, tenantId: string, patient
     db.select().from(prescriptions).where(and(eq(prescriptions.tenantId, tenantId), eq(prescriptions.patientContactId, patientContactId))).orderBy(desc(prescriptions.createdAt)).limit(12),
     db.select().from(checkIns).where(and(eq(checkIns.tenantId, tenantId), eq(checkIns.patientContactId, patientContactId))).orderBy(desc(checkIns.weekStart)).limit(10),
     db.select({ title: patientReports.title, status: patientReports.status, focus90Days: patientReports.focus90Days, publishedAt: patientReports.publishedAt }).from(patientReports).where(and(eq(patientReports.tenantId, tenantId), eq(patientReports.patientContactId, patientContactId))).orderBy(desc(patientReports.createdAt)).limit(6),
+    db.select().from(vitalSigns).where(and(eq(vitalSigns.tenantId, tenantId), eq(vitalSigns.patientContactId, patientContactId))).orderBy(desc(vitalSigns.measuredAt)).limit(12),
+    db.select().from(patientClinicalProfiles).where(and(eq(patientClinicalProfiles.tenantId, tenantId), eq(patientClinicalProfiles.patientContactId, patientContactId))).limit(1),
+    db.select().from(specialtyAssessments).where(and(eq(specialtyAssessments.tenantId, tenantId), eq(specialtyAssessments.patientContactId, patientContactId))).orderBy(desc(specialtyAssessments.assessedAt)).limit(12),
+    db.select().from(clinicalDocuments).where(and(eq(clinicalDocuments.tenantId, tenantId), eq(clinicalDocuments.patientContactId, patientContactId))).orderBy(desc(clinicalDocuments.issuedAt)).limit(10),
   ]);
+  const profile = profileRows[0];
   const examIds = examRows.map((e) => e.id);
   const analytes = examIds.length
     ? await db.select().from(examAnalytes).where(and(eq(examAnalytes.tenantId, tenantId), inArray(examAnalytes.examId, examIds))).orderBy(examAnalytes.name)
@@ -158,7 +178,7 @@ export async function buildClinicalContext(db: DbOrTx, tenantId: string, patient
   for (const r of notes) {
     const n = r.n;
     lines.push(
-      `- ${day(n.createdAt)} ${n.status} por ${clinicalSpecialtyOf(r.specialty)}${n.icdCodes.length ? ` CID=${n.icdCodes.join(',')}` : ''} | S: ${clip(n.subjective, 300)} | O: ${clip(n.objective, 300)} | A: ${clip(n.assessment, 300)} | P: ${clip(n.plan, 300)}`,
+      `- ${day(n.createdAt)} ${n.status} por ${clinicalSpecialtyOf(r.specialty)}${n.icdCodes.length ? ` CID=${n.icdCodes.join(',')}` : ''} | S: ${clip(n.subjective, 300)} | O: ${clip(n.objective, 300)}${n.physicalExam ? ` | EF: ${clip(n.physicalExam, 300)}` : ''} | A: ${clip(n.assessment, 300)}${n.hypotheses.length ? ` | hipóteses: ${clip(n.hypotheses.join('; '), 300)}` : ''} | P: ${clip(n.plan, 300)}`,
     );
   }
 
@@ -193,6 +213,46 @@ export async function buildClinicalContext(db: DbOrTx, tenantId: string, patient
   lines.push('\n== CHECK-INS SEMANAIS (1..5; estresse 5 = pior) ==');
   if (!checkRows.length) lines.push('(nenhum)');
   for (const c of checkRows) lines.push(`- semana ${day(c.weekStart)} energia=${c.energy} sono=${c.sleep} estresse=${c.stress} recuperacao=${c.recovery} adesao=${c.adherence} alerta=${c.alertLevel}${c.notes ? ` | ${clip(c.notes, 200)}` : ''}`);
+
+  lines.push('\n== SINAIS VITAIS ==');
+  if (!vitalRows.length) lines.push('(nenhum)');
+  for (const v of vitalRows) {
+    const parts = [
+      v.systolic != null || v.diastolic != null ? `PA=${v.systolic ?? '—'}/${v.diastolic ?? '—'}mmHg` : null,
+      v.heartRate != null ? `FC=${v.heartRate}bpm` : null,
+      v.respiratoryRate != null ? `FR=${v.respiratoryRate}rpm` : null,
+      v.temperatureC != null ? `T=${v.temperatureC}C` : null,
+      v.oxygenSaturation != null ? `SpO2=${v.oxygenSaturation}%` : null,
+      v.weightKg != null ? `peso=${v.weightKg}kg` : null,
+      v.heightCm != null ? `altura=${v.heightCm}cm` : null,
+      v.bmi != null ? `IMC=${v.bmi}` : null,
+      v.painScale != null ? `dor=${v.painScale}/10` : null,
+    ].filter(Boolean);
+    lines.push(`- ${day(v.measuredAt)} ${parts.join(' ') || '—'}${v.notes ? ` | ${clip(v.notes, 200)}` : ''}`);
+  }
+
+  lines.push('\n== PERFIL CLÍNICO ==');
+  if (!profile) lines.push('(nenhum)');
+  else {
+    lines.push(`- tipoSanguineo=${profile.bloodType ?? '—'} condicoesCronicas=${profile.chronicConditions.join('; ') || '—'} cirurgias=${profile.surgeries.join('; ') || '—'}`);
+    lines.push(`- historicoFamiliar=${clip(profile.familyHistory, 300) || '—'} medicacoesEmUso=${profile.currentMedications.join('; ') || '—'}`);
+    lines.push(`- estiloDeVida=${clip(profile.lifestyle, 300) || '—'} historicoGinecologicoObstetrico=${clip(profile.gynecologicalObstetricHistory, 300) || '—'}${profile.notes ? ` | obs: ${clip(profile.notes, 300)}` : ''}`);
+  }
+
+  lines.push('\n== AVALIAÇÕES POR ESPECIALIDADE ==');
+  if (!assessmentRows.length) lines.push('(nenhuma)');
+  for (const a of assessmentRows) {
+    const dataText = Object.entries(a.data)
+      .map(([key, value]) => `${key}=${clip(typeof value === 'string' ? value : JSON.stringify(value), 300)}`)
+      .join('; ');
+    lines.push(`- ${day(a.assessedAt)} ${a.specialty}: ${dataText || '—'}${a.notes ? ` | ${clip(a.notes, 200)}` : ''}`);
+  }
+
+  lines.push('\n== DOCUMENTOS CLÍNICOS ==');
+  if (!documentRows.length) lines.push('(nenhum)');
+  for (const d of documentRows) {
+    lines.push(`- ${day(d.issuedAt)} ${d.kind} status=${d.status}: ${clip(d.title, 160)} | ${clip(JSON.stringify(d.body), 240)}`);
+  }
 
   lines.push('\n== RELATÓRIOS ==');
   if (!reportRows.length) lines.push('(nenhum)');
@@ -232,6 +292,10 @@ export async function runClinicalAiAnalysis(
     // Never surface provider raw errors (they may echo keys or patient text).
     throw new AppError('SERVICE_UNAVAILABLE', 'Não foi possível gerar a análise com IA agora. Verifique a chave e os créditos do provedor de IA em Configuração > Conectores.');
   }
+  const analysis = clinicalAiAnalysisSchema.safeParse(result.analysis);
+  if (!analysis.success) {
+    throw new AppError('SERVICE_UNAVAILABLE', 'Não foi possível gerar a análise com IA agora. Verifique a chave e os créditos do provedor de IA em Configuração > Conectores.');
+  }
   const [row] = await db
     .insert(clinicalAiAnalyses)
     .values({
@@ -242,7 +306,7 @@ export async function runClinicalAiAnalysis(
       focus,
       promptVersion: CLINICAL_AI_PROMPT_VERSION,
       model: result.model,
-      analysis: result.analysis,
+      analysis: analysis.data,
       tokensIn: result.tokensIn,
       tokensOut: result.tokensOut,
       latencyMs: result.latencyMs,
@@ -335,9 +399,11 @@ export async function generateEvolutionReading(
     system: EVOLUTION_SYSTEM_PROMPT,
     user: `MAPA INTEGRADO DO PACIENTE (trilha de evolução):\n${context}\n\nGere a leitura de evolução (origem do gatilho: ${source}).`,
   });
+  const analysis = clinicalAiAnalysisSchema.safeParse(result.analysis);
+  if (!analysis.success) throw new Error('evolution reading: response does not match the schema');
   const [row] = await db
     .insert(evolutionReadings)
-    .values({ tenantId, patientContactId, source, triggeredBy: triggeredBy ?? null, promptVersion: EVOLUTION_PROMPT_VERSION, model: result.model, analysis: result.analysis, tokensIn: result.tokensIn, tokensOut: result.tokensOut })
+    .values({ tenantId, patientContactId, source, triggeredBy: triggeredBy ?? null, promptVersion: EVOLUTION_PROMPT_VERSION, model: result.model, analysis: analysis.data, tokensIn: result.tokensIn, tokensOut: result.tokensOut })
     .returning();
   return row!;
 }
@@ -359,4 +425,93 @@ export async function listEvolutionReadings(db: DbOrTx, tenantId: string, doctor
     .where(and(eq(evolutionReadings.tenantId, tenantId), eq(evolutionReadings.patientContactId, patientContactId)))
     .orderBy(desc(evolutionReadings.createdAt))
     .limit(20);
+}
+
+// ---------------------------------------------------------------------------
+// Pre-consultation AI summary (sinais vitais, perfil, avaliações, documentos)
+// ---------------------------------------------------------------------------
+export const PRE_CONSULT_SYSTEM_PROMPT = [
+  'Você prepara um resumo pré-consulta para o profissional de saúde de uma clínica multiprofissional (médico, nutricionista, enfermeiro, fisioterapeuta).',
+  'Receba o mapa integrado do paciente (consultas, prontuários SOAP, sinais vitais, perfil clínico, avaliações por especialidade, composição corporal, exames, alergias, receitas, check-ins, documentos clínicos e relatórios) e produza um resumo objetivo e estruturado em português do Brasil.',
+  'Responda apenas o JSON no formato pedido, com as chaves:',
+  '- objective: objetivo principal da consulta em uma ou duas frases.',
+  '- relevantHistory: lista curta do histórico relevante (condições crônicas, cirurgias, histórico familiar, achados e tendências).',
+  '- allergiesMedications: lista de alergias e medicações em uso atuais.',
+  '- pendingExams: lista de exames pendentes, alterados ou fora da meta que precisam de revisão.',
+  '- attentionPoints: lista de pontos de atenção para a consulta (alertas, sintomas, adesão, riscos).',
+  'Regras obrigatórias:',
+  '- Use somente dados presentes no mapa; se faltar algo, diga o que falta em vez de inventar.',
+  '- NUNCA dê diagnóstico definitivo, NUNCA prescreva nem altere doses; quem decide é o profissional.',
+  '- Não inclua telefone, e-mail, CPF nem notas privadas (eles não estão no mapa).',
+  `Versão do prompt: ${PRE_CONSULT_SUMMARY_PROMPT_VERSION}.`,
+].join('\n');
+
+export async function runPreConsultSummary(
+  db: DbOrTx,
+  runner: ClinicalAiRunner,
+  tenantId: string,
+  doctor: ClinicalAiDoctor,
+  patientContactId: string,
+) {
+  await assertDoctorPatient(db, tenantId, doctor, patientContactId);
+  const context = await buildClinicalContext(db, tenantId, patientContactId);
+  let result: ClinicalAiRunnerResult;
+  try {
+    result = await runner({
+      tenantId,
+      system: PRE_CONSULT_SYSTEM_PROMPT,
+      user: `MAPA INTEGRADO DO PACIENTE:\n${context}\n\nGere o resumo pré-consulta (objetivo, histórico relevante, alergias/medicações, exames pendentes e pontos de atenção).`,
+      output: 'pre_consult_summary',
+    });
+  } catch {
+    throw new AppError('SERVICE_UNAVAILABLE', 'Não foi possível gerar o resumo pré-consulta com IA agora. Verifique a chave e os créditos do provedor de IA em Configuração > Conectores.');
+  }
+  let analysis: PreConsultSummary;
+  const parsed = preConsultSummarySchema.safeParse(result.analysis);
+  if (parsed.success) analysis = parsed.data;
+  else {
+    const legacy = clinicalAiAnalysisSchema.safeParse(result.analysis);
+    if (!legacy.success) {
+      throw new AppError('SERVICE_UNAVAILABLE', 'Não foi possível gerar o resumo pré-consulta com IA agora. Verifique a chave e os créditos do provedor de IA em Configuração > Conectores.');
+    }
+    analysis = {
+      objective: legacy.data.summary,
+      relevantHistory: legacy.data.trends,
+      allergiesMedications: [],
+      pendingExams: [],
+      attentionPoints: legacy.data.alerts.map((a) => a.text),
+    };
+  }
+  const [row] = await db
+    .insert(preConsultSummaries)
+    .values({
+      tenantId,
+      patientContactId,
+      requestedBy: doctor.id,
+      promptVersion: PRE_CONSULT_SUMMARY_PROMPT_VERSION,
+      model: result.model,
+      analysis,
+      tokensIn: result.tokensIn,
+      tokensOut: result.tokensOut,
+      latencyMs: result.latencyMs,
+    })
+    .returning();
+  const client: AccessClient = { userId: doctor.id, ip: doctor.ip, userAgent: doctor.userAgent ?? null };
+  await logAccess(db, tenantId, client, 'update', 'pre_consult_summary', row!.id);
+  return row!;
+}
+
+export async function listPreConsultSummaries(
+  db: DbOrTx,
+  tenantId: string,
+  doctor: { id: string; clinicalDirector?: boolean | undefined },
+  patientContactId: string,
+) {
+  await assertDoctorPatient(db, tenantId, doctor, patientContactId);
+  return db
+    .select()
+    .from(preConsultSummaries)
+    .where(and(eq(preConsultSummaries.tenantId, tenantId), eq(preConsultSummaries.patientContactId, patientContactId)))
+    .orderBy(desc(preConsultSummaries.createdAt))
+    .limit(5);
 }

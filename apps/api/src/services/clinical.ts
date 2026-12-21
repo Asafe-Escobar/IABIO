@@ -9,6 +9,7 @@ import {
   allergies,
   anamnesisForms,
   clinicalAiAnalyses,
+  clinicalDocuments,
   and,
   appointments,
   asc,
@@ -27,8 +28,10 @@ import {
   patientReports,
   payments,
   prescriptions,
+  specialtyAssessments,
   sql,
   users,
+  vitalSigns,
   waitlistEntries,
   type DbOrTx,
 } from '@crm/db';
@@ -98,6 +101,9 @@ export async function isDoctorPatient(db: DbOrTx, tenantId: string, doctor: { id
     select 1 from appointments where tenant_id = ${tenantId} and contact_id = ${contactId}
     union all select 1 from clinical_notes where tenant_id = ${tenantId} and patient_contact_id = ${contactId}
     union all select 1 from exams where tenant_id = ${tenantId} and patient_contact_id = ${contactId}
+    union all select 1 from vital_signs where tenant_id = ${tenantId} and patient_contact_id = ${contactId}
+    union all select 1 from specialty_assessments where tenant_id = ${tenantId} and patient_contact_id = ${contactId}
+    union all select 1 from clinical_documents where tenant_id = ${tenantId} and patient_contact_id = ${contactId}
     limit 1
   `);
   return rowsOf(rows).length > 0;
@@ -411,7 +417,17 @@ export async function createClinicalNote(
   tenantId: string,
   doctor: { id: string; clinicalDirector?: boolean | undefined },
   contactId: string,
-  input: { subjective?: string | undefined; objective?: string | undefined; assessment?: string | undefined; plan?: string | undefined; icdCodes?: string[] | undefined; privateNotes?: string | undefined; appointmentId?: string | undefined },
+  input: {
+    subjective?: string | undefined;
+    objective?: string | undefined;
+    assessment?: string | undefined;
+    plan?: string | undefined;
+    physicalExam?: string | undefined;
+    hypotheses?: string[] | undefined;
+    icdCodes?: string[] | undefined;
+    privateNotes?: string | undefined;
+    appointmentId?: string | undefined;
+  },
 ) {
   await assertDoctorPatient(db, tenantId, doctor, contactId);
   const icdCodes = normalizeIcdCodes(input.icdCodes ?? []);
@@ -426,6 +442,8 @@ export async function createClinicalNote(
       objective: input.objective ?? '',
       assessment: input.assessment ?? '',
       plan: input.plan ?? '',
+      physicalExam: input.physicalExam ?? '',
+      hypotheses: normalizeHypotheses(input.hypotheses ?? []),
       icdCodes,
       privateNotes: input.privateNotes?.trim() || null,
     })
@@ -439,6 +457,10 @@ function normalizeIcdCodes(codes: string[]): string[] {
   const invalid = out.filter((c) => !/^(CID-?11|CIAP)/i.test(c) && !isValidIcd10(c));
   if (invalid.length) throw new AppError('UNPROCESSABLE', `Código CID inválido: ${invalid.join(', ')}`);
   return out;
+}
+
+function normalizeHypotheses(items: string[]): string[] {
+  return [...new Set(items.map((h) => h.trim()).filter(Boolean))];
 }
 
 export async function listClinicalNotes(db: DbOrTx, tenantId: string, doctor: { id: string; clinicalDirector?: boolean | undefined }, contactId: string) {
@@ -465,12 +487,22 @@ export async function updateClinicalNote(
   tenantId: string,
   doctor: { id: string; clinicalDirector?: boolean | undefined },
   id: string,
-  input: { subjective?: string | undefined; objective?: string | undefined; assessment?: string | undefined; plan?: string | undefined; icdCodes?: string[] | undefined; privateNotes?: string | null | undefined },
+  input: {
+    subjective?: string | undefined;
+    objective?: string | undefined;
+    assessment?: string | undefined;
+    plan?: string | undefined;
+    physicalExam?: string | undefined;
+    hypotheses?: string[] | undefined;
+    icdCodes?: string[] | undefined;
+    privateNotes?: string | null | undefined;
+  },
 ) {
   const note = await ownNote(db, tenantId, doctor, id);
   if (note.status === 'validated') throw conflict('Prontuário validado não pode ser editado');
   const set: Record<string, unknown> = { updatedAt: sql`now()` };
-  for (const k of ['subjective', 'objective', 'assessment', 'plan'] as const) if (input[k] !== undefined) set[k] = input[k];
+  for (const k of ['subjective', 'objective', 'assessment', 'plan', 'physicalExam'] as const) if (input[k] !== undefined) set[k] = input[k];
+  if (input.hypotheses !== undefined) set.hypotheses = normalizeHypotheses(input.hypotheses);
   if (input.icdCodes !== undefined) set.icdCodes = normalizeIcdCodes(input.icdCodes);
   if (input.privateNotes !== undefined) set.privateNotes = input.privateNotes?.trim() || null;
   const [row] = await db.update(clinicalNotes).set(set).where(and(eq(clinicalNotes.tenantId, tenantId), eq(clinicalNotes.id, id))).returning();
@@ -781,7 +813,19 @@ export { forbidden };
 // ---------------------------------------------------------------------------
 // Patient timeline (trilha de evolução): every event of the integrated record, newest first
 // ---------------------------------------------------------------------------
-export type TimelineEventType = 'appointment' | 'clinical_note' | 'measurement' | 'exam' | 'prescription' | 'check_in' | 'report' | 'evolution_ai' | 'ai_analysis';
+export type TimelineEventType =
+  | 'appointment'
+  | 'clinical_note'
+  | 'measurement'
+  | 'exam'
+  | 'prescription'
+  | 'check_in'
+  | 'report'
+  | 'evolution_ai'
+  | 'ai_analysis'
+  | 'vital_signs'
+  | 'specialty_assessment'
+  | 'clinical_document';
 export interface TimelineEvent {
   id: string;
   type: TimelineEventType;
@@ -798,7 +842,7 @@ const KIND_LABELS: Record<string, string> = { simple: 'simples', controlled: 'co
 
 export async function getPatientTimeline(db: DbOrTx, tenantId: string, doctor: { id: string; clinicalDirector?: boolean | undefined }, patientContactId: string): Promise<TimelineEvent[]> {
   await assertDoctorPatient(db, tenantId, doctor, patientContactId);
-  const [appts, notes, meas, examRows, rxRows, checkRows, reportRows, evoRows, aiRows] = await Promise.all([
+  const [appts, notes, meas, examRows, rxRows, checkRows, reportRows, evoRows, aiRows, vitalRows, assessmentRows, documentRows] = await Promise.all([
     db
       .select({ a: appointments, professional: users.name, specialty: users.clinicalSpecialty })
       .from(appointments)
@@ -816,6 +860,21 @@ export async function getPatientTimeline(db: DbOrTx, tenantId: string, doctor: {
     db.select().from(patientReports).where(and(eq(patientReports.tenantId, tenantId), eq(patientReports.patientContactId, patientContactId))),
     db.select().from(evolutionReadings).where(and(eq(evolutionReadings.tenantId, tenantId), eq(evolutionReadings.patientContactId, patientContactId))),
     db.select().from(clinicalAiAnalyses).where(and(eq(clinicalAiAnalyses.tenantId, tenantId), eq(clinicalAiAnalyses.patientContactId, patientContactId))),
+    db
+      .select({ v: vitalSigns, professional: users.name, specialty: users.clinicalSpecialty })
+      .from(vitalSigns)
+      .leftJoin(users, and(eq(users.tenantId, vitalSigns.tenantId), eq(users.id, vitalSigns.recordedBy)))
+      .where(and(eq(vitalSigns.tenantId, tenantId), eq(vitalSigns.patientContactId, patientContactId))),
+    db
+      .select({ a: specialtyAssessments, professional: users.name })
+      .from(specialtyAssessments)
+      .leftJoin(users, and(eq(users.tenantId, specialtyAssessments.tenantId), eq(users.id, specialtyAssessments.professionalUserId)))
+      .where(and(eq(specialtyAssessments.tenantId, tenantId), eq(specialtyAssessments.patientContactId, patientContactId))),
+    db
+      .select({ d: clinicalDocuments, professional: users.name, specialty: users.clinicalSpecialty })
+      .from(clinicalDocuments)
+      .leftJoin(users, and(eq(users.tenantId, clinicalDocuments.tenantId), eq(users.id, clinicalDocuments.doctorUserId)))
+      .where(and(eq(clinicalDocuments.tenantId, tenantId), eq(clinicalDocuments.patientContactId, patientContactId))),
   ]);
   const ev: TimelineEvent[] = [];
   for (const r of appts) ev.push({ id: r.a.id, type: 'appointment', at: r.a.scheduledAt, title: APPT_LABELS[r.a.type] ?? r.a.type, detail: [r.a.specialty, `${r.a.durationMinutes} min`].filter(Boolean).join(' · '), status: r.a.status, professional: r.professional ?? null, specialty: r.professional ? clinicalSpecialtyOf(r.specialty) : null });
@@ -827,5 +886,65 @@ export async function getPatientTimeline(db: DbOrTx, tenantId: string, doctor: {
   for (const r of reportRows) ev.push({ id: r.id, type: 'report', at: r.publishedAt ?? r.createdAt, title: `Relatório: ${r.title}`, detail: r.summary.slice(0, 300), status: r.status, professional: null, specialty: null });
   for (const e of evoRows) ev.push({ id: e.id, type: 'evolution_ai', at: e.createdAt, title: 'Leitura de evolução por IA', detail: e.analysis.summary, status: e.source, professional: null, specialty: null });
   for (const a of aiRows) ev.push({ id: a.id, type: 'ai_analysis', at: a.createdAt, title: 'Análise de IA do mapa integrado', detail: a.analysis.summary, status: a.model, professional: null, specialty: null });
+  for (const r of vitalRows) {
+    const v = r.v;
+    const parts = [
+      v.systolic != null || v.diastolic != null ? `PA ${v.systolic ?? '—'}/${v.diastolic ?? '—'} mmHg` : null,
+      v.heartRate != null ? `FC ${v.heartRate} bpm` : null,
+      v.respiratoryRate != null ? `FR ${v.respiratoryRate} rpm` : null,
+      v.temperatureC != null ? `T ${v.temperatureC} °C` : null,
+      v.oxygenSaturation != null ? `SpO2 ${v.oxygenSaturation}%` : null,
+      v.weightKg != null ? `${v.weightKg} kg` : null,
+      v.heightCm != null ? `${v.heightCm} cm` : null,
+      v.bmi != null ? `IMC ${v.bmi}` : null,
+      v.painScale != null ? `Dor ${v.painScale}/10` : null,
+    ].filter(Boolean);
+    ev.push({
+      id: v.id,
+      type: 'vital_signs',
+      at: v.measuredAt,
+      title: 'Sinais vitais',
+      detail: parts.join(' · ') || v.notes || '—',
+      status: null,
+      professional: r.professional ?? null,
+      specialty: r.professional ? clinicalSpecialtyOf(r.specialty) : null,
+    });
+  }
+  const SPEC_LABELS: Record<string, string> = { physician: 'Médico', nutritionist: 'Nutrição', nurse: 'Enfermagem', physiotherapist: 'Fisioterapia' };
+  for (const r of assessmentRows) {
+    const a = r.a;
+    const firstRaw = Object.values(a.data).find((v) => (typeof v === 'string' && v.trim().length > 0) || (Array.isArray(v) && v.length > 0) || (v && typeof v === 'object' && !Array.isArray(v)));
+    const firstText = firstRaw === undefined ? undefined : typeof firstRaw === 'string' ? firstRaw : JSON.stringify(firstRaw);
+    ev.push({
+      id: a.id,
+      type: 'specialty_assessment',
+      at: a.assessedAt,
+      title: `Avaliação (${SPEC_LABELS[a.specialty] ?? a.specialty})`,
+      detail: a.notes || (firstText ? firstText.slice(0, 300) : '—'),
+      status: null,
+      professional: r.professional ?? null,
+      specialty: a.specialty,
+    });
+  }
+  const DOC_LABELS: Record<string, string> = {
+    medical_certificate: 'Atestado médico',
+    attendance_declaration: 'Declaração de comparecimento',
+    referral: 'Encaminhamento',
+    medical_report: 'Laudo médico',
+    exam_request: 'Solicitação de exames',
+  };
+  for (const r of documentRows) {
+    const d = r.d;
+    ev.push({
+      id: d.id,
+      type: 'clinical_document',
+      at: d.issuedAt,
+      title: `${DOC_LABELS[d.kind] ?? 'Documento'}: ${d.title}`,
+      detail: d.status === 'cancelled' ? 'cancelado' : 'emitido',
+      status: d.status,
+      professional: r.professional ?? null,
+      specialty: r.professional ? clinicalSpecialtyOf(r.specialty) : null,
+    });
+  }
   return ev.sort((a, b) => b.at.getTime() - a.at.getTime()).slice(0, 300);
 }
