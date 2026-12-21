@@ -36,7 +36,15 @@ export async function sendPatientCareMessage(db: DbOrTx, actor: PatientActor, bo
 }
 
 /** Team inbox: threads of the institution, most recent first (patient name + last message). */
-export async function listCareThreads(db: DbOrTx, tenantId: string) {
+/**
+ * Reception (manager/agent) sees only the administrative part of the chat: patient messages
+ * routed to reception and replies written by reception users. Clinical content stays with the
+ * clinical team (doctor/admin).
+ */
+const receptionVisible = sql`(m.routed_to = 'reception' or (m.sender = 'team' and exists (
+  select 1 from users u where u.tenant_id = m.tenant_id and u.id = m.sender_user_id and u.role in ('manager', 'agent'))))`;
+
+export async function listCareThreads(db: DbOrTx, tenantId: string, opts: { receptionOnly?: boolean } = {}) {
   const rows = await db.execute(sql`
     select m.patient_contact_id as "patientContactId",
            c.name as "patientName",
@@ -47,7 +55,7 @@ export async function listCareThreads(db: DbOrTx, tenantId: string) {
            count(*)::int as "total"
     from care_messages m
     left join contacts c on c.tenant_id = m.tenant_id and c.id = m.patient_contact_id
-    where m.tenant_id = ${tenantId}
+    where m.tenant_id = ${tenantId} ${opts.receptionOnly ? sql`and ${receptionVisible}` : sql``}
     group by m.patient_contact_id, c.name
     order by "lastAt" desc
     limit 100
@@ -61,14 +69,20 @@ async function assertContactOfTenant(db: DbOrTx, tenantId: string, patientContac
   return c;
 }
 
-export async function listCareThreadMessages(db: DbOrTx, tenantId: string, patientContactId: string) {
+export async function listCareThreadMessages(db: DbOrTx, tenantId: string, patientContactId: string, opts: { receptionOnly?: boolean } = {}) {
   await assertContactOfTenant(db, tenantId, patientContactId);
-  return db
-    .select({ id: careMessages.id, sender: careMessages.sender, senderUserId: careMessages.senderUserId, body: careMessages.body, routedTo: careMessages.routedTo, createdAt: careMessages.createdAt })
-    .from(careMessages)
-    .where(and(eq(careMessages.tenantId, tenantId), eq(careMessages.patientContactId, patientContactId)))
-    .orderBy(asc(careMessages.createdAt), sql`${careMessages.id}`)
-    .limit(300);
+  const rows = await db.execute(sql`
+    select m.id, m.sender, m.sender_user_id as "senderUserId", m.body, m.routed_to as "routedTo", m.created_at as "createdAt"
+    from care_messages m
+    where m.tenant_id = ${tenantId} and m.patient_contact_id = ${patientContactId}
+      ${opts.receptionOnly ? sql`and ${receptionVisible}` : sql``}
+    order by m.created_at asc, m.id
+    limit 300
+  `);
+  return rowsOf<{ id: string; sender: 'patient' | 'team'; senderUserId: string | null; body: string; routedTo: 'clinical' | 'reception' | null; createdAt: Date | string }>(rows).map((r) => ({
+    ...r,
+    createdAt: new Date(r.createdAt),
+  }));
 }
 
 export async function sendTeamCareMessage(db: DbOrTx, tenantId: string, patientContactId: string, senderUserId: string, body: string) {

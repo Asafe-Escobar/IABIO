@@ -115,6 +115,9 @@ describe('institutions, masters and isolation', () => {
     expect((await req('GET', '/v1/auth/me', inA)).json()).toMatchObject({ kind: 'platform_admin', role: 'admin', tenantId: env.tenantId, activeTenant: { id: env.tenantId } });
     expect((await req('GET', `/v1/contacts/${contactA}`, inA)).statusCode).toBe(200);
     expect((await req('PATCH', `/v1/contacts/${contactA}`, inA, { name: 'Lead A2' })).statusCode).toBe(200);
+    // the platform operator never reads clinical records (LGPD)
+    expect((await req('GET', '/v1/clinical/patients', inA)).statusCode).toBe(403);
+    expect((await req('GET', `/v1/clinical/patients/${contactA}/timeline`, inA)).statusCode).toBe(403);
     const list = (await req('GET', '/v1/users', inA)).json().items;
     expect(list.some((u: { email: string }) => u.email.endsWith('@platform.invalid'))).toBe(false);
     // the proxy user cannot log in by itself

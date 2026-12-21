@@ -1,3 +1,4 @@
+import { grantAiConsents } from './helpers/consents.js';
 import { accessLogs, and, appointments, contacts, eq, examAnalytes, exams, users } from '@crm/db';
 import type { UserRole } from '@crm/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -11,6 +12,7 @@ async function mkContactIn(e: TestEnv, name: string) {
     .insert(contacts)
     .values({ tenantId: e.tenantId, name, phoneE164: `+55219${String(60_000_000 + ++seq).padStart(8, '0')}` })
     .returning();
+  await grantAiConsents(e.db, e.tenantId, c!.id);
   return c!;
 }
 

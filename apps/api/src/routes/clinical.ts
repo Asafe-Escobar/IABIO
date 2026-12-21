@@ -61,6 +61,7 @@ import { EXAM_FILE_MAX_BYTES, findExamForAttachment, getExamAttachment, readAtta
 import { extractExamWithAi, type ExamVisionRunner } from '../services/exam-vision.js';
 import { AUDIO_MAX_BYTES, transcribeAudio, type AudioTranscriptionRunner } from '../services/audio-transcription.js';
 import { logAccess } from '../services/access-logs.js';
+import type { AccessLogResourceType } from '@crm/shared';
 import {
   addAllergy,
   addMeasurement,
@@ -118,6 +119,7 @@ import {
   submitCheckIn,
   uploadPatientExam,
   type PatientActor,
+  assertConsent,
 } from '../services/patient.js';
 import { accessClient, authErrors, bearer } from './common.js';
 
@@ -474,6 +476,36 @@ const checkInSchema = z.object({
   weekStart: isoDate.optional(),
 });
 
+/** Resource behind a clinical GET route (for the read access log); null = not clinical data. */
+const CLINICAL_READ_TYPES: Record<string, AccessLogResourceType> = {
+  notes: 'clinical_note',
+  measurements: 'body_measurement',
+  allergies: 'patient_clinical_profile',
+  exams: 'exam',
+  'exam-alerts': 'exam',
+  prescriptions: 'prescription',
+  reports: 'patient_report',
+  'vital-signs': 'vital_sign',
+  'clinical-profile': 'patient_clinical_profile',
+  'specialty-assessments': 'specialty_assessment',
+  documents: 'clinical_document',
+  'ai-analyses': 'clinical_ai_analysis',
+  evolution: 'clinical_ai_analysis',
+  'pre-consult-summary': 'pre_consult_summary',
+  timeline: 'patient_clinical_profile',
+};
+function clinicalReadTarget(route: string, params: Record<string, string | undefined>): { type: AccessLogResourceType; id: string | null } | null {
+  const m = /^\/v1\/clinical\/patients\/:patientContactId\/([\w-]+)$/.exec(route);
+  if (m) {
+    const type = CLINICAL_READ_TYPES[m[1]!];
+    return type ? { type, id: params.patientContactId ?? null } : null;
+  }
+  if (route === '/v1/clinical/exam-attachments/:id') return { type: 'exam', id: params.id ?? null };
+  if (route === '/v1/clinical/team-chat/threads/:patientContactId/messages') return { type: 'message', id: params.patientContactId ?? null };
+  if (route === '/v1/clinical/team-chat/threads') return { type: 'message', id: null };
+  return null;
+}
+
 /** Admin (master) has full access to the clinical sector too, with director-level visibility. */
 function doctorOf(req: { user: { id: string; role: string; clinicalDirector?: boolean | undefined; clinicalSpecialty?: string | null | undefined }; ip: string; headers: Record<string, string | string[] | undefined> }) {
   const ua = req.headers['user-agent'];
@@ -507,6 +539,15 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
   // Admin (master) has access to everything the doctor and the reception have.
   const doctorOnly = { preHandler: app.requireRole('doctor', 'admin'), schema: { security: bearer } };
   const patientOnly = { preHandler: app.requireRole('patient'), schema: { security: bearer } };
+
+  // LGPD (AGENTS.md §11): every successful read of clinical data by the team is logged (ids only),
+  // before the data leaves; no log, no data.
+  app.addHook('onSend', async (req, reply, payload) => {
+    if (req.method !== 'GET' || reply.statusCode >= 300 || !req.user || req.user.role === 'patient') return payload;
+    const target = clinicalReadTarget(req.routeOptions.url ?? '', req.params as Record<string, string | undefined>);
+    if (target) await logAccess(ctx.db, req.user.tenantId, accessClient(req), 'view', target.type, target.id);
+    return payload;
+  });
   const contactIdParam = z.object({ patientContactId: z.uuid() });
 
   // ------------------------------------------------------------------ public: pre-consultation anamnesis link
@@ -1138,7 +1179,11 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
         response: { 201: aiAnalysisDto, ...authErrors },
       },
     },
-    async (req, reply) => reply.status(201).send(await runClinicalAiAnalysis(ctx.db, clinicalAi, req.user.tenantId, doctorOf(req), req.params.patientContactId, req.body ?? {})),
+    async (req, reply) => {
+      await assertDoctorPatient(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId);
+      await assertConsent(ctx.db, req.user.tenantId, req.params.patientContactId, 'sensitive_data');
+      return reply.status(201).send(await runClinicalAiAnalysis(ctx.db, clinicalAi, req.user.tenantId, doctorOf(req), req.params.patientContactId, req.body ?? {}));
+    },
   );
 
   app.get(
@@ -1158,7 +1203,11 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
         response: { 201: preConsultSummaryDto, ...authErrors },
       },
     },
-    async (req, reply) => reply.status(201).send(await runPreConsultSummary(ctx.db, clinicalAi, req.user.tenantId, doctorOf(req), req.params.patientContactId)),
+    async (req, reply) => {
+      await assertDoctorPatient(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId);
+      await assertConsent(ctx.db, req.user.tenantId, req.params.patientContactId, 'sensitive_data');
+      return reply.status(201).send(await runPreConsultSummary(ctx.db, clinicalAi, req.user.tenantId, doctorOf(req), req.params.patientContactId));
+    },
   );
 
   // ------------------------------------------------------------------ patient portal
@@ -1253,6 +1302,9 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
   );
   // ------------------------------------------------------------------ patient <-> team chat + evolution readings
   const teamChat = { preHandler: app.requireRole('doctor', 'admin', 'manager', 'agent'), schema: { security: bearer } };
+  /** Clinical-only parts of the team chat (full thread content, AI with the patient record). */
+  const teamChatClinical = { preHandler: app.requireRole('doctor', 'admin'), schema: { security: bearer } };
+  const receptionOnly = (role: string) => role === 'manager' || role === 'agent';
   const careMsgDto = z.object({ id: z.uuid(), sender: z.enum(['patient', 'team']), body: z.string(), routedTo: z.enum(CARE_ROUTINGS).nullable(), createdAt: z.date() });
   app.get(
     '/patient/care-messages',
@@ -1293,7 +1345,7 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
       },
     },
     async (req) => ({
-      items: (await listCareThreads(ctx.db, req.user.tenantId)).map((t) => ({
+      items: (await listCareThreads(ctx.db, req.user.tenantId, { receptionOnly: receptionOnly(req.user.role) })).map((t) => ({
         patientContactId: t.patientContactId,
         patientName: t.patientName,
         lastAt: new Date(t.lastAt).toISOString(),
@@ -1307,7 +1359,7 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
   app.get(
     '/clinical/team-chat/threads/:patientContactId/messages',
     { ...teamChat, schema: { ...teamChat.schema, tags: ['clinical'], params: contactIdParam, response: { 200: z.object({ items: z.array(teamMsgDto) }), ...authErrors } } },
-    async (req) => ({ items: await listCareThreadMessages(ctx.db, req.user.tenantId, req.params.patientContactId) }),
+    async (req) => ({ items: await listCareThreadMessages(ctx.db, req.user.tenantId, req.params.patientContactId, { receptionOnly: receptionOnly(req.user.role) }) }),
   );
   app.post(
     '/clinical/team-chat/threads/:patientContactId/messages',
@@ -1317,9 +1369,9 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
   app.post(
     '/clinical/team-chat/threads/:patientContactId/ai-suggest',
     {
-      ...teamChat,
+      ...teamChatClinical,
       schema: {
-        ...teamChat.schema,
+        ...teamChatClinical.schema,
         tags: ['clinical'],
         description: 'Sugestão de resposta redigida pela IA com base na conversa e no mapa integrado do paciente (não é enviada).',
         params: contactIdParam,
@@ -1327,6 +1379,7 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
       },
     },
     async (req) => {
+      await assertConsent(ctx.db, req.user.tenantId, req.params.patientContactId, 'sensitive_data');
       const input = await buildCareSuggestionInput(ctx.db, req.user.tenantId, req.params.patientContactId);
       try {
         const r = await textAi({ tenantId: req.user.tenantId, system: input.system, user: input.user });
@@ -1366,6 +1419,7 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
     { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], description: 'Gera agora uma nova leitura da trilha de evolução do paciente com IA.', params: contactIdParam, response: { 201: evolutionDto, ...authErrors } } },
     async (req, reply) => {
       await assertDoctorPatient(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId);
+      await assertConsent(ctx.db, req.user.tenantId, req.params.patientContactId, 'sensitive_data');
       try {
         return reply.status(201).send(await generateEvolutionReading(ctx.db, clinicalAi, req.user.tenantId, req.params.patientContactId, 'manual', req.user.id));
       } catch (err) {
@@ -1425,6 +1479,7 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
     },
     async (req) => {
       await assertDoctorPatient(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId);
+      await assertConsent(ctx.db, req.user.tenantId, req.params.patientContactId, 'voice_ai');
       const file = await readAudioUpload(req as never);
       return transcribeAudio(audioTranscription, {
         tenantId: req.user.tenantId,

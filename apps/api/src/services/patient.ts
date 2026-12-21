@@ -3,7 +3,7 @@
  * login (`patientContactId`); published reports, signed prescriptions and the patient's own
  * data only. Drafts, private notes and other patients never leave the clinical sector.
  */
-import { and, asc, checkIns, clinicalDocuments, consents, desc, eq, exams, patientReports, prescriptions, appointments, bodyMeasurements, sql, users, type DbOrTx } from '@crm/db';
+import { and, asc, checkIns, clinicalDocuments, consents, contacts, desc, eq, exams, patientReports, prescriptions, appointments, bodyMeasurements, sql, users, type DbOrTx } from '@crm/db';
 import { classifyAnalyte, classifyCheckIn, clinicalSpecialtyOrNull, type CheckInScores, type ConsentKind } from '@crm/shared';
 import { AppError, forbidden, notFound } from '../errors.js';
 import { logAccess, type AccessClient } from './access-logs.js';
@@ -195,6 +195,24 @@ export async function listPatientConsents(db: DbOrTx, actor: PatientActor) {
     .from(consents)
     .where(and(eq(consents.tenantId, actor.tenantId), eq(consents.contactId, contactId)))
     .orderBy(asc(consents.kind));
+}
+
+/**
+ * LGPD: health data (record, exams) goes to the AI only with the patient's `sensitive_data`
+ * consent, voice only with `voice_ai`. No consent row = not granted. 422 otherwise.
+ */
+export async function assertConsent(db: DbOrTx, tenantId: string, contactId: string, kind: ConsentKind) {
+  // Another tenant's (or unknown) patient: 404 before saying anything about consent.
+  const [c] = await db.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, contactId)));
+  if (!c) throw notFound('Paciente');
+  const [row] = await db
+    .select({ granted: consents.granted })
+    .from(consents)
+    .where(and(eq(consents.tenantId, tenantId), eq(consents.contactId, contactId), eq(consents.kind, kind)));
+  if (!row?.granted) {
+    const what = kind === 'voice_ai' ? 'o uso de voz com IA' : 'o uso de dados de saúde com IA';
+    throw new AppError('UNPROCESSABLE', `O paciente não consentiu com ${what} (consentimento ${kind})`);
+  }
 }
 
 /** Granular consent (voice/AI, sensitive data, wearables, data processing): grant or revoke. */

@@ -4,6 +4,8 @@
  * optionally applies them to the exam (max 30 analytes, marks pending_review -> reviewed).
  * The runner is injectable so tests never call a real provider.
  */
+import { assertConsent } from './patient.js';
+import { assertOfficialEndpoint } from '../lib/ai-endpoint.js';
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import { agentSettingsSchema, resolveAi, strictSchema } from '@crm/agent-core';
@@ -101,6 +103,7 @@ export function makeDefaultExamVisionRunner(ctx: ServiceCtx, connectors: Connect
       platformOpenAIKey: connectors.platform.openaiApiKey,
     });
     if (!ai.apiKey) throw new Error('missing AI provider credentials');
+    assertOfficialEndpoint(ai.baseUrl);
     const model = ai.modelSettings.turnModel ?? (ai.provider === 'openai' ? 'gpt-5.5' : 'claude-sonnet-5-5');
     const base64 = input.data.toString('base64');
     const isPdf = input.mimeType === 'application/pdf';
@@ -109,7 +112,6 @@ export function makeDefaultExamVisionRunner(ctx: ServiceCtx, connectors: Connect
     if (ai.provider === 'openai') {
       const client = new OpenAI({
         ...(ai.apiKey ? { apiKey: ai.apiKey } : {}),
-        ...(ai.baseUrl ? { baseURL: ai.baseUrl } : {}),
       });
       const dataUrl = `data:${input.mimeType};base64,${base64}`;
       const media = isPdf
@@ -137,7 +139,6 @@ export function makeDefaultExamVisionRunner(ctx: ServiceCtx, connectors: Connect
 
     const client = new Anthropic({
       ...(ai.apiKey ? { apiKey: ai.apiKey } : {}),
-      ...(ai.baseUrl ? { baseURL: ai.baseUrl } : {}),
     });
     const media = isPdf
       ? {
@@ -198,6 +199,7 @@ export async function extractExamWithAi(
     .where(and(eq(exams.tenantId, tenantId), eq(exams.id, examId)));
   if (!exam) throw notFound('Exame');
   await assertDoctorPatient(db, tenantId, doctor, exam.patientContactId);
+  await assertConsent(db, tenantId, exam.patientContactId, 'sensitive_data');
 
   let attachmentId: string;
   if (input.attachmentId) {

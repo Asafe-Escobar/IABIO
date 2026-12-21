@@ -1,3 +1,4 @@
+import { grantAiConsents } from './helpers/consents.js';
 import { contacts, users } from '@crm/db';
 import type { UserRole } from '@crm/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -8,6 +9,7 @@ let seq = 500;
 
 async function mkContact(name: string) {
   const [c] = await env.db.insert(contacts).values({ tenantId: env.tenantId, name, phoneE164: `+55219${String(20_000_000 + ++seq).padStart(8, '0')}` }).returning();
+  await grantAiConsents(env.db, env.tenantId, c!.id);
   return c!;
 }
 async function mkUser(role: UserRole, extra: Partial<typeof users.$inferInsert> = {}) {
@@ -109,8 +111,8 @@ describe('patient <-> team chat, AI suggestion and AI evolution trail', () => {
     expect((await req('GET', '/v1/patient/care-messages', other)).json().items).toHaveLength(0);
     expect((await req('GET', '/v1/patient/care-messages', patient)).json().items).toHaveLength(2);
 
-    // Shared team inbox (reception + clinical): threads, messages and reply.
-    const threads = await req('GET', '/v1/clinical/team-chat/threads', reception);
+    // Shared team inbox: the clinical team sees the whole thread; reception only the administrative part.
+    const threads = await req('GET', '/v1/clinical/team-chat/threads', doctor);
     expect(threads.statusCode).toBe(200);
     expect(threads.json().items.find((t: { patientContactId: string }) => t.patientContactId === contact.id)).toMatchObject({
       patientName: 'Paciente Chat',
@@ -119,6 +121,11 @@ describe('patient <-> team chat, AI suggestion and AI evolution trail', () => {
       lastRoutedTo: 'reception',
     });
     expect((await req('GET', `/v1/clinical/team-chat/threads/${contact.id}/messages`, doctor)).json().items).toHaveLength(2);
+    const recThreads = (await req('GET', '/v1/clinical/team-chat/threads', reception)).json().items;
+    expect(recThreads.find((t: { patientContactId: string }) => t.patientContactId === contact.id)).toMatchObject({ clinicalCount: 0, total: 1 });
+    const recMsgs = (await req('GET', `/v1/clinical/team-chat/threads/${contact.id}/messages`, reception)).json().items;
+    expect(recMsgs.map((m: { body: string }) => m.body)).toEqual(['Quero remarcar minha consulta']);
+    expect((await req('POST', `/v1/clinical/team-chat/threads/${contact.id}/ai-suggest`, reception)).statusCode).toBe(403);
     const reply = await req('POST', `/v1/clinical/team-chat/threads/${contact.id}/messages`, reception, { body: 'Olá! Já vamos remarcar para você.' });
     expect(reply.statusCode).toBe(201);
     expect(reply.json()).toMatchObject({ sender: 'team' });
