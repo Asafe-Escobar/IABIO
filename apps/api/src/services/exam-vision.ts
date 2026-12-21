@@ -18,7 +18,7 @@ import {
   type DbOrTx,
 } from '@crm/db';
 import { z } from 'zod';
-import { AppError, notFound } from '../errors.js';
+import { AppError, conflict, notFound } from '../errors.js';
 import { logAccess, type AccessClient } from './access-logs.js';
 import { assertDoctorPatient } from './clinical.js';
 import { getAgentSettings, type ConnectorDeps } from './connectors.js';
@@ -100,6 +100,7 @@ export function makeDefaultExamVisionRunner(ctx: ServiceCtx, connectors: Connect
       defaultProvider: connectors.defaultAiProvider ?? 'openai',
       platformOpenAIKey: connectors.platform.openaiApiKey,
     });
+    if (!ai.apiKey) throw new Error('missing AI provider credentials');
     const model = ai.modelSettings.turnModel ?? (ai.provider === 'openai' ? 'gpt-5.5' : 'claude-sonnet-5-5');
     const base64 = input.data.toString('base64');
     const isPdf = input.mimeType === 'application/pdf';
@@ -248,27 +249,41 @@ export async function extractExamWithAi(
   const apply = input.apply === true;
 
   if (apply) {
+    if (analytes.length === 0) throw new AppError('UNPROCESSABLE', 'Nenhum analito extraído');
     await db.transaction(async (tx) => {
-      if (analytes.length) {
-        await tx.insert(examAnalytes).values(
-          analytes.map((a) => ({
-            tenantId,
-            examId,
-            name: a.name,
-            label: a.label,
-            value: a.value,
-            unit: a.unit,
-            referenceMin: a.referenceMin,
-            referenceMax: a.referenceMax,
-            targetMin: a.targetMin,
-            targetMax: a.targetMax,
-          })),
-        );
+      // Serialize concurrent applies of the same exam.
+      const [current] = await tx
+        .select({ id: exams.id, status: exams.status })
+        .from(exams)
+        .where(and(eq(exams.tenantId, tenantId), eq(exams.id, examId)))
+        .for('update');
+      if (!current) throw notFound('Exame');
+      const [existingAnalyte] = await tx
+        .select({ id: examAnalytes.id })
+        .from(examAnalytes)
+        .where(and(eq(examAnalytes.tenantId, tenantId), eq(examAnalytes.examId, examId)))
+        .limit(1);
+      if (current.status === 'reviewed' || existingAnalyte) {
+        throw conflict('Exame já possui analitos; descarte a extração ou use um exame novo');
       }
+      await tx.insert(examAnalytes).values(
+        analytes.map((a) => ({
+          tenantId,
+          examId,
+          name: a.name,
+          label: a.label,
+          value: a.value,
+          unit: a.unit,
+          referenceMin: a.referenceMin,
+          referenceMax: a.referenceMax,
+          targetMin: a.targetMin,
+          targetMax: a.targetMax,
+        })),
+      );
       await tx
         .update(exams)
         .set({ status: 'reviewed', updatedAt: sql`now()` })
-        .where(and(eq(exams.tenantId, tenantId), eq(exams.id, examId), eq(exams.status, 'pending_review')));
+        .where(and(eq(exams.tenantId, tenantId), eq(exams.id, examId)));
       await logAccess(tx, tenantId, clientOf(doctor), 'update', 'exam', examId);
     });
   }

@@ -57,9 +57,9 @@ import {
   upsertClinicalProfile,
 } from '../services/clinical-record.js';
 import { buildCareSuggestionInput, listCareThreadMessages, listCareThreads, listPatientCareMessages, sendPatientCareMessage, sendTeamCareMessage } from '../services/care-chat.js';
-import { findExamForAttachment, getExamAttachment, readAttachmentBytes, saveExamAttachment } from '../services/exam-files.js';
+import { EXAM_FILE_MAX_BYTES, findExamForAttachment, getExamAttachment, readAttachmentBytes, saveExamAttachment } from '../services/exam-files.js';
 import { extractExamWithAi, type ExamVisionRunner } from '../services/exam-vision.js';
-import { transcribeAudio, type AudioTranscriptionRunner } from '../services/audio-transcription.js';
+import { AUDIO_MAX_BYTES, transcribeAudio, type AudioTranscriptionRunner } from '../services/audio-transcription.js';
 import { logAccess } from '../services/access-logs.js';
 import {
   addAllergy,
@@ -460,7 +460,7 @@ const patientDocumentDto = z.object({
   body: z.record(z.string(), z.unknown()),
   issuedAt: z.date(),
   issuerName: z.string(),
-  specialty: z.enum(CLINICAL_SPECIALTIES),
+  specialty: z.enum(CLINICAL_SPECIALTIES).nullable(),
   verificationCode: z.string(),
   status: z.enum(CLINICAL_DOCUMENT_STATUSES),
 });
@@ -1393,9 +1393,17 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
   );
 
   // ------------------------------------------------------------------ voice dictation (scribe): transcription only, never saves a note
-  async function readAudioUpload(req: { isMultipart: () => boolean; file: () => Promise<{ filename: string; mimetype: string; toBuffer: () => Promise<Buffer> } | undefined> }): Promise<{ filename: string; mimetype: string; data: Buffer }> {
+  async function readAudioUpload(req: {
+    isMultipart: () => boolean;
+    file: (options?: { limits?: { fileSize?: number } }) => Promise<{ filename: string; mimetype: string; toBuffer: () => Promise<Buffer> } | undefined>;
+  }): Promise<{ filename: string; mimetype: string; data: Buffer }> {
     if (!req.isMultipart()) throw new AppError('BAD_REQUEST', 'Envie multipart/form-data com o campo file');
-    const part = await req.file();
+    let part;
+    try {
+      part = await req.file({ limits: { fileSize: AUDIO_MAX_BYTES } });
+    } catch {
+      throw new AppError('PAYLOAD_TOO_LARGE', 'Áudio maior que 25 MB');
+    }
     if (!part) throw new AppError('BAD_REQUEST', 'Campo file ausente');
     try {
       return { filename: part.filename, mimetype: part.mimetype, data: await part.toBuffer() };
@@ -1428,9 +1436,17 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{
   );
 
   // ------------------------------------------------------------------ exam documents/photos (private files)
-  async function readUpload(req: { isMultipart: () => boolean; file: () => Promise<{ filename: string; mimetype: string; toBuffer: () => Promise<Buffer> } | undefined> }): Promise<{ filename: string; mimetype: string; data: Buffer }> {
+  async function readUpload(req: {
+    isMultipart: () => boolean;
+    file: (options?: { limits?: { fileSize?: number } }) => Promise<{ filename: string; mimetype: string; toBuffer: () => Promise<Buffer> } | undefined>;
+  }): Promise<{ filename: string; mimetype: string; data: Buffer }> {
     if (!req.isMultipart()) throw new AppError('BAD_REQUEST', 'Envie multipart/form-data com o campo file');
-    const part = await req.file();
+    let part;
+    try {
+      part = await req.file({ limits: { fileSize: EXAM_FILE_MAX_BYTES } });
+    } catch {
+      throw new AppError('PAYLOAD_TOO_LARGE', 'Arquivo maior que 10 MB');
+    }
     if (!part) throw new AppError('BAD_REQUEST', 'Campo file ausente');
     try {
       return { filename: part.filename, mimetype: part.mimetype, data: await part.toBuffer() };

@@ -28801,12 +28801,19 @@
                             "type": "string"
                           },
                           "specialty": {
-                            "type": "string",
-                            "enum": [
-                              "physician",
-                              "nutritionist",
-                              "nurse",
-                              "physiotherapist"
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "physician",
+                                  "nutritionist",
+                                  "nurse",
+                                  "physiotherapist"
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
                             ]
                           },
                           "verificationCode": {

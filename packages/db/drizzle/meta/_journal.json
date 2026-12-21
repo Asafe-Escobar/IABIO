@@ -176,6 +176,13 @@
       "when": 1797870491151,
       "tag": "0024_patient_record_documents",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797877821053,
+      "tag": "0025_appointments_no_overlap",
+      "breakpoints": true
     }
   ]
 }

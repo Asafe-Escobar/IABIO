@@ -50,8 +50,9 @@ process.env.STORAGE_DIR = process.env.STORAGE_DIR ?? path.join(os.tmpdir(), 'crm
 
 export interface TestEnvRunners {
   clinicalAi?: ClinicalAiRunner;
-  examVision?: ExamVisionRunner;
-  audioTranscription?: AudioTranscriptionRunner;
+  /** `null` disables the fake so the production default runner is exercised (e.g. missing key -> 503). */
+  examVision?: ExamVisionRunner | null;
+  audioTranscription?: AudioTranscriptionRunner | null;
 }
 
 export async function createTestEnv(configOverrides: Record<string, string> = {}, runnerOverrides: TestEnvRunners = {}): Promise<TestEnv> {
@@ -112,8 +113,9 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
     return { text: 'Transcrição simulada do ditado clínico.', model: 'fake-transcription' };
   };
   const clinicalAi = runnerOverrides.clinicalAi ?? defaultClinicalAi;
-  const examVision = runnerOverrides.examVision ?? defaultExamVision;
-  const audioTranscription = runnerOverrides.audioTranscription ?? defaultAudioTranscription;
+  const examVision = runnerOverrides.examVision === null ? undefined : (runnerOverrides.examVision ?? defaultExamVision);
+  const audioTranscription =
+    runnerOverrides.audioTranscription === null ? undefined : (runnerOverrides.audioTranscription ?? defaultAudioTranscription);
   const textAi = async () => ({
     answer: 'Resposta de teste com base nos dados: a clínica tem 3 profissionais clínicos ativos.',
     sources: ['equipe ativa'],

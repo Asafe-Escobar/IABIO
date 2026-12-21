@@ -27,6 +27,9 @@ export type ClinicalSpecialty = (typeof CLINICAL_SPECIALTIES)[number];
 export const DEFAULT_CLINICAL_SPECIALTY: ClinicalSpecialty = 'physician';
 export const clinicalSpecialtyOf = (v: string | null | undefined): ClinicalSpecialty =>
   (CLINICAL_SPECIALTIES as readonly string[]).includes(v ?? '') ? (v as ClinicalSpecialty) : DEFAULT_CLINICAL_SPECIALTY;
+/** Same as clinicalSpecialtyOf, but preserves "not informed" as null (e.g. admin issuer without specialty). */
+export const clinicalSpecialtyOrNull = (v: string | null | undefined): ClinicalSpecialty | null =>
+  (CLINICAL_SPECIALTIES as readonly string[]).includes(v ?? '') ? (v as ClinicalSpecialty) : null;
 
 // ---------------------------------------------------------------------------
 // AI clinical analysis (decision support over the integrated patient map)

@@ -1,4 +1,4 @@
-import { accessLogs, and, contacts, eq, examAnalytes, exams, users } from '@crm/db';
+import { accessLogs, and, appointments, contacts, eq, examAnalytes, exams, users } from '@crm/db';
 import type { UserRole } from '@crm/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestEnv, type TestEnv } from './helpers/app.js';
@@ -78,6 +78,11 @@ describe('exam AI vision/OCR extraction', () => {
     const noAttachment = await req('POST', `/v1/clinical/exams/${examId}/ai-extract`, doctor, {});
     expect(noAttachment.statusCode).toBe(422);
 
+    // exam attachment per-call limit is still 10 MB
+    const hugeExam = multipart('grande.pdf', 'application/pdf', Buffer.alloc(10 * 1024 * 1024 + 1));
+    const hugeUp = await env.app.inject({ method: 'POST', url: `/v1/clinical/exams/${examId}/attachments`, headers: { ...doctor.auth, ...hugeExam.headers }, payload: hugeExam.payload });
+    expect(hugeUp.statusCode).toBe(413);
+
     const pdf = Buffer.from('%PDF-1.4 fake exam pdf for vision test');
     const mp = multipart('hemograma.pdf', 'application/pdf', pdf);
     const up = await env.app.inject({ method: 'POST', url: `/v1/clinical/exams/${examId}/attachments`, headers: { ...doctor.auth, ...mp.headers }, payload: mp.payload });
@@ -134,6 +139,12 @@ describe('exam AI vision/OCR extraction', () => {
       .from(accessLogs)
       .where(and(eq(accessLogs.tenantId, env.tenantId), eq(accessLogs.resourceId, examId), eq(accessLogs.resourceType, 'exam'), eq(accessLogs.action, 'update')));
     expect(audit.length).toBeGreaterThanOrEqual(2);
+    // applying again is refused and never duplicates analytes
+    const repeated = await req('POST', `/v1/clinical/exams/${examId}/ai-extract`, doctor, { apply: true });
+    expect(repeated.statusCode).toBe(409);
+    expect(repeated.json().error.message).toBe('Exame já possui analitos; descarte a extração ou use um exame novo');
+    const afterRepeat = await env.db.select().from(examAnalytes).where(and(eq(examAnalytes.tenantId, env.tenantId), eq(examAnalytes.examId, examId)));
+    expect(afterRepeat).toHaveLength(2);
 
     // sector/cross-tenant guards
     expect((await req('POST', `/v1/clinical/exams/${examId}/ai-extract`, reception, {})).statusCode).toBe(403);
@@ -175,6 +186,79 @@ describe('exam AI vision/OCR extraction', () => {
   });
 });
 
+describe('exam AI extraction limits and default runner', () => {
+  it('refuses apply with 0 analytes and caps 50 extracted analytes to 30', async () => {
+    let mode: 'empty' | 'many' = 'empty';
+    const customEnv = await createTestEnv({}, {
+      examVision: async () => {
+        if (mode === 'empty') return { analytes: [], notes: 'Nada extraído' };
+        return {
+          analytes: Array.from({ length: 50 }, (_, i) => ({ name: `Analito ${i + 1}`, value: i + 1, unit: 'mg/dL', confidence: 0.9 })),
+          notes: 'Muitos analitos',
+        };
+      },
+    });
+    try {
+      const { doctor, patientContact } = await setupPatientIn(customEnv, ' Limits');
+      const examEmpty = await reqIn(customEnv, 'POST', `/v1/clinical/patients/${patientContact.id}/exams`, doctor, { collectedAt: new Date().toISOString(), analytes: [] });
+      const examMany = await reqIn(customEnv, 'POST', `/v1/clinical/patients/${patientContact.id}/exams`, doctor, { collectedAt: new Date().toISOString(), analytes: [] });
+      expect(examEmpty.statusCode).toBe(201);
+      expect(examMany.statusCode).toBe(201);
+      for (const [examId, name] of [[examEmpty.json().id as string, 'a.pdf'], [examMany.json().id as string, 'b.pdf']] as const) {
+        await customEnv.db.update(exams).set({ status: 'pending_review' }).where(and(eq(exams.tenantId, customEnv.tenantId), eq(exams.id, examId)));
+        const mp = multipart(name, 'application/pdf', Buffer.from('%PDF-1.4'));
+        const up = await customEnv.app.inject({ method: 'POST', url: `/v1/clinical/exams/${examId}/attachments`, headers: { ...doctor.auth, ...mp.headers }, payload: mp.payload });
+        expect(up.statusCode).toBe(201);
+      }
+      const emptyId = examEmpty.json().id as string;
+      const notApplied = await reqIn(customEnv, 'POST', `/v1/clinical/exams/${emptyId}/ai-extract`, doctor, { apply: false });
+      expect(notApplied.statusCode).toBe(200);
+      expect(notApplied.json()).toMatchObject({ analytes: [], applied: false, notes: 'Nada extraído' });
+
+      const emptyApply = await reqIn(customEnv, 'POST', `/v1/clinical/exams/${emptyId}/ai-extract`, doctor, { apply: true });
+      expect(emptyApply.statusCode).toBe(422);
+      expect(emptyApply.json().error.message).toBe('Nenhum analito extraído');
+      const afterEmpty = await reqIn(customEnv, 'GET', `/v1/clinical/patients/${patientContact.id}/exams`, doctor);
+      expect(afterEmpty.json().items.find((e: { id: string }) => e.id === emptyId)).toMatchObject({ status: 'pending_review', analytes: [] });
+
+      mode = 'many';
+      const manyId = examMany.json().id as string;
+      const manyApply = await reqIn(customEnv, 'POST', `/v1/clinical/exams/${manyId}/ai-extract`, doctor, { apply: true });
+      expect(manyApply.statusCode).toBe(200);
+      expect(manyApply.json().analytes).toHaveLength(30);
+      expect(manyApply.json().analytes[0]).toMatchObject({ name: 'analito 1', value: 1, unit: 'mg/dL' });
+      expect(manyApply.json().applied).toBe(true);
+      const stored = await customEnv.db.select().from(examAnalytes).where(and(eq(examAnalytes.tenantId, customEnv.tenantId), eq(examAnalytes.examId, manyId)));
+      expect(stored).toHaveLength(30);
+    } finally {
+      await customEnv.close();
+    }
+  });
+
+  it('returns 503 without network when the default vision/transcription runners have no key', async () => {
+    const defaultEnv = await createTestEnv({}, { examVision: null, audioTranscription: null });
+    try {
+      const { doctor, patientContact } = await setupPatientIn(defaultEnv, ' NoKey');
+      const exam = await reqIn(defaultEnv, 'POST', `/v1/clinical/patients/${patientContact.id}/exams`, doctor, { collectedAt: new Date().toISOString(), analytes: [] });
+      expect(exam.statusCode).toBe(201);
+      const examId = exam.json().id as string;
+      const mp = multipart('exame.pdf', 'application/pdf', Buffer.from('%PDF-1.4 no-key'));
+      const up = await defaultEnv.app.inject({ method: 'POST', url: `/v1/clinical/exams/${examId}/attachments`, headers: { ...doctor.auth, ...mp.headers }, payload: mp.payload });
+      expect(up.statusCode).toBe(201);
+      const visionRes = await reqIn(defaultEnv, 'POST', `/v1/clinical/exams/${examId}/ai-extract`, doctor, {});
+      expect(visionRes.statusCode).toBe(503);
+      expect(visionRes.json().error.code).toBe('SERVICE_UNAVAILABLE');
+
+      const audioMp = multipart('ditado.webm', 'audio/webm', Buffer.from('audio-no-key'));
+      const audioRes = await defaultEnv.app.inject({ method: 'POST', url: `/v1/clinical/patients/${patientContact.id}/transcribe`, headers: { ...doctor.auth, ...audioMp.headers }, payload: audioMp.payload });
+      expect(audioRes.statusCode).toBe(503);
+      expect(audioRes.json().error.code).toBe('SERVICE_UNAVAILABLE');
+    } finally {
+      await defaultEnv.close();
+    }
+  });
+});
+
 describe('voice dictation transcription (scribe)', () => {
   it('transcribes allowed audio via the injected runner without saving a clinical note', async () => {
     const { reception, doctor, patient, patientContact } = await setupPatient(' Voice');
@@ -190,6 +274,22 @@ describe('voice dictation transcription (scribe)', () => {
     // no note created by transcription
     const notes = await req('GET', `/v1/clinical/patients/${patientContact.id}/notes`, doctor);
     expect(notes.json().items).toHaveLength(0);
+
+    // browser codecs parameter is accepted and normalized
+    const codec = multipart('ditado.webm', 'audio/webm;codecs=opus', Buffer.from('codec-audio'));
+    const codecRes = await env.app.inject({ method: 'POST', url: `/v1/clinical/patients/${patientContact.id}/transcribe`, headers: { ...doctor.auth, ...codec.headers }, payload: codec.payload });
+    expect(codecRes.statusCode).toBe(200);
+    expect(env.audioTranscriptionCalls.at(-1)!.mimetype).toBe('audio/webm');
+
+    // empty audio -> 422
+    const empty = multipart('vazio.wav', 'audio/wav', Buffer.alloc(0));
+    const emptyRes = await env.app.inject({ method: 'POST', url: `/v1/clinical/patients/${patientContact.id}/transcribe`, headers: { ...doctor.auth, ...empty.headers }, payload: empty.payload });
+    expect(emptyRes.statusCode).toBe(422);
+
+    // > 25 MB -> 413
+    const huge = multipart('grande.wav', 'audio/wav', Buffer.alloc(25 * 1024 * 1024 + 1));
+    const hugeRes = await env.app.inject({ method: 'POST', url: `/v1/clinical/patients/${patientContact.id}/transcribe`, headers: { ...doctor.auth, ...huge.headers }, payload: huge.payload });
+    expect(hugeRes.statusCode).toBe(413);
 
     // invalid format -> 422
     const bad = multipart('ditado.txt', 'text/plain', Buffer.from('not audio'));
@@ -263,6 +363,14 @@ describe('patient portal clinical documents', () => {
     expect(listA.json().items[0].issuedAt).toBeTruthy();
     expect(listA.body).not.toContain('Declaração cancelada A');
     expect(listA.body).not.toContain('Encaminhamento B');
+
+    // admin issuer without clinical specialty keeps specialty null (same rule as public verification)
+    const adminDoc = await req('POST', `/v1/clinical/patients/${contactA.id}/documents`, env.admin, { kind: 'medical_certificate', title: 'Atestado admin', body: { text: 'Atesto pelo administrativo' } });
+    expect(adminDoc.statusCode).toBe(201);
+    const listA2 = await req('GET', '/v1/patient/documents', patientA);
+    expect(listA2.statusCode).toBe(200);
+    expect(listA2.json().items).toHaveLength(2);
+    expect(listA2.json().items.find((d: { id: string }) => d.id === adminDoc.json().id)).toMatchObject({ title: 'Atestado admin', specialty: null, status: 'issued' });
 
     const listB = await req('GET', '/v1/patient/documents', patientB);
     expect(listB.statusCode).toBe(200);
@@ -339,5 +447,43 @@ describe('appointment schedule conflict', () => {
     expect(reassign.statusCode).toBe(409);
     expect(reassign.json().error.details.conflict.id).toBe(dA.json().id);
     expect((await req('PATCH', `/v1/appointments/${dB.json().id}`, reception, { doctorUserId: null })).statusCode).toBe(200);
+  });
+
+  it('serializes concurrent creates and updates for the same doctor slot (one wins, one gets 409)', async () => {
+    const reception = await mkUser('agent');
+    const doctor = await mkUser('doctor', { clinicalSpecialty: 'physician' });
+    const c1 = await mkContact('Concorrente 1');
+    const c2 = await mkContact('Concorrente 2');
+    const base = new Date('2026-12-23T15:00:00.000Z');
+    const at = (minutes: number) => new Date(base.getTime() + minutes * 60_000).toISOString();
+    const body = (contactId: string, minutes: number) => ({ contactId, doctorUserId: doctor.id, type: 'other', durationMinutes: 30, scheduledAt: at(minutes) });
+
+    const [r1, r2] = await Promise.all([
+      req('POST', '/v1/appointments', reception, body(c1.id, 0)),
+      req('POST', '/v1/appointments', reception, body(c2.id, 10)),
+    ]);
+    expect([r1.statusCode, r2.statusCode].sort()).toEqual([201, 409]);
+    const loser = r1.statusCode === 409 ? r1 : r2;
+    expect(loser.json().error.message).toBe('Profissional já tem consulta nesse horário');
+    const rows = await env.db.select().from(appointments).where(and(eq(appointments.tenantId, env.tenantId), eq(appointments.doctorUserId, doctor.id)));
+    expect(rows).toHaveLength(1);
+
+    const u1 = await req('POST', '/v1/appointments', reception, body(c1.id, 300));
+    const u2 = await req('POST', '/v1/appointments', reception, body(c2.id, 400));
+    expect(u1.statusCode).toBe(201);
+    expect(u2.statusCode).toBe(201);
+    const [up1, up2] = await Promise.all([
+      req('PATCH', `/v1/appointments/${u1.json().id}`, reception, { scheduledAt: at(600) }),
+      req('PATCH', `/v1/appointments/${u2.json().id}`, reception, { scheduledAt: at(600) }),
+    ]);
+    expect([up1.statusCode, up2.statusCode].sort()).toEqual([200, 409]);
+    const updateLoser = up1.statusCode === 409 ? up1 : up2;
+    const updateWinner = up1.statusCode === 200 ? u1 : u2;
+    expect(updateLoser.json().error.details.conflict.id).toBe(updateWinner.json().id);
+    const activeAt600 = await env.db
+      .select()
+      .from(appointments)
+      .where(and(eq(appointments.tenantId, env.tenantId), eq(appointments.doctorUserId, doctor.id)));
+    expect(activeAt600.filter((a) => a.status === 'scheduled' && a.scheduledAt.getTime() === new Date(at(600)).getTime())).toHaveLength(1);
   });
 });

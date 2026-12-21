@@ -4,7 +4,7 @@
  * data only. Drafts, private notes and other patients never leave the clinical sector.
  */
 import { and, asc, checkIns, clinicalDocuments, consents, desc, eq, exams, patientReports, prescriptions, appointments, bodyMeasurements, sql, users, type DbOrTx } from '@crm/db';
-import { classifyAnalyte, classifyCheckIn, clinicalSpecialtyOf, type CheckInScores, type ConsentKind } from '@crm/shared';
+import { classifyAnalyte, classifyCheckIn, clinicalSpecialtyOrNull, type CheckInScores, type ConsentKind } from '@crm/shared';
 import { AppError, forbidden, notFound } from '../errors.js';
 import { logAccess, type AccessClient } from './access-logs.js';
 import { listAttachmentsByExam } from './exam-files.js';
@@ -55,7 +55,7 @@ export async function listPatientDocuments(db: DbOrTx, actor: PatientActor) {
     )
     .orderBy(desc(clinicalDocuments.issuedAt))
     .limit(100);
-  return rows.map((r) => ({ ...r, issuerName: r.issuerName ?? '', specialty: clinicalSpecialtyOf(r.specialty) }));
+  return rows.map((r) => ({ ...r, issuerName: r.issuerName ?? '', specialty: clinicalSpecialtyOrNull(r.specialty) }));
 }
 
 /** Signed prescriptions only, with the verification code of the signed document. */

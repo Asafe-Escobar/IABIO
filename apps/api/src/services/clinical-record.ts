@@ -20,10 +20,10 @@ import {
 import {
   CLINICAL_DOCUMENT_BODY_SCHEMAS,
   CLINICAL_DOCUMENT_MAX_CHARS,
-  CLINICAL_SPECIALTIES,
   SPECIALTY_ASSESSMENT_MAX_CHARS,
   SPECIALTY_ASSESSMENT_SCHEMAS,
   calculateBmi,
+  clinicalSpecialtyOrNull,
   hasSubstantiveClinicalDocumentBody,
   type ClinicalDocumentKind,
   type ClinicalSpecialty,
@@ -368,9 +368,7 @@ function maskPatientName(name: string | null | undefined): string | null {
 }
 
 /** Specialty of the issuer, or null when not registered (an admin without clinical specialty is not "physician"). */
-function issuerSpecialty(value: string | null | undefined): ClinicalSpecialty | null {
-  return value && (CLINICAL_SPECIALTIES as readonly string[]).includes(value) ? (value as ClinicalSpecialty) : null;
-}
+const issuerSpecialty = clinicalSpecialtyOrNull;
 
 /**
  * Public QR verification: minimal non-sensitive data only. The free-text body, title

@@ -60,6 +60,7 @@ import {
 import type { UserRole } from '@crm/shared';
 import { AppError, conflict, forbidden, notFound } from '../errors.js';
 import { rowsOf } from '../lib/db-rows.js';
+import { PG, pgErrorCode } from '../lib/pg-errors.js';
 import { logAccess, type AccessClient } from './access-logs.js';
 import { listAttachmentsByExam } from './exam-files.js';
 
@@ -128,11 +129,35 @@ export interface AppointmentInput {
   notes?: string | undefined;
 }
 
-async function assertNoScheduleConflict(
+interface ScheduleClash {
+  id: string;
+  scheduledAt: Date;
+  durationMinutes: number;
+  doctorUserId: string | null;
+}
+
+function failScheduleConflict(clash: ScheduleClash | null, fallback?: { doctorUserId?: string | null; scheduledAt?: Date; durationMinutes?: number }): never {
+  if (clash) {
+    throw conflict('Profissional já tem consulta nesse horário', {
+      conflict: { id: clash.id, scheduledAt: clash.scheduledAt, durationMinutes: clash.durationMinutes, doctorUserId: clash.doctorUserId },
+      appointmentId: clash.id,
+      scheduledAt: clash.scheduledAt,
+      durationMinutes: clash.durationMinutes,
+    });
+  }
+  throw conflict('Profissional já tem consulta nesse horário', {
+    conflict: null,
+    ...(fallback?.doctorUserId ? { doctorUserId: fallback.doctorUserId } : {}),
+    ...(fallback?.scheduledAt ? { scheduledAt: fallback.scheduledAt } : {}),
+    ...(fallback?.durationMinutes !== undefined ? { durationMinutes: fallback.durationMinutes } : {}),
+  });
+}
+
+async function findScheduleConflict(
   db: DbOrTx,
   tenantId: string,
   params: { doctorUserId: string; start: Date; durationMinutes: number; excludeId?: string | undefined },
-) {
+): Promise<ScheduleClash | null> {
   const end = new Date(params.start.getTime() + params.durationMinutes * 60_000);
   const where = [
     eq(appointments.tenantId, tenantId),
@@ -153,14 +178,13 @@ async function assertNoScheduleConflict(
     .where(and(...where))
     .orderBy(asc(appointments.scheduledAt))
     .limit(1);
-  if (clash) {
-    throw conflict('Profissional já tem consulta nesse horário', {
-      conflict: { id: clash.id, scheduledAt: clash.scheduledAt, durationMinutes: clash.durationMinutes, doctorUserId: clash.doctorUserId },
-      appointmentId: clash.id,
-      scheduledAt: clash.scheduledAt,
-      durationMinutes: clash.durationMinutes,
-    });
-  }
+  return clash ?? null;
+}
+
+/** Serializes bookings of the same doctor (per tenant) inside the transaction (PGlite and Postgres). */
+async function lockDoctorSchedule(tx: DbOrTx, tenantId: string, doctorUserId: string) {
+  const key = `${tenantId}:${doctorUserId}`;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}::text))`);
 }
 
 export async function createAppointment(db: DbOrTx, tenantId: string, actorId: string, input: AppointmentInput) {
@@ -169,23 +193,38 @@ export async function createAppointment(db: DbOrTx, tenantId: string, actorId: s
   const scheduledAt = new Date(input.scheduledAt);
   if (Number.isNaN(scheduledAt.getTime())) throw new AppError('UNPROCESSABLE', 'Data da consulta inválida');
   const duration = input.durationMinutes ?? APPOINTMENT_DEFAULT_MINUTES[input.type];
-  if (input.doctorUserId) await assertNoScheduleConflict(db, tenantId, { doctorUserId: input.doctorUserId, start: scheduledAt, durationMinutes: duration });
-  const [row] = await db
-    .insert(appointments)
-    .values({
-      tenantId,
-      contactId: input.contactId,
-      doctorUserId: input.doctorUserId ?? null,
-      type: input.type,
-      specialty: input.specialty?.trim() || null,
-      title: input.title?.trim() || null,
-      scheduledAt,
-      durationMinutes: duration,
-      notes: input.notes?.trim() || null,
-      createdBy: actorId,
-    })
-    .returning();
-  return row!;
+  const doctorUserId = input.doctorUserId ?? null;
+  try {
+    return await db.transaction(async (tx) => {
+      if (doctorUserId) {
+        await lockDoctorSchedule(tx, tenantId, doctorUserId);
+        const clash = await findScheduleConflict(tx, tenantId, { doctorUserId, start: scheduledAt, durationMinutes: duration });
+        if (clash) failScheduleConflict(clash);
+      }
+      const [row] = await tx
+        .insert(appointments)
+        .values({
+          tenantId,
+          contactId: input.contactId,
+          doctorUserId,
+          type: input.type,
+          specialty: input.specialty?.trim() || null,
+          title: input.title?.trim() || null,
+          scheduledAt,
+          durationMinutes: duration,
+          notes: input.notes?.trim() || null,
+          createdBy: actorId,
+        })
+        .returning();
+      return row!;
+    });
+  } catch (err) {
+    if (pgErrorCode(err) === PG.exclusionViolation) {
+      const clash = doctorUserId ? await findScheduleConflict(db, tenantId, { doctorUserId, start: scheduledAt, durationMinutes: duration }) : null;
+      failScheduleConflict(clash, { doctorUserId, scheduledAt, durationMinutes: duration });
+    }
+    throw err;
+  }
 }
 
 export async function listAppointments(db: DbOrTx, tenantId: string, filter: { contactId?: string | undefined; doctorUserId?: string | undefined; from?: string | undefined; to?: string | undefined } = {}) {
@@ -216,43 +255,58 @@ export async function updateAppointment(
   input: { scheduledAt?: string | undefined; durationMinutes?: number | undefined; status?: AppointmentStatus | undefined; notes?: string | undefined; doctorUserId?: string | null | undefined },
 ) {
   if (input.doctorUserId) await assertDoctor(db, tenantId, input.doctorUserId);
-  const [existing] = await db
-    .select({ id: appointments.id, scheduledAt: appointments.scheduledAt, durationMinutes: appointments.durationMinutes, status: appointments.status, doctorUserId: appointments.doctorUserId })
-    .from(appointments)
-    .where(and(eq(appointments.tenantId, tenantId), eq(appointments.id, id)));
-  if (!existing) throw notFound('Consulta');
-  const set: Record<string, unknown> = { updatedAt: sql`now()` };
-  let nextStart = existing.scheduledAt;
-  if (input.scheduledAt !== undefined) {
-    const d = new Date(input.scheduledAt);
-    if (Number.isNaN(d.getTime())) throw new AppError('UNPROCESSABLE', 'Data da consulta inválida');
-    set.scheduledAt = d;
-    nextStart = d;
-  }
-  let nextDuration = existing.durationMinutes;
-  if (input.durationMinutes !== undefined) {
-    if (input.durationMinutes <= 0) throw new AppError('UNPROCESSABLE', 'Duração precisa ser positiva');
-    set.durationMinutes = input.durationMinutes;
-    nextDuration = input.durationMinutes;
-  }
-  if (input.status !== undefined) set.status = input.status;
-  if (input.notes !== undefined) set.notes = input.notes.trim() || null;
-  if (input.doctorUserId !== undefined) set.doctorUserId = input.doctorUserId;
-  const nextStatus = input.status ?? existing.status;
-  const nextDoctor = input.doctorUserId !== undefined ? input.doctorUserId : existing.doctorUserId;
-  const relevantChange =
-    input.scheduledAt !== undefined || input.durationMinutes !== undefined || input.doctorUserId !== undefined || input.status !== undefined;
-  if (relevantChange && nextDoctor && (nextStatus === 'scheduled' || nextStatus === 'confirmed')) {
-    await assertNoScheduleConflict(db, tenantId, {
-      doctorUserId: nextDoctor,
-      start: nextStart,
-      durationMinutes: nextDuration,
-      excludeId: id,
+  const attempt: { current: { doctorUserId: string; start: Date; durationMinutes: number } | null } = { current: null };
+  try {
+    return await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select({ id: appointments.id, scheduledAt: appointments.scheduledAt, durationMinutes: appointments.durationMinutes, status: appointments.status, doctorUserId: appointments.doctorUserId })
+        .from(appointments)
+        .where(and(eq(appointments.tenantId, tenantId), eq(appointments.id, id)));
+      if (!existing) throw notFound('Consulta');
+      const set: Record<string, unknown> = { updatedAt: sql`now()` };
+      let nextStart = existing.scheduledAt;
+      if (input.scheduledAt !== undefined) {
+        const d = new Date(input.scheduledAt);
+        if (Number.isNaN(d.getTime())) throw new AppError('UNPROCESSABLE', 'Data da consulta inválida');
+        set.scheduledAt = d;
+        nextStart = d;
+      }
+      let nextDuration = existing.durationMinutes;
+      if (input.durationMinutes !== undefined) {
+        if (input.durationMinutes <= 0) throw new AppError('UNPROCESSABLE', 'Duração precisa ser positiva');
+        set.durationMinutes = input.durationMinutes;
+        nextDuration = input.durationMinutes;
+      }
+      if (input.status !== undefined) set.status = input.status;
+      if (input.notes !== undefined) set.notes = input.notes.trim() || null;
+      if (input.doctorUserId !== undefined) set.doctorUserId = input.doctorUserId;
+      const nextStatus = input.status ?? existing.status;
+      const nextDoctor = input.doctorUserId !== undefined ? input.doctorUserId : existing.doctorUserId;
+      const relevantChange =
+        input.scheduledAt !== undefined || input.durationMinutes !== undefined || input.doctorUserId !== undefined || input.status !== undefined;
+      if (relevantChange && nextDoctor && (nextStatus === 'scheduled' || nextStatus === 'confirmed')) {
+        attempt.current = { doctorUserId: nextDoctor, start: nextStart, durationMinutes: nextDuration };
+        await lockDoctorSchedule(tx, tenantId, nextDoctor);
+        const clash = await findScheduleConflict(tx, tenantId, {
+          doctorUserId: nextDoctor,
+          start: nextStart,
+          durationMinutes: nextDuration,
+          excludeId: id,
+        });
+        if (clash) failScheduleConflict(clash);
+      }
+      const [row] = await tx.update(appointments).set(set).where(and(eq(appointments.tenantId, tenantId), eq(appointments.id, id))).returning();
+      if (!row) throw notFound('Consulta');
+      return row;
     });
+  } catch (err) {
+    if (pgErrorCode(err) === PG.exclusionViolation) {
+      const attempted = attempt.current;
+      const clash = attempted ? await findScheduleConflict(db, tenantId, { ...attempted, excludeId: id }) : null;
+      failScheduleConflict(clash, attempted ?? undefined);
+    }
+    throw err;
   }
-  const [row] = await db.update(appointments).set(set).where(and(eq(appointments.tenantId, tenantId), eq(appointments.id, id))).returning();
-  if (!row) throw notFound('Consulta');
-  return row;
 }
 
 export async function listDoctors(db: DbOrTx, tenantId: string) {
