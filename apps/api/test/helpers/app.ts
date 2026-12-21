@@ -1,3 +1,5 @@
+import os from 'node:os';
+import path from 'node:path';
 import { hashPassword, tenants, users } from '@crm/db';
 import { createSeededTestDb, type TestDb } from '@crm/db/testing';
 import type { UserRole } from '@crm/shared';
@@ -35,6 +37,7 @@ export interface TestEnv {
 }
 
 let seq = 0;
+process.env.STORAGE_DIR = process.env.STORAGE_DIR ?? path.join(os.tmpdir(), 'crm-api-test-storage');
 
 export async function createTestEnv(configOverrides: Record<string, string> = {}): Promise<TestEnv> {
   // DATABASE_URL_TEST set: real Postgres via postgres-js (catches driver differences PGlite hides)

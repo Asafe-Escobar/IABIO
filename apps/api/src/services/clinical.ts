@@ -21,6 +21,7 @@ import {
   eq,
   exams,
   examAnalytes,
+  evolutionReadings,
   inArray,
   isNull,
   patientReports,
@@ -56,6 +57,7 @@ import type { UserRole } from '@crm/shared';
 import { AppError, conflict, forbidden, notFound } from '../errors.js';
 import { rowsOf } from '../lib/db-rows.js';
 import { logAccess, type AccessClient } from './access-logs.js';
+import { listAttachmentsByExam } from './exam-files.js';
 
 export interface ClinicalActor {
   id: string;
@@ -573,13 +575,12 @@ export async function createExam(
   await assertDoctorPatient(db, tenantId, doctor, contactId);
   const collectedAt = new Date(input.collectedAt);
   if (Number.isNaN(collectedAt.getTime())) throw new AppError('UNPROCESSABLE', 'Data da coleta inválida');
-  if (input.analytes.length === 0) throw new AppError('UNPROCESSABLE', 'Informe ao menos um analito');
   const result = await db.transaction(async (tx) => {
     const [exam] = await tx
       .insert(exams)
       .values({ tenantId, patientContactId: contactId, collectedAt, labName: input.labName?.trim() || null, source: input.source ?? 'manual', status: 'reviewed', notes: input.notes?.trim() || null, recordedBy: doctor.id })
       .returning();
-    await tx.insert(examAnalytes).values(
+    if (input.analytes.length) await tx.insert(examAnalytes).values(
       input.analytes.map((a) => ({
         tenantId,
         examId: exam!.id,
@@ -610,7 +611,7 @@ export async function createExam(
       targetMax: a.targetMax ?? null,
     }),
   );
-  return { ...result, analytes };
+  return { ...result, analytes, attachments: [] as { id: string; fileName: string; mimeType: string; sizeBytes: number; createdAt: Date }[] };
 }
 
 const classifyRow = <T extends { value: number; referenceMin: number | null; referenceMax: number | null; targetMin: number | null; targetMax: number | null }>(a: T) => ({
@@ -623,7 +624,8 @@ export async function listExams(db: DbOrTx, tenantId: string, doctor: { id: stri
   const rows = await db.select().from(exams).where(and(eq(exams.tenantId, tenantId), eq(exams.patientContactId, contactId))).orderBy(desc(exams.collectedAt)).limit(50);
   const ids = rows.map((r) => r.id);
   const analytes = ids.length ? await db.select().from(examAnalytes).where(and(eq(examAnalytes.tenantId, tenantId), inArray(examAnalytes.examId, ids))).orderBy(asc(examAnalytes.name)) : [];
-  return rows.map((e) => ({ ...e, analytes: analytes.filter((a) => a.examId === e.id).map(classifyRow) }));
+  const attachments = await listAttachmentsByExam(db, tenantId, ids);
+  return rows.map((e) => ({ ...e, analytes: analytes.filter((a) => a.examId === e.id).map(classifyRow), attachments: attachments.get(e.id) ?? [] }));
 }
 
 /** Critical values across the patient's latest exams (one analytes list per analyte name, latest exam wins). */
@@ -775,3 +777,55 @@ export async function listClinicalTeam(db: DbOrTx, tenantId: string) {
 /** Re-exported so routes share the same alert shape in OpenAPI. */
 export type { CdsAlert, ClinicalNoteStatus, PrescriptionStatus };
 export { forbidden };
+
+// ---------------------------------------------------------------------------
+// Patient timeline (trilha de evolução): every event of the integrated record, newest first
+// ---------------------------------------------------------------------------
+export type TimelineEventType = 'appointment' | 'clinical_note' | 'measurement' | 'exam' | 'prescription' | 'check_in' | 'report' | 'evolution_ai' | 'ai_analysis';
+export interface TimelineEvent {
+  id: string;
+  type: TimelineEventType;
+  at: Date;
+  title: string;
+  detail: string;
+  status: string | null;
+  professional: string | null;
+  specialty: ClinicalSpecialty | null;
+}
+
+const APPT_LABELS: Record<string, string> = { first_visit: '1ª consulta', return: 'Retorno', bioimpedance: 'Bioimpedância', other: 'Consulta' };
+const KIND_LABELS: Record<string, string> = { simple: 'simples', controlled: 'controle especial', compounded: 'manipulada', supplement: 'suplemento' };
+
+export async function getPatientTimeline(db: DbOrTx, tenantId: string, doctor: { id: string; clinicalDirector?: boolean | undefined }, patientContactId: string): Promise<TimelineEvent[]> {
+  await assertDoctorPatient(db, tenantId, doctor, patientContactId);
+  const [appts, notes, meas, examRows, rxRows, checkRows, reportRows, evoRows, aiRows] = await Promise.all([
+    db
+      .select({ a: appointments, professional: users.name, specialty: users.clinicalSpecialty })
+      .from(appointments)
+      .leftJoin(users, and(eq(users.tenantId, appointments.tenantId), eq(users.id, appointments.doctorUserId)))
+      .where(and(eq(appointments.tenantId, tenantId), eq(appointments.contactId, patientContactId))),
+    db
+      .select({ n: clinicalNotes, professional: users.name, specialty: users.clinicalSpecialty })
+      .from(clinicalNotes)
+      .leftJoin(users, and(eq(users.tenantId, clinicalNotes.tenantId), eq(users.id, clinicalNotes.doctorUserId)))
+      .where(and(eq(clinicalNotes.tenantId, tenantId), eq(clinicalNotes.patientContactId, patientContactId))),
+    db.select().from(bodyMeasurements).where(and(eq(bodyMeasurements.tenantId, tenantId), eq(bodyMeasurements.patientContactId, patientContactId))),
+    listExams(db, tenantId, doctor, patientContactId),
+    db.select().from(prescriptions).where(and(eq(prescriptions.tenantId, tenantId), eq(prescriptions.patientContactId, patientContactId))),
+    db.select().from(checkIns).where(and(eq(checkIns.tenantId, tenantId), eq(checkIns.patientContactId, patientContactId))),
+    db.select().from(patientReports).where(and(eq(patientReports.tenantId, tenantId), eq(patientReports.patientContactId, patientContactId))),
+    db.select().from(evolutionReadings).where(and(eq(evolutionReadings.tenantId, tenantId), eq(evolutionReadings.patientContactId, patientContactId))),
+    db.select().from(clinicalAiAnalyses).where(and(eq(clinicalAiAnalyses.tenantId, tenantId), eq(clinicalAiAnalyses.patientContactId, patientContactId))),
+  ]);
+  const ev: TimelineEvent[] = [];
+  for (const r of appts) ev.push({ id: r.a.id, type: 'appointment', at: r.a.scheduledAt, title: APPT_LABELS[r.a.type] ?? r.a.type, detail: [r.a.specialty, `${r.a.durationMinutes} min`].filter(Boolean).join(' · '), status: r.a.status, professional: r.professional ?? null, specialty: r.professional ? clinicalSpecialtyOf(r.specialty) : null });
+  for (const r of notes) ev.push({ id: r.n.id, type: 'clinical_note', at: r.n.createdAt, title: `Prontuário SOAP (${r.n.status === 'validated' ? 'validado' : 'rascunho'})`, detail: [r.n.assessment, r.n.plan].filter(Boolean).join(' · ') || r.n.subjective || '—', status: r.n.status, professional: r.professional ?? null, specialty: r.professional ? clinicalSpecialtyOf(r.specialty) : null });
+  for (const m of meas) ev.push({ id: m.id, type: 'measurement', at: m.measuredAt, title: 'Composição corporal', detail: [m.weightKg != null ? `${m.weightKg} kg` : null, m.bodyFatPct != null ? `${m.bodyFatPct}% gordura` : null, m.leanMassKg != null ? `${m.leanMassKg} kg massa magra` : null].filter(Boolean).join(' · ') || '—', status: m.source, professional: null, specialty: null });
+  for (const e of examRows) ev.push({ id: e.id, type: 'exam', at: e.collectedAt, title: `Exame${e.labName ? ` · ${e.labName}` : ''}`, detail: `${e.analytes.length} analito(s)${e.attachments.length ? ` · ${e.attachments.length} anexo(s)` : ''} · ${e.status === 'pending_review' ? 'aguardando revisão' : 'revisado'}`, status: e.status, professional: null, specialty: null });
+  for (const p of rxRows) ev.push({ id: p.id, type: 'prescription', at: p.createdAt, title: `Receita (${KIND_LABELS[p.kind] ?? p.kind})`, detail: p.items.map((i) => i.name).join(' · ') || '—', status: p.status, professional: null, specialty: null });
+  for (const c of checkRows) ev.push({ id: c.id, type: 'check_in', at: c.createdAt, title: 'Check-in semanal', detail: `Energia ${c.energy}/5 · Sono ${c.sleep}/5 · Estresse ${c.stress}/5 · Recuperação ${c.recovery}/5 · Adesão ${c.adherence}/5`, status: c.alertLevel, professional: null, specialty: null });
+  for (const r of reportRows) ev.push({ id: r.id, type: 'report', at: r.publishedAt ?? r.createdAt, title: `Relatório: ${r.title}`, detail: r.summary.slice(0, 300), status: r.status, professional: null, specialty: null });
+  for (const e of evoRows) ev.push({ id: e.id, type: 'evolution_ai', at: e.createdAt, title: 'Leitura de evolução por IA', detail: e.analysis.summary, status: e.source, professional: null, specialty: null });
+  for (const a of aiRows) ev.push({ id: a.id, type: 'ai_analysis', at: a.createdAt, title: 'Análise de IA do mapa integrado', detail: a.analysis.summary, status: a.model, professional: null, specialty: null });
+  return ev.sort((a, b) => b.at.getTime() - a.at.getTime()).slice(0, 300);
+}

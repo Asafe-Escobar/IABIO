@@ -6,7 +6,7 @@
 import net from 'node:net';
 import { sql } from '../../src/orm.js';
 import { createDb } from '../../src/client.js';
-import { installConnectionErrorGuards } from '../../../shared/src/resilience.js';
+import { installConnectionErrorGuards } from '@crm/shared';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

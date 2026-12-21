@@ -7,6 +7,7 @@ import { and, asc, checkIns, consents, desc, eq, exams, patientReports, prescrip
 import { classifyAnalyte, classifyCheckIn, type CheckInScores, type ConsentKind } from '@crm/shared';
 import { AppError, forbidden, notFound } from '../errors.js';
 import { logAccess, type AccessClient } from './access-logs.js';
+import { listAttachmentsByExam } from './exam-files.js';
 
 export type PatientActor = { id: string; tenantId: string; patientContactId?: string | null | undefined; ip?: string | undefined; userAgent?: string | null | undefined };
 
@@ -105,7 +106,8 @@ export async function listPatientExams(db: DbOrTx, actor: PatientActor) {
     .where(and(eq(exams.tenantId, actor.tenantId), eq(exams.patientContactId, contactId)))
     .orderBy(desc(exams.collectedAt))
     .limit(100);
-  return rows;
+  const attachments = await listAttachmentsByExam(db, actor.tenantId, rows.map((r) => r.id));
+  return rows.map((r) => ({ ...r, attachments: attachments.get(r.id) ?? [] }));
 }
 
 /** Upload of an old exam before the follow-up: enters the doctor's review queue. */

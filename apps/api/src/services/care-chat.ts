@@ -41,8 +41,8 @@ export async function listCareThreads(db: DbOrTx, tenantId: string) {
     select m.patient_contact_id as "patientContactId",
            c.name as "patientName",
            max(m.created_at) as "lastAt",
-           (array_agg(m.body order by m.created_at desc))[1] as "lastBody",
-           (array_agg(m.routed_to order by m.created_at desc))[1] as "lastRoutedTo",
+           (array_agg(m.body order by m.created_at desc, m.ctid desc))[1] as "lastBody",
+           (array_agg(m.routed_to order by m.created_at desc, m.ctid desc))[1] as "lastRoutedTo",
            count(*) filter (where m.sender = 'patient' and m.routed_to = 'clinical')::int as "clinicalCount",
            count(*)::int as "total"
     from care_messages m
@@ -67,7 +67,7 @@ export async function listCareThreadMessages(db: DbOrTx, tenantId: string, patie
     .select({ id: careMessages.id, sender: careMessages.sender, senderUserId: careMessages.senderUserId, body: careMessages.body, routedTo: careMessages.routedTo, createdAt: careMessages.createdAt })
     .from(careMessages)
     .where(and(eq(careMessages.tenantId, tenantId), eq(careMessages.patientContactId, patientContactId)))
-    .orderBy(asc(careMessages.createdAt))
+    .orderBy(asc(careMessages.createdAt), sql`${careMessages.id}`)
     .limit(300);
 }
 

@@ -24,6 +24,7 @@ import {
   WAITLIST_STATUSES,
   clinicalSpecialtyOf,
 } from '@crm/shared';
+import fastifyMultipart from '@fastify/multipart';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { idParam } from '../schemas.js';
@@ -31,6 +32,8 @@ import { AppError } from '../errors.js';
 import type { ServiceCtx } from '../services/context.js';
 import { generateEvolutionReading, listClinicalAiAnalyses, listEvolutionReadings, runClinicalAiAnalysis, tryGenerateEvolutionReading, type ClinicalAiRunner, type TextAiRunner } from '../services/clinical-ai.js';
 import { buildCareSuggestionInput, listCareThreadMessages, listCareThreads, listPatientCareMessages, sendPatientCareMessage, sendTeamCareMessage } from '../services/care-chat.js';
+import { findExamForAttachment, getExamAttachment, readAttachmentBytes, saveExamAttachment } from '../services/exam-files.js';
+import { logAccess } from '../services/access-logs.js';
 import {
   addAllergy,
   addMeasurement,
@@ -47,6 +50,7 @@ import {
   createPrescription,
   createWaitlistEntry,
   getAnamnesisStatus,
+  getPatientTimeline,
   handleAlert,
   listAllergies,
   listAnamnesisForms,
@@ -87,7 +91,7 @@ import {
   uploadPatientExam,
   type PatientActor,
 } from '../services/patient.js';
-import { authErrors, bearer } from './common.js';
+import { accessClient, authErrors, bearer } from './common.js';
 
 const nullableText = z.string().nullable();
 const isoDate = z.iso.datetime({ offset: true });
@@ -248,6 +252,7 @@ const analyteDto = z.object({
   status: z.enum(['in_target', 'in_reference', 'below_target', 'above_target', 'below_reference', 'above_reference']),
   critical: z.boolean(),
 });
+const attachmentDto = z.object({ id: z.uuid(), fileName: z.string(), mimeType: z.string(), sizeBytes: z.number().int(), createdAt: z.date() });
 const examDto = z.object({
   id: z.uuid(),
   tenantId: z.uuid(),
@@ -261,6 +266,7 @@ const examDto = z.object({
   createdAt: z.date(),
   updatedAt: z.date(),
   analytes: z.array(analyteDto),
+  attachments: z.array(attachmentDto),
 });
 const prescriptionItem = z.object({
   name: z.string(),
@@ -341,6 +347,8 @@ function patientOf(req: { user: { id: string; tenantId: string; patientContactId
 }
 
 export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi: ClinicalAiRunner; textAi: TextAiRunner }> = async (app, { ctx, clinicalAi, textAi }) => {
+  // Multipart uploads (exam documents/photos), encapsulated to this plugin.
+  await app.register(fastifyMultipart, { limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 4 } });
   const commercial = { preHandler: app.requireRole(...COMMERCIAL), schema: { security: bearer } };
   // Admin (master) has access to everything the doctor and the reception have.
   const doctorOnly = { preHandler: app.requireRole('doctor', 'admin'), schema: { security: bearer } };
@@ -699,8 +707,8 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
                 targetMax: z.number().optional(),
               }),
             )
-            .min(1)
-            .max(200),
+            .max(200)
+            .default([]),
         }),
         response: { 201: examDto, ...authErrors },
       },
@@ -840,7 +848,7 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
   );
   app.get(
     '/patient/exams',
-    { ...patientOnly, schema: { ...patientOnly.schema, tags: ['patient'], response: { 200: z.object({ items: z.array(z.object({ id: z.uuid(), collectedAt: z.date(), labName: nullableText, source: z.enum(EXAM_SOURCES), status: z.enum(['pending_review', 'reviewed']), createdAt: z.date() })) }), ...authErrors } } },
+    { ...patientOnly, schema: { ...patientOnly.schema, tags: ['patient'], response: { 200: z.object({ items: z.array(z.object({ id: z.uuid(), collectedAt: z.date(), labName: nullableText, source: z.enum(EXAM_SOURCES), status: z.enum(['pending_review', 'reviewed']), createdAt: z.date(), attachments: z.array(attachmentDto) })) }), ...authErrors } } },
     async (req) => ({ items: await listPatientExams(ctx.db, patientOf(req)) }),
   );
   app.post(
@@ -1025,6 +1033,64 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
       }
     },
   );
+
+  // ------------------------------------------------------------------ patient timeline
+  const timelineEventDto = z.object({
+    id: z.string(),
+    type: z.enum(['appointment', 'clinical_note', 'measurement', 'exam', 'prescription', 'check_in', 'report', 'evolution_ai', 'ai_analysis']),
+    at: z.date(),
+    title: z.string(),
+    detail: z.string(),
+    status: nullableText,
+    professional: nullableText,
+    specialty: z.enum(CLINICAL_SPECIALTIES).nullable(),
+  });
+  app.get(
+    '/clinical/patients/:patientContactId/timeline',
+    { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], description: 'Trilha de evolução: todos os eventos do plano integrado (consultas, prontuários, medidas, exames, receitas, check-ins, relatórios e IA), mais recentes primeiro.', params: contactIdParam, response: { 200: z.object({ items: z.array(timelineEventDto) }), ...authErrors } } },
+    async (req) => ({ items: await getPatientTimeline(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId) }),
+  );
+
+  // ------------------------------------------------------------------ exam documents/photos (private files)
+  async function readUpload(req: { isMultipart: () => boolean; file: () => Promise<{ filename: string; mimetype: string; toBuffer: () => Promise<Buffer> } | undefined> }): Promise<{ filename: string; mimetype: string; data: Buffer }> {
+    if (!req.isMultipart()) throw new AppError('BAD_REQUEST', 'Envie multipart/form-data com o campo file');
+    const part = await req.file();
+    if (!part) throw new AppError('BAD_REQUEST', 'Campo file ausente');
+    try {
+      return { filename: part.filename, mimetype: part.mimetype, data: await part.toBuffer() };
+    } catch {
+      throw new AppError('PAYLOAD_TOO_LARGE', 'Arquivo maior que 10 MB');
+    }
+  }
+  app.post('/clinical/exams/:id/attachments', { ...doctorOnly, schema: { ...doctorOnly.schema, hide: true, params: idParam } }, async (req, reply) => {
+    const exam = await findExamForAttachment(ctx.db, req.user.tenantId, req.params.id);
+    await assertDoctorPatient(ctx.db, req.user.tenantId, doctorOf(req), exam.patientContactId);
+    const file = await readUpload(req as never);
+    const meta = await saveExamAttachment(ctx.db, req.user.tenantId, exam.id, exam.patientContactId, file, req.user.id);
+    await logAccess(ctx.db, req.user.tenantId, accessClient(req), 'update', 'exam', exam.id);
+    return reply.status(201).send(meta);
+  });
+  app.get('/clinical/exam-attachments/:id', { ...doctorOnly, schema: { ...doctorOnly.schema, hide: true, params: idParam } }, async (req, reply) => {
+    const row = await getExamAttachment(ctx.db, req.user.tenantId, req.params.id);
+    await assertDoctorPatient(ctx.db, req.user.tenantId, doctorOf(req), row.patientContactId);
+    const bytes = await readAttachmentBytes(row);
+    return reply.header('content-type', row.mimeType).header('content-disposition', `inline; filename="${row.fileName.replace(/["\r\n]/g, '_')}"`).header('cache-control', 'private, no-store').send(bytes);
+  });
+  app.post('/patient/exams/:id/attachments', { ...patientOnly, schema: { ...patientOnly.schema, hide: true, params: idParam } }, async (req, reply) => {
+    const exam = await findExamForAttachment(ctx.db, req.user.tenantId, req.params.id);
+    const actor = patientOf(req);
+    if (!actor.patientContactId || exam.patientContactId !== actor.patientContactId) throw new AppError('NOT_FOUND', 'Exame não encontrado');
+    const file = await readUpload(req as never);
+    const meta = await saveExamAttachment(ctx.db, req.user.tenantId, exam.id, exam.patientContactId, file, req.user.id);
+    return reply.status(201).send(meta);
+  });
+  app.get('/patient/exam-attachments/:id', { ...patientOnly, schema: { ...patientOnly.schema, hide: true, params: idParam } }, async (req, reply) => {
+    const row = await getExamAttachment(ctx.db, req.user.tenantId, req.params.id);
+    const actor = patientOf(req);
+    if (!actor.patientContactId || row.patientContactId !== actor.patientContactId) throw new AppError('NOT_FOUND', 'Anexo não encontrado');
+    const bytes = await readAttachmentBytes(row);
+    return reply.header('content-type', row.mimeType).header('content-disposition', `inline; filename="${row.fileName.replace(/["\r\n]/g, '_')}"`).header('cache-control', 'private, no-store').send(bytes);
+  });
 
 };
 

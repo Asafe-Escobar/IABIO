@@ -162,6 +162,13 @@
       "when": 1797853268961,
       "tag": "0022_registration_chats_evolution",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797865806987,
+      "tag": "0023_exam_attachments",
+      "breakpoints": true
     }
   ]
 }

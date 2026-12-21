@@ -1622,3 +1622,21 @@ export const evolutionReadings = pgTable('evolution_readings', {
   unique('evolution_readings_tenant_id_id_key').on(t.tenantId, t.id),
   index('evolution_readings_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.createdAt),
 ]).enableRLS();
+
+/** Documents/photos attached to an exam (PDF, images): stored on the server storage dir, never in the DB. */
+export const examAttachments = pgTable('exam_attachments', {
+  id: id(),
+  tenantId: tenantId(),
+  examId: uuid('exam_id').notNull(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  fileName: text('file_name').notNull(),
+  mimeType: text('mime_type').notNull(),
+  sizeBytes: integer('size_bytes').notNull(),
+  /** Opaque key in the server storage directory (never a user path). */
+  storageKey: text('storage_key').notNull(),
+  uploadedBy: uuid('uploaded_by'),
+  ...timestamps(),
+}, (t) => [
+  unique('exam_attachments_tenant_id_id_key').on(t.tenantId, t.id),
+  index('exam_attachments_tenant_exam_idx').on(t.tenantId, t.examId),
+]).enableRLS();
