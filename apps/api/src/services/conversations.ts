@@ -409,9 +409,12 @@ export async function recordInbound(
     // AI still owns, from a lead who has not opted out. The gateway's raw payload stays here.
     // The tenant's AI must be switched on (only possible after the onboarding form).
     let outboxId: string | null = null;
-    const aiOn = inserted && conversation.status === 'ai' && !optedOut
-      ? ((await tx.select({ on: tenants.aiEnabled }).from(tenants).where(eq(tenants.id, tenantId)))[0]?.on ?? false)
-      : false;
+    // A suspended institution also stops the agent: never wake the worker for it.
+    const tenantRow =
+      inserted && conversation.status === 'ai' && !optedOut
+        ? (await tx.select({ on: tenants.aiEnabled, status: tenants.status }).from(tenants).where(eq(tenants.id, tenantId)))[0]
+        : undefined;
+    const aiOn = !!tenantRow?.on && tenantRow.status === 'active';
     if (aiOn) {
       const event: MessageReceivedEvent = {
         type: EVENTS.messageReceived,
@@ -612,6 +615,18 @@ export const gatewayOptOutEvent = (tenantId: string, phone: string) => ({
   payload: { tenantId, phone },
   jobId: safeJobId('optout', tenantId, phone),
 });
+
+/**
+ * The gateway refused a send because the contact is on its own opt-out list: mirror it in the
+ * CRM so the AI stops replying and the panel shows the opt-out. Permanent, like any opt-out.
+ */
+export async function markOptedOut(db: DbOrTx, tenantId: string, phoneE164: string) {
+  return db
+    .update(contacts)
+    .set({ optedOut: true, optedOutAt: sql`coalesce(${contacts.optedOutAt}, now())`, updatedAt: sql`now()` })
+    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.phoneE164, phoneE164), eq(contacts.optedOut, false)))
+    .returning();
+}
 
 export type GatewaySendRecheck = { req: SendMessageRequest } | { block: string };
 

@@ -1,5 +1,5 @@
 import { hashPhoneForAudit } from '@crm/shared';
-import { accessLogs, and, dataSubjectRequests, eq, leadTouches, messages, outboxEvents, sql, tenants } from '@crm/db';
+import { accessLogs, and, contacts, dataSubjectRequests, eq, leadTouches, messages, outboxEvents, sql, tenants } from '@crm/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createMemoryPublisher, type JobPublisher } from '../src/lib/queue.js';
 import { OUTBOX_MAX_ATTEMPTS, createOutboxRelay } from '../src/lib/outbox.js';
@@ -221,6 +221,29 @@ describe('gateway relay re-check (anti-ban)', () => {
       const sent = env.gateway.sent.find((x) => x.crmMessageId === out.messageIds[0]);
       expect(sent?.contact).toEqual({ optedOut: false, consentContact: false, hasReplied: true });
     } finally {
+      await aiOff();
+    }
+  });
+
+  it('a gateway opt-out refusal is mirrored in the CRM contact', async () => {
+    const p = phone();
+    const r = await recordInbound(env.ctx, env.tenantId, inbound(p, `rv5-${seq}`), instanceId);
+    await env.app.inject({ method: 'PATCH', url: `/v1/conversations/${r.conversationId}/status`, headers: agent.auth, payload: { status: 'human' } });
+    env.gateway.nextSend = () => ({ ok: false, reason: 'opted_out' });
+    const msg = await sendHumanMessage(env.ctx, env.tenantId, r.conversationId, { ...actor, userId: agent.id }, 'Oi!');
+    expect(await statusOf(msg.id)).toMatchObject({ deliveryStatus: 'blocked', raw: { gatewayRejection: { reason: 'opted_out' } } });
+    const [contact] = await env.db.select({ optedOut: contacts.optedOut }).from(contacts).where(eq(contacts.id, r.contactId));
+    expect(contact?.optedOut).toBe(true);
+  });
+
+  it('a suspended institution does not wake the agent-worker for a new inbound message', async () => {
+    await aiOn();
+    await env.db.update(tenants).set({ status: 'suspended', suspendedAt: sql`now()`, suspendedReason: 'teste' }).where(eq(tenants.id, env.tenantId));
+    try {
+      const r = await recordInbound(env.ctx, env.tenantId, inbound(phone(), `rv6-${seq}`), instanceId);
+      expect(env.jobs.some((j) => j.name === 'message.received' && (j.data as { conversationId?: string }).conversationId === r.conversationId)).toBe(false);
+    } finally {
+      await env.db.update(tenants).set({ status: 'active', suspendedAt: null, suspendedReason: null }).where(eq(tenants.id, env.tenantId));
       await aiOff();
     }
   });

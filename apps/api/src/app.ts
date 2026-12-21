@@ -10,7 +10,7 @@ import { CENSOR, scrubPii } from '@crm/shared';
 import { createOutboxRelay } from './lib/outbox.js';
 import { createGatewayClient, type GatewayClient } from './gateway/client.js';
 import { gatewayRoutingPublisher } from './gateway/relay.js';
-import { noteRejection, revalidateGatewaySend } from './services/conversations.js';
+import { markOptedOut, noteRejection, revalidateGatewaySend } from './services/conversations.js';
 import { audit } from './services/audit.js';
 import { knowledgeIndexPublisher, openaiEmbedderFor, type EmbedderFor } from './services/embeddings.js';
 import { loadEncryptionKeys } from '@crm/shared';
@@ -179,6 +179,10 @@ export async function buildApp(deps: AppDeps) {
     async blocked(req, reason, tx) {
       const row = await noteRejection(tx ?? deps.db, req.tenantId, req.crmMessageId, { reason }, true);
       if (row) app.realtime.emitToTenant(req.tenantId, 'message.updated', row);
+      if (reason === 'opted_out') {
+        // Gateway's own opt-out list said no: make the CRM agree (AI stops, panel shows it).
+        for (const c of await markOptedOut(tx ?? deps.db, req.tenantId, req.toPhone)) app.realtime.emitToTenant(req.tenantId, 'contact.updated', c);
+      }
     },
     async deferred(req, reason, retryAt, tx) {
       await noteRejection(tx ?? deps.db, req.tenantId, req.crmMessageId, { reason, retryAt: retryAt.toISOString() }, false);
