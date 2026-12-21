@@ -175,6 +175,8 @@ export const users = pgTable('users', {
    */
   platformAdminId: uuid('platform_admin_id').references((): AnyPgColumn => platformAdmins.id),
   lastLoginAt: tstz('last_login_at'),
+  /** JWTs issued before this are refused (password reset, 2FA disabled): kills old sessions. */
+  sessionsValidAfter: tstz('sessions_valid_after'),
   /** Invited and not accepted yet (cannot log in until the invite link is used). */
   invitationPending: boolean('invitation_pending').notNull().default(false),
   /** TOTP (optional for users): secret AES-GCM encrypted by the API, null until enrolled. */
