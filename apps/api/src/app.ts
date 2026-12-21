@@ -10,7 +10,7 @@ import { CENSOR, scrubPii } from '@crm/shared';
 import { createOutboxRelay } from './lib/outbox.js';
 import { createGatewayClient, type GatewayClient } from './gateway/client.js';
 import { gatewayRoutingPublisher } from './gateway/relay.js';
-import { noteRejection } from './services/conversations.js';
+import { noteRejection, revalidateGatewaySend } from './services/conversations.js';
 import { audit } from './services/audit.js';
 import { knowledgeIndexPublisher, openaiEmbedderFor, type EmbedderFor } from './services/embeddings.js';
 import { loadEncryptionKeys } from '@crm/shared';
@@ -175,6 +175,7 @@ export async function buildApp(deps: AppDeps) {
   app.decorate('gateway', gateway);
   // Inside the relay's transaction: the message change and the outbox row commit together.
   const gatewayPublisher = gatewayRoutingPublisher(deps.publisher, gateway, {
+    recheck: (req, tx) => revalidateGatewaySend(tx ?? deps.db, req),
     async blocked(req, reason, tx) {
       const row = await noteRejection(tx ?? deps.db, req.tenantId, req.crmMessageId, { reason }, true);
       if (row) app.realtime.emitToTenant(req.tenantId, 'message.updated', row);

@@ -1,9 +1,10 @@
 import { hashPhoneForAudit } from '@crm/shared';
-import { accessLogs, and, dataSubjectRequests, eq, leadTouches, messages, outboxEvents, sql } from '@crm/db';
+import { accessLogs, and, dataSubjectRequests, eq, leadTouches, messages, outboxEvents, sql, tenants } from '@crm/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createMemoryPublisher, type JobPublisher } from '../src/lib/queue.js';
 import { OUTBOX_MAX_ATTEMPTS, createOutboxRelay } from '../src/lib/outbox.js';
-import { recordInbound } from '../src/services/conversations.js';
+import { recordInbound, sendHumanMessage } from '../src/services/conversations.js';
+import { enqueueReplies } from '../src/services/agent.js';
 import { createHandoff, acceptHandoff } from '../src/services/handoffs.js';
 import { ingestLead } from '../src/services/leads.js';
 import { changeStage } from '../src/services/opportunities.js';
@@ -139,6 +140,92 @@ describe('transactional outbox', () => {
   });
 });
 
+describe('gateway relay re-check (anti-ban)', () => {
+  const actor = { type: 'human' as const, userId: '00000000-0000-4000-8000-000000000000', role: 'agent' as const };
+  const statusOf = async (id: string) => (await env.db.select().from(messages).where(eq(messages.id, id)))[0];
+  /** A failed attempt puts the row in backoff; reset it so the relay picks the row now. */
+  const dueNow = () => env.db.execute(sql`update outbox_events set attempts = 0 where published_at is null`);
+  /** AI on for the test, then fully off again (the onboarding trigger requires a submission). */
+  const aiOn = () => enableAi(env);
+  const aiOff = async () => {
+    await env.db.update(tenants).set({ aiEnabled: false }).where(eq(tenants.id, env.tenantId));
+  };
+
+  it('a queued send is blocked when the lead opts out before the relay retries it', async () => {
+    const p = phone();
+    const r = await recordInbound(env.ctx, env.tenantId, inbound(p, `rv1-${seq}`), instanceId);
+    await env.app.inject({ method: 'PATCH', url: `/v1/conversations/${r.conversationId}/status`, headers: agent.auth, payload: { status: 'human' } });
+    env.gateway.down = true;
+    const msg = await sendHumanMessage(env.ctx, env.tenantId, r.conversationId, { ...actor, userId: agent.id }, 'Oi!');
+    expect(msg.deliveryStatus).toBe('queued');
+
+    const opt = await recordInbound(env.ctx, env.tenantId, inbound(p, `rv1-opt-${seq}`, { text: 'parar' }), instanceId);
+    expect(opt.optedOut).toBe(true);
+
+    env.gateway.down = false;
+    await dueNow();
+    await env.app.outbox.drain();
+    expect(await statusOf(msg.id)).toMatchObject({ deliveryStatus: 'blocked', raw: { gatewayRejection: { reason: 'opted_out' } } });
+    expect(env.gateway.sent.some((x) => x.crmMessageId === msg.id)).toBe(false);
+    expect(env.gateway.optOuts.some((o) => o.phone === p)).toBe(true);
+  });
+
+  it('an AI reply that was waiting is not sent after a human takes over the conversation', async () => {
+    await aiOn();
+    try {
+      const r = await recordInbound(env.ctx, env.tenantId, inbound(phone(), `rv2-${seq}`), instanceId);
+      env.gateway.down = true;
+      const out = await enqueueReplies(env.ctx, env.tenantId, r.conversationId, { messages: ['Olá! Tudo bem?'], dedupeKey: `rv2-${seq}` });
+      expect((await statusOf(out.messageIds[0]!))?.deliveryStatus).toBe('queued');
+
+      await env.app.inject({ method: 'PATCH', url: `/v1/conversations/${r.conversationId}/status`, headers: agent.auth, payload: { status: 'human' } });
+      env.gateway.down = false;
+      await dueNow();
+      await env.app.outbox.drain();
+      expect(await statusOf(out.messageIds[0]!)).toMatchObject({ deliveryStatus: 'blocked', raw: { gatewayRejection: { reason: 'conversation_not_ai' } } });
+      expect(env.gateway.sent.some((x) => x.crmMessageId === out.messageIds[0])).toBe(false);
+    } finally {
+      await aiOff();
+    }
+  });
+
+  it('a suspended institution does not send queued messages', async () => {
+    const r = await recordInbound(env.ctx, env.tenantId, inbound(phone(), `rv3-${seq}`), instanceId);
+    await env.app.inject({ method: 'PATCH', url: `/v1/conversations/${r.conversationId}/status`, headers: agent.auth, payload: { status: 'human' } });
+    env.gateway.down = true;
+    const msg = await sendHumanMessage(env.ctx, env.tenantId, r.conversationId, { ...actor, userId: agent.id }, 'Oi!');
+    await env.db.update(tenants).set({ status: 'suspended', suspendedAt: sql`now()`, suspendedReason: 'teste' }).where(eq(tenants.id, env.tenantId));
+    try {
+      env.gateway.down = false;
+      await dueNow();
+      await env.app.outbox.drain();
+      expect(await statusOf(msg.id)).toMatchObject({ deliveryStatus: 'blocked', raw: { gatewayRejection: { reason: 'tenant_suspended' } } });
+      expect(env.gateway.sent.some((x) => x.crmMessageId === msg.id)).toBe(false);
+    } finally {
+      await env.db.update(tenants).set({ status: 'active', suspendedAt: null, suspendedReason: null }).where(eq(tenants.id, env.tenantId));
+    }
+  });
+
+  it('the request handed to the gateway carries the live contact state, not the queued snapshot', async () => {
+    await aiOn();
+    try {
+      const p = phone();
+      const r = await recordInbound(env.ctx, env.tenantId, inbound(p, `rv4-${seq}`), instanceId);
+      env.gateway.down = true;
+      const out = await enqueueReplies(env.ctx, env.tenantId, r.conversationId, { messages: ['Oi!'], dedupeKey: `rv4-${seq}` });
+      // A newer inbound arrived after the reply was queued (new consent/inbound facts).
+      await recordInbound(env.ctx, env.tenantId, inbound(p, `rv4-b-${seq}`, { text: 'Oi de novo' }), instanceId);
+      env.gateway.down = false;
+      await dueNow();
+      await env.app.outbox.drain();
+      const sent = env.gateway.sent.find((x) => x.crmMessageId === out.messageIds[0]);
+      expect(sent?.contact).toEqual({ optedOut: false, consentContact: false, hasReplied: true });
+    } finally {
+      await aiOff();
+    }
+  });
+});
+
 describe('outbox backoff and dead events', () => {
   it('a failed row waits its backoff; after max attempts it is dead and left out', async () => {
     const { pub, state } = flakyPublisher();
@@ -155,6 +242,49 @@ describe('outbox backoff and dead events', () => {
     expect(pub.jobs.some((j) => j.queue === 'q-dead')).toBe(false);
     await fast.flush([row!.id]);
     expect(pub.jobs.some((j) => j.queue === 'q-backoff')).toBe(true);
+  });
+});
+
+describe('outbox relay resilience', () => {
+  it('survives database connection drops, backs off between attempts and resumes publishing', async () => {
+    const pub = createMemoryPublisher();
+    const [row] = await env.db.insert(outboxEvents).values({ tenantId: env.tenantId, queue: 'q-drop', name: 'x', payload: { ok: true } }).returning();
+    expect(row).toBeDefined();
+    let failuresLeft = 2;
+    const attempts: number[] = [];
+    // Wraps the database so the relay's transaction throws a dropped-connection error twice.
+    const db = new Proxy(env.db, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return async (fn: (tx: unknown) => unknown) => {
+            attempts.push(Date.now());
+            if (failuresLeft > 0) {
+              failuresLeft--;
+              throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+            }
+            return (target.transaction as unknown as (cb: (tx: unknown) => unknown) => Promise<unknown>)(fn);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const errors: unknown[] = [];
+    const log = { warn: () => {}, error: (obj: unknown) => void errors.push(obj), info: () => {} } as never;
+    const relay = createOutboxRelay({ db, publisher: pub, log, intervalMs: 20, maxBackoffMs: 80, backoffBaseSeconds: 0 });
+    relay.start();
+    try {
+      const deadline = Date.now() + 3000;
+      while (!pub.jobs.some((j) => j.queue === 'q-drop') && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+    } finally {
+      await relay.stop();
+    }
+    expect(pub.jobs.filter((j) => j.queue === 'q-drop')).toHaveLength(1);
+    expect(errors).toHaveLength(2);
+    expect(attempts.length).toBeGreaterThanOrEqual(3);
+    // The relay keeps running after each failure: retry delays double (20 ms → 40 ms → 80 ms).
+    expect(attempts[1]! - attempts[0]!).toBeGreaterThanOrEqual(15);
+    expect(attempts[2]! - attempts[1]!).toBeGreaterThanOrEqual(30);
   });
 });
 

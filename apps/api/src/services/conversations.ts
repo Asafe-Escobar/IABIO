@@ -613,6 +613,38 @@ export const gatewayOptOutEvent = (tenantId: string, phone: string) => ({
   jobId: safeJobId('optout', tenantId, phone),
 });
 
+export type GatewaySendRecheck = { req: SendMessageRequest } | { block: string };
+
+/**
+ * Anti-ban guard evaluated right before the relay hands a queued send to the gateway. A message
+ * can wait in the outbox (ramp full, outside hours, gateway down, retries); meanwhile the lead
+ * may have opted out, the conversation may have gone to a human (the AI must stay silent) or the
+ * institution may have been suspended. The outbox payload is only a snapshot: never trust it.
+ */
+export async function revalidateGatewaySend(db: DbOrTx, req: SendMessageRequest): Promise<GatewaySendRecheck> {
+  const [row] = await db
+    .select({
+      tenantStatus: tenants.status,
+      optedOut: contacts.optedOut,
+      consentContact: contacts.consentContact,
+      conversationStatus: conversations.status,
+      lastInboundAt: conversations.lastInboundAt,
+    })
+    .from(messages)
+    .innerJoin(conversations, and(eq(conversations.tenantId, messages.tenantId), eq(conversations.id, messages.conversationId)))
+    .innerJoin(contacts, and(eq(contacts.tenantId, conversations.tenantId), eq(contacts.id, conversations.contactId)))
+    .innerJoin(tenants, eq(tenants.id, conversations.tenantId))
+    .where(and(eq(messages.tenantId, req.tenantId), eq(messages.id, req.crmMessageId)));
+  if (!row) return { block: 'message_not_found' };
+  if (row.tenantStatus !== 'active') return { block: 'tenant_suspended' };
+  if (row.optedOut) return { block: 'opted_out' };
+  // AI-authored messages (reply/follow-up) only while the AI still owns the conversation.
+  if (req.kind !== 'human' && row.conversationStatus !== 'ai') return { block: 'conversation_not_ai' };
+  return {
+    req: { ...req, contact: { optedOut: row.optedOut, consentContact: row.consentContact, hasReplied: !!row.lastInboundAt } },
+  };
+}
+
 /** Suspended institution: nothing is sent (human or agent). */
 export async function assertTenantActive(db: DbOrTx, tenantId: string) {
   const [t] = await db.select({ status: tenants.status }).from(tenants).where(eq(tenants.id, tenantId));

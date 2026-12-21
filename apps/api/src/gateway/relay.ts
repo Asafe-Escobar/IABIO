@@ -22,6 +22,11 @@ export interface RejectionHandlers {
   blocked(req: SendMessageRequest, reason: string, tx: DbOrTx | undefined): Promise<void>;
   /** Temporary refusal: note why it waits (message stays queued). */
   deferred(req: SendMessageRequest, reason: string, retryAt: Date, tx: DbOrTx | undefined): Promise<void>;
+  /**
+   * Live re-check of the queued request before handing it to the gateway (opt-out, handoff,
+   * suspended tenant...). Returns the refreshed request, or a reason to block it without sending.
+   */
+  recheck?(req: SendMessageRequest, tx: DbOrTx | undefined): Promise<{ req: SendMessageRequest } | { block: string }>;
 }
 
 export function gatewayRoutingPublisher(
@@ -32,7 +37,16 @@ export function gatewayRoutingPublisher(
   return {
     async publish(queue, name, data, opts) {
       if (queue === GATEWAY_QUEUES.send) {
-        const req = sendMessageRequestSchema.parse(data);
+        let req = sendMessageRequestSchema.parse(data);
+        if (on.recheck) {
+          const checked = await on.recheck(req, opts?.tx);
+          if ('block' in checked) {
+            // Stale snapshot: the lead opted out, a human took over or the tenant was suspended.
+            await on.blocked(req, checked.block, opts?.tx);
+            return { jobId: opts?.jobId ?? req.crmMessageId };
+          }
+          req = checked.req;
+        }
         const r = await gateway.sendMessage(req);
         if (r.ok) return { jobId: r.jobId };
         if (TEMPORARY_REJECTIONS.includes(r.reason)) {
