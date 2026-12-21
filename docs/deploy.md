@@ -30,7 +30,9 @@ Internet ──443──> Caddy ──> web (Next.js, IABIO-FRONT)
 - Registros `A` de `APP_DOMAIN` (front) e `API_DOMAIN` (API) apontando para o IP fixo.
 - O **Caddy** (`infra/Caddyfile`) emite e renova os certificados Let's Encrypt sozinho (portas 80/443
   abertas e DNS propagado antes do primeiro `up`). HTTP redireciona para HTTPS, e HTTP/3 fica ligado.
-- O Caddy devolve 404 para `/internal/*`, que só a rede Docker usa (gateway e worker). Webhooks
+- O Caddy devolve 404 para `/internal/*`, que só a rede Docker usa (gateway e worker). Além disso, a
+  API só aceita `/internal` vindo da rede `internal` do compose (`INTERNAL_ALLOWED_CIDRS=172.30.10.0/24`),
+  com token/HMAC. O Caddy e o web ficam só na rede `edge`. Webhooks
   públicos (Meta, Google) ficam em `/webhooks/*`.
 - O gateway não tem domínio público. A Cloud API da Meta (`WHATSAPP_PROVIDER=cloud`) é só para teste:
   se precisar dela, exponha `/webhook` por um subdomínio próprio e temporário.

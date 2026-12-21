@@ -14,6 +14,7 @@ x-app: &app
 
 services:
   redis:
+    networks: [internal]
     image: redis:7.4-alpine
     restart: unless-stopped
     # BullMQ needs noeviction; AOF so queued jobs survive a restart.
@@ -27,6 +28,7 @@ services:
 
   # One-shot: applies the Drizzle migrations to Supabase before the API starts.
   migrate:
+    networks: [internal]
     <<: *app
     image: iabio-api:${IMAGE_TAG:-latest}
     build: { context: .., dockerfile: apps/api/Dockerfile }
@@ -34,6 +36,7 @@ services:
     restart: "no"
 
   api:
+    networks: [internal, edge]
     <<: *app
     image: iabio-api:${IMAGE_TAG:-latest}
     environment:
@@ -52,6 +55,7 @@ services:
       retries: 3
 
   agent-worker:
+    networks: [internal]
     <<: *app
     image: iabio-agent-worker:${IMAGE_TAG:-latest}
     build: { context: .., dockerfile: apps/agent-worker/Dockerfile }
@@ -62,6 +66,7 @@ services:
       api: { condition: service_healthy }
 
   web:
+    networks: [edge]
     image: ${WEB_IMAGE:-iabio-web:latest}
     restart: unless-stopped
     depends_on:
@@ -76,6 +81,7 @@ services:
   # WhatsApp gateway (repo api-wpp): private, only the API talks to it. Own database
   # (GATEWAY database URL in infra/gateway.env); runs its migrations on start.
   gateway:
+    networks: [internal]
     image: ${GATEWAY_IMAGE:-iabio-gateway:latest}
     restart: unless-stopped
     env_file: ./gateway.env
@@ -93,6 +99,7 @@ services:
 
   # HTTPS (Let's Encrypt, automatic) in front of web and api.
   caddy:
+    networks: [edge]
     image: caddy:2.10-alpine
     restart: unless-stopped
     ports: ["80:80", "443:443", "443:443/udp"]
@@ -105,6 +112,16 @@ services:
       - caddy-data:/data
       - caddy-config:/config
     depends_on: [web, api]
+
+# Fixed subnets: INTERNAL_ALLOWED_CIDRS lists only `internal`, so /internal on the API
+# never accepts requests coming through Caddy (which sits on `edge` only).
+networks:
+  internal:
+    ipam:
+      config: [{ subnet: 172.30.10.0/24 }]
+  edge:
+    ipam:
+      config: [{ subnet: 172.30.20.0/24 }]
 
 volumes:
   redis-data:
