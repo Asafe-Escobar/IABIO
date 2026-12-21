@@ -254,8 +254,15 @@ export const authRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; keys: Encrypti
       },
     },
     async (req, reply) => {
-      const hit = await requestPasswordReset(mailCtx(), req.body.email);
-      if (hit) await audit(ctx.db, { tenantId: hit.tenantId, userId: hit.userId, action: 'user.password_reset_request', targetType: 'user', targetId: hit.userId, ip: req.ip });
+      // Everything (lookup, token, audit, e-mail) after the answer: the response time is the same
+      // whether the account exists or not.
+      const { email } = req.body;
+      const ip = req.ip;
+      setImmediate(() => {
+        requestPasswordReset(mailCtx(), email)
+          .then((hit) => (hit ? audit(ctx.db, { tenantId: hit.tenantId, userId: hit.userId, action: 'user.password_reset_request', targetType: 'user', targetId: hit.userId, ip }) : undefined))
+          .catch((err: unknown) => req.log.error({ err: String(err) }, 'password reset request failed'));
+      });
       return reply.status(202).send({ status: 'sent' as const });
     },
   );

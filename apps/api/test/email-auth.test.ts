@@ -15,6 +15,10 @@ const get = (url: string, headers: Record<string, string> = {}) => env.app.injec
 const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
 const linkToken = (text: string, path: string) => new RegExp(`${path}\\?token=([\\w-]+)`).exec(text)![1]!;
 const login = (email: string, password: string) => post('/v1/auth/login', { email, password });
+async function mailArrives(count: number) {
+  for (let i = 0; i < 100 && env.mailer.sent.length < count; i++) await new Promise((r) => setTimeout(r, 20));
+  expect(env.mailer.sent.length).toBe(count);
+}
 
 async function invited(role: 'agent' | 'manager' | 'admin', email: string) {
   const res = await post('/v1/users', { name: 'Convidado', email, role: role === 'admin' ? 'manager' : role }, env.admin.auth);
@@ -63,11 +67,12 @@ describe('forgot / reset password', () => {
     const unknown = await post('/v1/auth/password/forgot', { email: 'ninguem@clinic.test' });
     expect(unknown.statusCode).toBe(202);
     expect(unknown.json()).toEqual({ status: 'sent' });
+    await new Promise((r) => setTimeout(r, 200));
     expect(env.mailer.sent.length).toBe(before);
 
     const known = await post('/v1/auth/password/forgot', { email: 'RESET@clinic.test' });
     expect(known.json()).toEqual(unknown.json());
-    await new Promise((r) => setTimeout(r, 10)); // the e-mail goes out in the background
+    await mailArrives(before + 1); // everything happens in the background
     const token = linkToken(env.mailer.sent.at(-1)!.text, '/reset-password');
 
     expect((await post('/v1/auth/password/reset', { token, newPassword: 'curta' })).json().error).toMatchObject({ code: 'UNPROCESSABLE', details: expect.any(Array) });
@@ -86,8 +91,9 @@ describe('forgot / reset password', () => {
 
   it('an expired link is refused', async () => {
     const u = await invited('agent', 'expira@clinic.test');
+    const n = env.mailer.sent.length;
     await post('/v1/auth/password/forgot', { email: u.email });
-    await new Promise((r) => setTimeout(r, 10));
+    await mailArrives(n + 1);
     const token = linkToken(env.mailer.sent.at(-1)!.text, '/reset-password');
     await env.db.update(authTokens).set({ createdAt: new Date(Date.now() - 3_600_000), expiresAt: new Date(Date.now() - 60_000) }).where(eq(authTokens.userId, u.id));
     expect((await post('/v1/auth/password/reset', { token, newPassword: 'Senha-Nova-Expira-1!' })).json().error.code).toBe('TOKEN_INVALID');
