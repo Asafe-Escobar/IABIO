@@ -16,6 +16,7 @@ import { parseAgentProfile } from './profile.js';
 import { getPrompts, selectPromptVersion } from './prompts/index.js';
 import { reviewDraft } from './reviewer.js';
 import { buildMcpParts, type McpServerSetting } from './settings.js';
+import { clinicalHandoffSummary, detectClinicalSignal, URGENT_REPLIES } from './clinical.js';
 import { executeTool, type ToolState } from './tools.js';
 
 /** AGENTS.md 7.1: at most 8 tool calls per turn. */
@@ -187,6 +188,21 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
         summary: `Limite de ${MAX_AI_TURNS} turnos da IA atingido.${ctx.conversation.summary ? ` Resumo: ${ctx.conversation.summary}` : ''}`,
       },
       reviewerVerdict: 'skipped',
+      attempts: 0,
+    });
+  }
+
+  // Clinical safety before any model call: urgency and clinical questions go to a human now,
+  // with fixed messages, regardless of the tenant's handoff switches.
+  const leadNow = latestLeadBurst(ctx.messages).map((m) => messageText(m)).filter(Boolean).join('\n');
+  const signal = detectClinicalSignal(leadNow, { clinic: profile.segment === 'clinic' });
+  if (signal) {
+    return result({
+      status: 'handoff',
+      replies: [...URGENT_REPLIES[signal.kind]],
+      handoff: { reason: 'complaint_or_sensitive', summary: clinicalHandoffSummary(signal, leadNow) },
+      reviewerVerdict: 'skipped',
+      skipReason: `clinical_${signal.kind}`,
       attempts: 0,
     });
   }

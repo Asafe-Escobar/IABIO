@@ -4,6 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import * as v1 from './v1.js';
+import * as v2 from './v2.js';
 
 export interface PromptSet {
   VERSION: string;
@@ -14,10 +15,11 @@ export interface PromptSet {
   SUMMARIZER_SYSTEM: string;
 }
 
-export const PROMPTS: Record<string, PromptSet> = { v1 };
-export const STABLE_PROMPT_VERSION = 'v1';
+export const PROMPTS: Record<string, PromptSet> = { v1, v2 };
+/** v2 adds clinical safety: not rolled out gradually, safety applies to every conversation. */
+export const STABLE_PROMPT_VERSION = 'v2';
 /** Version under rollout; equal to the stable one when nothing is being tested. */
-export const CANDIDATE_PROMPT_VERSION = 'v1';
+export const CANDIDATE_PROMPT_VERSION = 'v2';
 
 /**
  * Picks the prompt version for a conversation: deterministic per conversation (a conversation never

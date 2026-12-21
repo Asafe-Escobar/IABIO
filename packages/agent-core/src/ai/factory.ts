@@ -5,7 +5,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import type { Embedder } from '../embedder.js';
-import { modelSettingsFrom, resolveProvider, type AgentSettings, type AiProviderName } from '../settings.js';
+import { isPricedModel } from '../models.js';
+import { agentSettingsSchema, modelSettingsFrom, resolveProvider, type AgentSettings, type AiProviderName } from '../settings.js';
 import type { AgentModelSettings } from '../turn.js';
 import { EMBEDDING_DIMENSIONS, OPENAI_EMBEDDING_MODEL } from './constants.js';
 import { OpenAIEmbedder, OpenAIProvider } from './openai.js';
@@ -38,13 +39,23 @@ export function resolveAi(s: AgentSettings, env: AiEnv = {}): ResolvedAi {
   const own = cfg.keySource === 'own' ? (cfg.apiKey ?? null) : null;
   if (cfg.keySource === 'own' && !own) throw new Error(`tenant uses its own ${provider} key but none is configured`);
   const apiKey = own ?? (provider === 'openai' ? (env.platformOpenAIKey ?? null) : null);
-  const baseUrl = cfg.baseUrl || null;
+  // A custom endpoint only with the tenant's own key: the platform key must never be sent to a
+  // host the tenant chose (nor the SDK's env key, read when apiKey is null).
+  const baseUrl = own ? cfg.baseUrl || null : null;
   const embeddingKey = (s.openai.keySource === 'own' ? s.openai.apiKey : null) ?? env.platformOpenAIKey ?? null;
-  return { provider, apiKey, baseUrl, embeddingKey, modelSettings: modelSettingsFrom(s, provider) };
+  const modelSettings = modelSettingsFrom(s, provider);
+  if (!own) {
+    // Platform key: only priced models (the spend cap must hold); anything else falls back to the defaults.
+    const defaults = modelSettingsFrom(agentSettingsSchema.parse({ aiEnabled: true }), provider);
+    if (modelSettings.turnModel && !isPricedModel(modelSettings.turnModel)) modelSettings.turnModel = defaults.turnModel!;
+    if (modelSettings.fastModel && !isPricedModel(modelSettings.fastModel)) modelSettings.fastModel = defaults.fastModel!;
+  }
+  return { provider, apiKey, baseUrl, embeddingKey, modelSettings };
 }
 
 /** Builds the provider client for any OpenAI- or Anthropic-compatible endpoint (`baseUrl`). */
 export function createAiProvider(provider: AiProviderName, apiKey: string | null, baseUrl: string | null = null): AiProvider {
+  if (baseUrl && !apiKey) throw new Error('a custom AI endpoint requires the tenant own key');
   const base = baseUrl ? { baseURL: baseUrl } : {};
   return provider === 'openai'
     ? new OpenAIProvider(new OpenAI({ ...(apiKey ? { apiKey } : {}), ...base }))

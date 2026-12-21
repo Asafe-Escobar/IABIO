@@ -204,6 +204,11 @@ export interface AgentApi {
   recordAgentRun(run: AgentRunRecord): Promise<{ id: string }>;
   upsertMemories(tenantId: string, contactId: string, memories: MemoryFact[]): Promise<void>;
   updateSummary(tenantId: string, conversationId: string, summary: string, summarizedUntilMessageId: string): Promise<void>;
+  /**
+   * Transcribes an inbound audio message with the tenant's transcription connector (Whisper or
+   * Deepgram, in the API) and stores it. Idempotent; null when it cannot be transcribed.
+   */
+  transcribeMessage?(tenantId: string, messageId: string): Promise<string | null>;
   /** Tenant AI settings (validated with `agentSettingsSchema`). */
   getAgentSettings(tenantId: string): Promise<unknown>;
   getOnboardingSubmission(tenantId: string, submissionId: string): Promise<OnboardingSubmission>;
