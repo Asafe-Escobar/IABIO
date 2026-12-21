@@ -52,6 +52,8 @@ export const userDto = z
     active: z.boolean(),
     /** First access / password reset: only /auth/me and /auth/password work until changed. */
     mustChangePassword: z.boolean(),
+    /** Invited by e-mail and not accepted yet (cannot log in until then). */
+    invitationPending: z.boolean(),
     lastLoginAt: z.date().nullable(),
     createdAt: z.date(),
   })

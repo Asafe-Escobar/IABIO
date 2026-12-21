@@ -38,3 +38,7 @@ export function passwordProblems(password: string): string[] {
 }
 
 export const isStrongPassword = (password: string): boolean => passwordProblems(password).length === 0;
+
+/** Single-use e-mail links (table auth_tokens). */
+export const AUTH_TOKEN_KINDS = ['password_reset', 'invite'] as const;
+export type AuthTokenKind = (typeof AUTH_TOKEN_KINDS)[number];

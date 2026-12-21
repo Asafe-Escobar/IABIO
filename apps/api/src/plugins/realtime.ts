@@ -3,7 +3,7 @@ import { Server, type Socket } from 'socket.io';
 import type { ZodType } from 'zod';
 import { z } from 'zod';
 import { contactDto, conversationDto, handoffDto, instanceUpdatedDto, messageDto, messageView, opportunityDto, qualificationDto } from '../schemas.js';
-import { claimsToUser, type AuthUser } from './auth.js';
+import { claimsToUser, sessionRevoked, type AuthUser } from './auth.js';
 
 /**
  * Events pushed to the panel over Socket.IO. Rooms: `tenant:<id>` (everyone in the tenant)
@@ -94,7 +94,7 @@ export const realtimePlugin = fp<{ corsOrigins: string[] }>(
       } catch {
         return next(new Error('UNAVAILABLE'));
       }
-      if (!user || user === 'suspended') return next(new Error('UNAUTHORIZED'));
+      if (!user || user === 'suspended' || sessionRevoked(fromToken, user)) return next(new Error('UNAUTHORIZED'));
       socket.data.user = user;
       socket.data.expiresAt = typeof claims.exp === 'number' ? claims.exp * 1000 : undefined;
       next();

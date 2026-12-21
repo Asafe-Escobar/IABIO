@@ -48,3 +48,5 @@ export type PlatformAdmin = InferSelectModel<typeof t.platformAdmins>;
 export type NewPlatformAdmin = InferInsertModel<typeof t.platformAdmins>;
 export type AuditLogEntry = InferSelectModel<typeof t.auditLog>;
 export type NewAuditLogEntry = InferInsertModel<typeof t.auditLog>;
+export type AuthToken = InferSelectModel<typeof t.authTokens>;
+export type NewAuthToken = InferInsertModel<typeof t.authTokens>;

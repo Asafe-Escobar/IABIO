@@ -84,6 +84,7 @@ import {
   attributionSourceEnum,
   brainEntrySourceEnum,
   agentStyleStatusEnum,
+  authTokenKindEnum,
   tenantStatusEnum,
   brainEntryStatusEnum,
   brainEntryTypeEnum,
@@ -174,6 +175,15 @@ export const users = pgTable('users', {
    */
   platformAdminId: uuid('platform_admin_id').references((): AnyPgColumn => platformAdmins.id),
   lastLoginAt: tstz('last_login_at'),
+  /** JWTs issued before this are refused (password reset, 2FA disabled): kills old sessions. */
+  sessionsValidAfter: tstz('sessions_valid_after'),
+  /** Invited and not accepted yet (cannot log in until the invite link is used). */
+  invitationPending: boolean('invitation_pending').notNull().default(false),
+  /** TOTP (optional for users): secret AES-GCM encrypted by the API, null until enrolled. */
+  totpSecret: text('totp_secret'),
+  totpEnabledAt: tstz('totp_enabled_at'),
+  /** Last accepted TOTP time step (unix / 30): a code is never accepted twice. */
+  totpLastStep: integer('totp_last_step'),
   /** Clinical director: a doctor who may read every doctor's records in the institution. */
   clinicalDirector: boolean('clinical_director').notNull().default(false),
   /** For role `patient`: the contact (the person) this portal login belongs to. */
@@ -187,6 +197,7 @@ export const users = pgTable('users', {
   index('users_tenant_patient_idx').on(t.tenantId, t.patientContactId),
   uniqueIndex('users_email_key').on(t.email),
   check('users_email_lowercase', sql`${t.email} = lower(${t.email})`),
+  check('users_totp_enabled_has_secret', sql`${t.totpEnabledAt} is null or ${t.totpSecret} is not null`),
   index('users_tenant_role_idx').on(t.tenantId, t.role, t.online),
 ]).enableRLS();
 
@@ -1835,4 +1846,32 @@ export const preConsultSummaries = pgTable('pre_consult_summaries', {
     foreignColumns: [users.tenantId, users.id],
   }),
   index('pre_consult_summaries_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.createdAt),
+]).enableRLS();
+
+// ---------------------------------------------------------------------------
+// e-mail auth: password reset and invite links
+// ---------------------------------------------------------------------------
+/**
+ * Single-use links (password reset, invite). Only the SHA-256 hex of the token
+ * is stored; the API checks expiry and sets `used_at` when it is consumed.
+ */
+export const authTokens = pgTable('auth_tokens', {
+  id: id(),
+  tenantId: tenantId(),
+  userId: uuid('user_id').notNull(),
+  kind: authTokenKindEnum('kind').notNull(),
+  tokenHash: text('token_hash').notNull(),
+  expiresAt: tstz('expires_at').notNull(),
+  usedAt: tstz('used_at'),
+  ...timestamps(),
+}, (t) => [
+  uniqueIndex('auth_tokens_token_hash_key').on(t.tokenHash),
+  foreignKey({
+    name: 'auth_tokens_user_fk',
+    columns: [t.tenantId, t.userId],
+    foreignColumns: [users.tenantId, users.id],
+  }).onDelete('cascade'),
+  index('auth_tokens_user_kind_idx').on(t.userId, t.kind),
+  check('auth_tokens_token_hash_sha256', sql`${t.tokenHash} ~ '^[0-9a-f]{64}$'`),
+  check('auth_tokens_expires_after_created', sql`${t.expiresAt} > ${t.createdAt}`),
 ]).enableRLS();

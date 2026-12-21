@@ -2,7 +2,8 @@ import { verify } from 'argon2';
 import { and, asc, contacts, eq, hashPassword, isNull, professionalRegistrations, sql, tenants, users, type User } from '@crm/db';
 import type { ClinicalSpecialty, UserRole } from '@crm/shared';
 import { AppError, conflict, notFound, unauthorized } from '../errors.js';
-import { assertStrongPassword, temporaryPassword } from './passwords.js';
+import { assertStrongPassword } from './passwords.js';
+import { unusablePasswordHash } from './account.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
 import type { ServiceCtx } from './context.js';
 
@@ -31,7 +32,7 @@ export async function authenticateUser(ctx: Pick<ServiceCtx, 'db'>, email: strin
   } catch {
     ok = false;
   }
-  if (!user || !ok || !user.active || user.platformAdminId) throw unauthorized('E-mail ou senha inválidos');
+  if (!user || !ok || !user.active || user.platformAdminId || user.invitationPending) throw unauthorized('E-mail ou senha inválidos');
   const [tenant] = await ctx.db.select({ status: tenants.status }).from(tenants).where(eq(tenants.id, user.tenantId));
   if (tenant?.status !== 'active') throw new AppError('TENANT_SUSPENDED', 'Instituição suspensa');
   await ctx.db
@@ -75,16 +76,14 @@ export async function listUsers(ctx: Pick<ServiceCtx, 'db'>, tenantId: string): 
 export async function createUser(
   ctx: Pick<ServiceCtx, 'db'>,
   tenantId: string,
-  input: { name: string; email: string; password?: string | undefined; role: UserRole; clinicalDirector?: boolean | undefined; patientContactId?: string | undefined; clinicalSpecialty?: ClinicalSpecialty | undefined },
-): Promise<User & { temporaryPassword?: string }> {
+  input: { name: string; email: string; role: UserRole; clinicalDirector?: boolean | undefined; patientContactId?: string | undefined; clinicalSpecialty?: ClinicalSpecialty | undefined },
+): Promise<User> {
   if (input.role === 'patient' && !input.patientContactId) throw new AppError('UNPROCESSABLE', 'Usuário do portal do paciente precisa de patientContactId');
   if (input.patientContactId) {
     const [contact] = await ctx.db.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, input.patientContactId)));
     if (!contact) throw notFound('Contato do paciente');
   }
-  // Always a temporary password: the user must change it on first access.
-  if (input.password !== undefined) assertStrongPassword(input.password, input.email, 'password');
-  const password = input.password ?? temporaryPassword();
+  // Invite: the user sets its own password from the e-mail link (sendInvite); until then no login.
   try {
     const [row] = await ctx.db
       .insert(users)
@@ -92,16 +91,17 @@ export async function createUser(
         tenantId,
         name: input.name.trim(),
         email: input.email.trim().toLowerCase(),
-        passwordHash: await hashPassword(password),
+        passwordHash: await unusablePasswordHash(),
+        invitationPending: true,
         role: input.role,
         clinicalDirector: input.role === 'doctor' && input.clinicalDirector === true,
         clinicalSpecialty: input.role === 'doctor' ? (input.clinicalSpecialty ?? 'physician') : null,
         patientContactId: input.role === 'patient' ? (input.patientContactId ?? null) : null,
-        mustChangePassword: true,
+        mustChangePassword: false,
       })
       .returning();
     if (!row) throw new Error('user insert failed');
-    return input.password === undefined ? { ...row, temporaryPassword: password } : row;
+    return row;
   } catch (err) {
     if (pgErrorCode(err) === PG.uniqueViolation) throw conflict('E-mail já cadastrado');
     throw err;

@@ -93,7 +93,7 @@ describe('auth guards', () => {
   it('exposes the tenant from the token', async () => {
     const res = await app.inject({ url: '/t/agent', headers: { authorization: `Bearer ${tokenFor('agent')}` } });
     expect(res.statusCode).toBe(200);
-    expect(res.json().user).toEqual({ id: USER, tenantId: TENANT, role: 'agent' });
+    expect(res.json().user).toEqual({ id: USER, tenantId: TENANT, role: 'agent', issuedAt: expect.any(Number) });
   });
   it('RBAC: agent/manager get 403 on admin route, admin passes', async () => {
     for (const role of ['agent', 'manager'] as const) {

@@ -62,7 +62,11 @@ describe('loadConfig', () => {
 
   it('requires strong secrets in production', () => {
     expect(() => loadConfig({ ...base, NODE_ENV: 'production' })).toThrow(/JWT_SECRET/);
-    expect(() => loadConfig({ ...base, NODE_ENV: 'production', JWT_SECRET: strong, INTERNAL_API_TOKEN: strong })).not.toThrow();
+    const prod = { ...base, NODE_ENV: 'production', JWT_SECRET: strong, INTERNAL_API_TOKEN: strong };
+    // production mail: resend (or smtp) with its credential, never the log provider
+    expect(() => loadConfig(prod)).toThrow(/MAIL_PROVIDER/);
+    expect(() => loadConfig({ ...prod, MAIL_PROVIDER: 'resend' })).toThrow(/RESEND_API_KEY/);
+    expect(() => loadConfig({ ...prod, MAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_x' })).not.toThrow();
   });
 
   it('parses META_PAGE_TENANTS', () => {

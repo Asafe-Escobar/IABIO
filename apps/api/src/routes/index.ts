@@ -52,9 +52,10 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
 
   await app.register(
     async (v1) => {
-      await v1.register(authRoutes, { ctx, keys: connectors.keys });
-      await v1.register(platformRoutes, { ctx });
-      await v1.register(userRoutes, { ctx });
+      const appUrl = deps.config.APP_URL;
+      await v1.register(authRoutes, { ctx, keys: connectors.keys, appUrl });
+      await v1.register(platformRoutes, { ctx, appUrl });
+      await v1.register(userRoutes, { ctx, appUrl });
       await v1.register(contactRoutes, { ctx });
       await v1.register(opportunityRoutes, { ctx });
       await v1.register(conversationRoutes, { ctx, playground });
