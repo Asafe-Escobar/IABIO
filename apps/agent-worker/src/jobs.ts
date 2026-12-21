@@ -3,8 +3,29 @@
  *  - inbound-messages / message.received -> schedule a debounced agent turn
  *  - agent-turns / agent.turn            -> processTurn (one at a time per conversation)
  *  - memory / memory.extract             -> processMemory
+ *  - agent-outreach / followup.send      -> processFollowup (stalled lead, abandoned scheduling)
+ *  - agent-outreach / reminders.scan     -> processReminders (every 5 min, 24h and 2h before)
  */
-import { canRunAgent, disabledHandoffReasons, processLearning, processMemory, processOnboarding, processTurn, type AgentApi, type LearningApi } from '@crm/agent-core';
+import {
+  canRunAgent,
+  createCalendar,
+  DEFAULT_MODEL_SETTINGS,
+  disabledHandoffReasons,
+  FOLLOWUP_DELAYS_MS,
+  planFollowup,
+  processFollowup,
+  processLearning,
+  processMemory,
+  processOnboarding,
+  processReminders,
+  processTurn,
+  type AgentApi,
+  type FollowupApi,
+  type FollowupJob,
+  type LearningApi,
+  type ReminderApi,
+  type Tracer,
+} from '@crm/agent-core';
 import {
   EVENTS,
   INBOUND_DEBOUNCE_MS,
@@ -54,8 +75,25 @@ export class ConversationBusyError extends Error {
   }
 }
 
+/** Worker-owned queue for proactive messages (follow-ups and reminders). */
+export const OUTREACH_QUEUE = 'agent-outreach';
+export const FOLLOWUP_JOB = 'followup.send';
+export const REMINDERS_SCAN_JOB = 'reminders.scan';
+export const REMINDERS_SCAN_EVERY_MS = 5 * 60_000;
+
+const followupJobSchema = z.object({
+  tenantId: z.uuid(),
+  conversationId: z.uuid(),
+  opportunityId: z.uuid(),
+  afterMessageId: z.string().min(1),
+  attemptNumber: z.union([z.literal(1), z.literal(2)]),
+  reason: z.enum(['stalled', 'abandoned_scheduling']),
+});
+
 export interface JobDeps {
-  api: AgentApi & LearningApi & { listLearningTenants(): Promise<LearningTenant[]> };
+  api: AgentApi & LearningApi & FollowupApi & ReminderApi & { listLearningTenants(): Promise<LearningTenant[]> };
+  /** Langfuse (optional, env). */
+  tracer?: Tracer;
   /** Per-tenant client, embedder, models and AI switch (tenant connectors). */
   runtimes: TenantRuntimes;
   scheduler: Scheduler;
@@ -105,6 +143,8 @@ export async function handleAgentTurn(deps: JobDeps, data: unknown) {
         mcpServers: runtime.settings.mcpServers,
         disabledHandoffs: disabledHandoffReasons(runtime.settings),
         ...(deps.now ? { now: deps.now } : {}),
+        ...(deps.tracer ? { tracer: deps.tracer } : {}),
+        ...((s) => (s ? { scheduling: s } : {}))(createCalendar(runtime.settings, deps.api, job.tenantId)),
       },
       job,
     );
@@ -126,6 +166,18 @@ export async function handleAgentTurn(deps: JobDeps, data: unknown) {
       await deps.scheduler.schedule(QUEUES.memory, EVENTS.memoryExtract, event, {
         jobId: memoryExtractJobId(job.tenantId, out.memory.upToMessageId),
       });
+    }
+    const lastMessageId = out.messageIds?.at(-1);
+    if (runtime.settings.followups?.enabled && lastMessageId && out.opportunityId) {
+      const plan = planFollowup({
+        tenantId: job.tenantId,
+        conversationId: job.conversationId,
+        opportunityId: out.opportunityId,
+        lastMessageId,
+        status: out.status,
+        ...(out.scheduling ? { scheduling: out.scheduling } : {}),
+      });
+      if (plan) await scheduleFollowup(deps, plan.job, plan.delayMs);
     }
     return out;
   } finally {
@@ -218,5 +270,38 @@ export async function handleLearningMine(deps: JobDeps, data: unknown) {
     { tenantId: event.tenantId, day: event.day, learning: tenant?.learning },
   );
   deps.log.info({ tenantId: event.tenantId, day: event.day, ...out }, 'learning mined');
+  return out;
+}
+
+const followupJobId = (j: FollowupJob, suffix = '') => safeJobId('followup', j.conversationId, j.afterMessageId, String(j.attemptNumber)) + suffix;
+
+async function scheduleFollowup(deps: JobDeps, job: FollowupJob, delayMs: number, suffix = '') {
+  await deps.scheduler.schedule(OUTREACH_QUEUE, FOLLOWUP_JOB, job, { jobId: followupJobId(job, suffix), delayMs });
+}
+
+/** A planned follow-up is due: re-check everything (the lead may have answered), then send through the API. */
+export async function handleFollowup(deps: JobDeps, data: unknown) {
+  const job = followupJobSchema.parse(data) as FollowupJob;
+  const runtime = await deps.runtimes.get(job.tenantId);
+  if (!canRunAgent(runtime.settings).ok || !runtime.settings.followups?.enabled) return { status: 'skipped' as const, reason: 'followups_off' };
+  const now = deps.now?.() ?? new Date();
+  const out = await processFollowup(
+    { client: runtime.client, api: deps.api, fastModel: runtime.modelSettings.fastModel ?? DEFAULT_MODEL_SETTINGS.fastModel, now: () => now },
+    job,
+  );
+  if (out.status === 'reschedule') {
+    await scheduleFollowup(deps, job, Math.max(0, out.at.getTime() - now.getTime()), `__r${out.at.getTime()}`);
+  } else if (out.status === 'sent' && out.next) {
+    await scheduleFollowup(deps, out.next, FOLLOWUP_DELAYS_MS[out.next.reason][2]);
+  }
+  deps.log.info({ tenantId: job.tenantId, conversationId: job.conversationId, attempt: job.attemptNumber, status: out.status, reason: 'reason' in out ? out.reason : undefined }, 'follow-up');
+  return out;
+}
+
+/** Every 5 min: reminders whose time (24h or 2h before) fell in the last window; dedupe makes overlap safe. */
+export async function handleRemindersScan(deps: JobDeps) {
+  const now = deps.now?.() ?? new Date();
+  const out = await processReminders(deps.api, new Date(now.getTime() - 2 * REMINDERS_SCAN_EVERY_MS), now);
+  if (out.sent || out.failed) deps.log.info(out, 'reminders sent');
   return out;
 }
