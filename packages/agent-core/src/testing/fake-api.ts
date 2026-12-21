@@ -1,4 +1,6 @@
 /** In-memory `AgentApi` for tests: records every call, mimics the /internal semantics (409, dedupe). */
+import { SlotTakenError } from '../scheduling/calendar.js';
+import { FollowupRefusedError, type DueReminder, type FollowupContext } from '../outreach.js';
 import {
   ConversationNotWithAiError,
   conversationContextSchema,
@@ -155,6 +157,65 @@ export class FakeAgentApi implements AgentApi {
   }
   async updateSummary(_t: string, _c: string, summary: string, untilId: string) {
     this.summaries.push({ summary, untilId });
+  }
+
+  /** Google token (set in a test to simulate a connected or disconnected calendar). */
+  calendarToken?: (tenantId: string) => Promise<{ accessToken: string; calendarId: string } | null>;
+  /** In-memory CRM agenda (calendarBusy/createAppointment/updateAppointment). */
+  readonly agenda: { id: string; start: string; durationMinutes: number; status: string; contactId: string; externalEventId?: string }[] = [];
+  async calendarBusy(_t: string, from: Date, to: Date) {
+    return this.agenda
+      .filter((a) => a.status === 'scheduled' || a.status === 'confirmed')
+      .map((a) => ({ start: new Date(a.start), end: new Date(new Date(a.start).getTime() + a.durationMinutes * 60_000) }))
+      .filter((b) => b.start < to && b.end > from);
+  }
+  async createAppointment(_t: string, input: { contactId: string; start: string; durationMinutes: number; externalEventId?: string }) {
+    const s = new Date(input.start).getTime();
+    const clash = (await this.calendarBusy(_t, new Date(s), new Date(s + input.durationMinutes * 60_000))).length > 0;
+    if (clash) throw new SlotTakenError();
+    const id = `appt_${this.agenda.length + 1}`;
+    this.agenda.push({ id, status: 'scheduled', ...input });
+    return { id };
+  }
+  async updateAppointment(_t: string, id: string, input: { start?: string; status?: 'confirmed' | 'cancelled'; externalEventId?: string }) {
+    const a = this.agenda.find((x) => x.id === id);
+    if (!a) throw new Error('404');
+    Object.assign(a, input);
+    return { id, start: a.start, status: a.status };
+  }
+
+  /** Follow-ups: the policy context the API would return, and what was created. */
+  followupCtx: FollowupContext = {
+    optedOut: false,
+    followupsPaused: false,
+    conversationStatus: 'ai',
+    leadInboundCount: 1,
+    otherFollowupTimes: [],
+    stage: 'AI_ENGAGED',
+    timezone: 'America/Sao_Paulo',
+    lastMessage: null,
+    upcomingAppointment: false,
+  };
+  readonly followups: { attemptNumber: number; text: string; dedupeKey: string; reason: string }[] = [];
+  followupRefusal: string | null = null;
+  async followupContext() {
+    return this.followupCtx;
+  }
+  async createFollowup(_t: string, input: { attemptNumber: 1 | 2; text: string; dedupeKey: string; reason: string }) {
+    if (this.followupRefusal) throw new FollowupRefusedError(this.followupRefusal);
+    this.followups.push(input);
+    return { id: `fu_${this.followups.length}`, messageId: `fu_msg_${this.followups.length}` };
+  }
+  /** Reminders due (as the API would select them) and what was sent. */
+  reminders: DueReminder[] = [];
+  readonly remindersSent: { conversationId: string; messages: string[]; dedupeKey: string }[] = [];
+  async dueReminders() {
+    return this.reminders;
+  }
+  async sendReminder(_t: string, conversationId: string, input: { messages: string[]; dedupeKey: string }) {
+    const dup = this.remindersSent.some((r) => r.dedupeKey === input.dedupeKey);
+    if (!dup) this.remindersSent.push({ conversationId, ...input });
+    return { created: !dup };
   }
 
   /** messageId -> transcription returned by transcribeMessage. */

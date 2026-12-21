@@ -4,6 +4,9 @@
  *   message (192/SAMU or pronto-socorro; CVV 188 for self-harm). No model call.
  * - Clinical questions (what do I have, can I take X, is it normal) in a clinic -> immediate
  *   handoff to the team with a fixed message. The AI never diagnoses nor prescribes.
+ * - A signal with an absence stated right before it ("não tenho", "sem"), or only medical history
+ *   ("ano passado", "há 5 anos") without anything happening now, does
+ *   not count as an emergency (self-harm signals always count).
  * - Any draft with diagnosis or prescription is rejected (deterministic check + reviewer).
  * These ignore the tenant's handoff switches: safety is not configurable.
  */
@@ -74,6 +77,7 @@ const CLINICAL_QUESTION = word(
     '[eé] grave',
     '(?:t[aá]|est[aá]) infeccionad\\p{L}*',
     'preciso (?:de )?(?:antibi[oó]tico|rem[eé]dio)',
+    '(?:posso|pode|podemos|poderia) fazer (?:o|a|esse|essa|um|uma) (?:procedimento|tratamento|cirurgia|exame|clareamento|implante|aplica[cç][aã]o)',
   ].join('|'),
 );
 
@@ -93,13 +97,45 @@ const DIAGNOSIS = word(
   ].join('|'),
 );
 
+const EMERGENCY_ALL = new RegExp(EMERGENCY.source, 'giu');
+/** Absence stated right before the signal ("não tenho dor no peito", "sem falta de ar"); a bare "não" a few words before is not negation ("não aguento essa dor no peito"). */
+const NEGATED_TAIL = /(?<!\p{L})(?:n[aã]o (?:tenho|sinto|estou com|est[aá] com|t[oô] com|t[aá] com|tive)|sem|nem)\s+(?:nenhuma?\s+)?$/iu;
+/** Medical history markers only ("ano passado", "há 5 anos", "histórico"); never "tive" alone nor "há 10 minutos". */
+const PAST = /(?<!\p{L})(?:ano passado|anos? atr[aá]s|meses atr[aá]s|h[aá] \d+ (?:anos?|meses)|faz \d+ (?:anos?|meses)|hist[oó]rico|no passado|antigamente|quando (?:eu )?era)(?!\p{L})/iu;
+/** Something happening now overrides a past marker ("tive dor no peito ontem e voltou agora"). */
+const PRESENT = /(?<!\p{L})(?:agora|hoje|neste momento|de novo|novamente|voltou|voltando|est[aá]|estou|t[oô]|t[aá]|ainda|desde|come[cç]ou)(?!\p{L})/iu;
+const CLAUSE_BREAK = /[.!?;,\n]|(?<!\p{L})(?:mas|por[eé]m|s[oó] que)(?!\p{L})/iu;
+
+function clauseAround(text: string, start: number, end: number): { before: string; clause: string } {
+  let a = start;
+  while (a > 0 && !CLAUSE_BREAK.test(text[a - 1]!)) a--;
+  // word breaks ("mas") are handled by cutting the prefix at the last one
+  const prefix = text.slice(a, start);
+  const words = prefix.split(/(?<!\p{L})(?:mas|por[eé]m|s[oó] que)(?!\p{L})/iu);
+  const before = words[words.length - 1] ?? '';
+  let b = end;
+  while (b < text.length && !/[.!?;,\n]/.test(text[b]!)) b++;
+  return { before, clause: before + text.slice(start, b) };
+}
+
+/** A real, current emergency signal: not negated right before it, not only a past event. */
+function hasCurrentEmergency(text: string): boolean {
+  for (const m of text.matchAll(EMERGENCY_ALL)) {
+    const { before, clause } = clauseAround(text, m.index, m.index + m[0].length);
+    if (NEGATED_TAIL.test(before)) continue;
+    if (PAST.test(clause) && !PRESENT.test(clause)) continue;
+    return true;
+  }
+  return false;
+}
+
 export type ClinicalSignal = { kind: 'suicide' } | { kind: 'emergency' } | { kind: 'clinical_question' } | null;
 
 /** Classifies the lead's latest messages. Urgency wins over a clinical question. */
 export function detectClinicalSignal(text: string, opts: { clinic: boolean }): ClinicalSignal {
   if (!text.trim()) return null;
   if (SUICIDE.test(text)) return { kind: 'suicide' };
-  if (EMERGENCY.test(text)) return { kind: 'emergency' };
+  if (hasCurrentEmergency(text)) return { kind: 'emergency' };
   if (opts.clinic && CLINICAL_QUESTION.test(text)) return { kind: 'clinical_question' };
   return null;
 }

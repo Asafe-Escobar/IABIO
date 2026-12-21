@@ -3,6 +3,7 @@
  * API's /internal routes (it never touches the database or Baileys); tests use in-memory fakes.
  */
 import { HANDOFF_REASONS, MESSAGE_TYPES, REVIEWER_VERDICTS, type HandoffReason } from '@crm/shared';
+import type { CalendarApi } from './scheduling/calendar.js';
 import { z } from 'zod';
 
 const id = z.string().min(1);
@@ -58,6 +59,20 @@ export const conversationContextSchema = z.object({
     name: z.string().nullish(),
     memories: z.array(fact).default([]),
   }),
+  /** Upcoming appointments of the contact (scheduled/confirmed). */
+  appointments: z
+    .array(
+      z.object({
+        id,
+        start: z.string(),
+        durationMinutes: z.number().int(),
+        status: z.string(),
+        type: z.string().nullish(),
+        title: z.string().nullish(),
+        externalEventId: z.string().nullish(),
+      }),
+    )
+    .default([]),
   opportunity: z.object({
     id,
     stage: z.string(),
@@ -187,7 +202,7 @@ export interface OnboardingApply {
   playbook: { title: string; content: string; embedding: number[] }[];
 }
 
-export interface AgentApi {
+export interface AgentApi extends Partial<CalendarApi> {
   getContext(tenantId: string, conversationId: string): Promise<ConversationContext>;
   listMessages(tenantId: string, conversationId: string, limit: number): Promise<ContextMessage[]>;
   searchKnowledge(tenantId: string, embedding: number[], limit: number): Promise<KnowledgeHit[]>;

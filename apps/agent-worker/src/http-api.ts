@@ -4,6 +4,12 @@
  * messages and enqueues them on outbound-<instanceId> through the outbox.
  */
 import {
+  FollowupRefusedError,
+  SlotTakenError,
+  type DueReminder,
+  type FollowupContext,
+  type FollowupReason,
+  type Interval,
   ConversationNotWithAiError,
   contextMessageSchema,
   conversationContextSchema,
@@ -33,6 +39,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string | undefined,
     message: string,
+    /** The `error` object of the response body (code, message, reason...). */
+    readonly body?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -87,8 +95,8 @@ export class HttpAgentApi implements AgentApi, LearningApi, StyleApi {
       );
     }
     if (!res.ok) {
-      const err = (json as { error?: { code?: string; message?: string } } | undefined)?.error;
-      throw new ApiError(res.status, err?.code, `${method} ${path} -> ${res.status} ${err?.code ?? ''} ${err?.message ?? ''}`.trim());
+      const err = (json as { error?: { code?: string; message?: string } & Record<string, unknown> } | undefined)?.error;
+      throw new ApiError(res.status, err?.code, `${method} ${path} -> ${res.status} ${err?.code ?? ''} ${err?.message ?? ''}`.trim(), err);
     }
     return schema ? schema.parse(json) : (undefined as T);
   }
@@ -206,6 +214,103 @@ export class HttpAgentApi implements AgentApi, LearningApi, StyleApi {
   async transcribeMessage(tenantId: string, messageId: string): Promise<string | null> {
     const res = await this.call('POST', `/messages/${messageId}/transcribe`, z.object({ transcription: z.string().nullable() }), { tenantId });
     return res.transcription;
+  }
+
+  // --- calendar (internal agenda + Google token) ---
+  async calendarBusy(tenantId: string, from: Date, to: Date): Promise<Interval[]> {
+    const res = await this.call(
+      'GET',
+      `/calendar/busy?${this.q(tenantId)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`,
+      z.object({ items: z.array(z.object({ start: z.string(), end: z.string() })) }),
+    );
+    return res.items.map((b) => ({ start: new Date(b.start), end: new Date(b.end) }));
+  }
+
+  async createAppointment(
+    tenantId: string,
+    input: { contactId: string; opportunityId: string; start: string; durationMinutes: number; type: string; title: string; externalEventId?: string; source: 'ai' },
+  ) {
+    try {
+      return await this.call('POST', '/appointments', created, { tenantId, ...input });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) throw new SlotTakenError(err.message);
+      throw err;
+    }
+  }
+
+  async updateAppointment(tenantId: string, id: string, input: { start?: string; status?: 'confirmed' | 'cancelled'; externalEventId?: string }) {
+    try {
+      return await this.call('PATCH', `/appointments/${id}`, z.object({ id: z.string(), start: z.string(), status: z.string() }), { tenantId, ...input });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) throw new SlotTakenError(err.message);
+      throw err;
+    }
+  }
+
+  async calendarToken(tenantId: string): Promise<{ accessToken: string; calendarId: string } | null> {
+    try {
+      return await this.call('GET', `/tenants/${tenantId}/calendar-token`, z.object({ accessToken: z.string(), calendarId: z.string() }));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  // --- reminders and follow-ups ---
+  async dueReminders(from: Date, to: Date): Promise<DueReminder[]> {
+    const item = z.object({
+      appointmentId: z.string(),
+      tenantId: z.string(),
+      conversationId: z.string(),
+      start: z.string(),
+      timezone: z.string(),
+      kind: z.enum(['24h', '2h']),
+      companyName: z.string().nullish(),
+    });
+    const res = await this.call(
+      'GET',
+      `/reminders/due?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`,
+      z.object({ items: z.array(item) }),
+    );
+    return res.items;
+  }
+
+  async sendReminder(tenantId: string, conversationId: string, input: { messages: string[]; dedupeKey: string }) {
+    return this.call('POST', `/conversations/${conversationId}/replies`, replies, { tenantId, kind: 'reminder', ...input });
+  }
+
+  async followupContext(tenantId: string, conversationId: string): Promise<FollowupContext> {
+    return this.call(
+      'GET',
+      `/followups/context?${this.q(tenantId)}&conversationId=${encodeURIComponent(conversationId)}`,
+      z.object({
+        optedOut: z.boolean(),
+        followupsPaused: z.boolean(),
+        conversationStatus: z.enum(['ai', 'human', 'closed']),
+        leadInboundCount: z.number().int(),
+        otherFollowupTimes: z.array(z.string()),
+        stage: z.string(),
+        timezone: z.string(),
+        lastMessage: z.object({ id: z.string(), direction: z.enum(['inbound', 'outbound']), createdAt: z.string() }).nullable(),
+        upcomingAppointment: z.boolean(),
+      }),
+    ) as Promise<FollowupContext>;
+  }
+
+  async createFollowup(
+    tenantId: string,
+    input: { conversationId: string; opportunityId: string; attemptNumber: 1 | 2; dueAt: string; text: string; dedupeKey: string; reason: FollowupReason },
+  ) {
+    try {
+      return await this.call('POST', '/followups', z.object({ id: z.string(), messageId: z.string().nullish() }), { tenantId, ...input });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.code === 'FOLLOWUP_REFUSED') {
+        const b = err.body as { reason?: unknown; details?: { reason?: unknown } } | undefined;
+        const reason = b?.reason ?? b?.details?.reason;
+        throw new FollowupRefusedError(typeof reason === 'string' ? reason : 'refused');
+      }
+      throw err;
+    }
   }
 }
 

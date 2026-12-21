@@ -6,6 +6,7 @@ import { createLogger, installConnectionErrorGuards, QUEUES } from '@crm/shared'
 import { DelayedError, Queue, Worker, type Job, type JobsOptions } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
+import { tracerFromEnv } from '@crm/agent-core';
 import { loadConfig } from './config.js';
 import { CachedTenantRuntimes } from './runtime.js';
 import { HttpAgentApi } from './http-api.js';
@@ -17,7 +18,12 @@ import {
   handleOnboardingSubmitted,
   handleLearningMine,
   handleLearningScan,
+  handleFollowup,
+  handleRemindersScan,
   LEARNING_SCAN_JOB,
+  OUTREACH_QUEUE,
+  REMINDERS_SCAN_EVERY_MS,
+  REMINDERS_SCAN_JOB,
   type ConversationLock,
   type JobDeps,
   type Scheduler,
@@ -86,6 +92,7 @@ async function main() {
     scheduler,
     lock: redisLock(connection),
     log,
+    ...((t) => (t ? { tracer: t } : {}))(tracerFromEnv(process.env)),
     ...(config.AGENT_DEBOUNCE_MS !== undefined ? { debounceMs: config.AGENT_DEBOUNCE_MS } : {}),
   };
 
@@ -109,12 +116,17 @@ async function main() {
     turnWorker,
     new Worker(QUEUES.memory, (job) => handleMemoryExtract(deps, job.data), { connection, concurrency: 4 }),
     new Worker(QUEUES.onboarding, (job) => handleOnboardingSubmitted(deps, job.data), { connection, concurrency: 2 }),
+    new Worker(OUTREACH_QUEUE, (job) => (job.name === REMINDERS_SCAN_JOB ? handleRemindersScan(deps) : handleFollowup(deps, job.data)), {
+      connection,
+      concurrency: 4,
+    }),
     new Worker(QUEUES.learning, (job) => (job.name === LEARNING_SCAN_JOB ? handleLearningScan(deps) : handleLearningMine(deps, job.data)), {
       connection,
       concurrency: 2,
     }),
   ];
   // Daily at 03:00 (Sao Paulo): mine each tenant's previous day.
+  await queue(OUTREACH_QUEUE).upsertJobScheduler(REMINDERS_SCAN_JOB, { every: REMINDERS_SCAN_EVERY_MS }, { name: REMINDERS_SCAN_JOB });
   await queue(QUEUES.learning).upsertJobScheduler(LEARNING_SCAN_JOB, { pattern: '0 3 * * *', tz: 'America/Sao_Paulo' }, { name: LEARNING_SCAN_JOB });
   for (const w of workers) {
     w.on('failed', (job, err) => log.error({ queue: w.name, jobId: job?.id, err: err.message }, 'job failed'));

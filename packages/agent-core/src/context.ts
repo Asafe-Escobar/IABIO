@@ -13,6 +13,8 @@ import { messageText, type ContextMessage, type ConversationContext, type Exampl
 import type { AgentProfile } from './profile.js';
 import type { PromptSet } from './prompts/index.js';
 import type { ConnectedSystem, StyleProfile } from './prompts/v1.js';
+import { formatSlot } from './scheduling/calendar.js';
+import { SCHEDULING_TOOL_DEFINITIONS } from './scheduling/tools.js';
 import { TOOL_DEFINITIONS } from './tools.js';
 
 export const MAX_AI_TURNS = 40;
@@ -36,6 +38,8 @@ export interface BuildContextInput {
   includeImages?: boolean;
   /** MCP servers with enabled tools (named in block A, so stable per tenant). */
   connectedSystems?: readonly ConnectedSystem[];
+  /** The AI can schedule (calendar tools on). */
+  scheduling?: boolean;
 }
 
 const EPHEMERAL = { type: 'ephemeral' } as const;
@@ -140,6 +144,15 @@ export function buildTurnSystemMessage(input: BuildContextInput): string {
     : profile.qualificationCriteria.map((c) => c.field).filter((f) => !opp.qualifications.some((q) => q.field === f));
   if (missing.length) lines.push(`Ainda falta saber: ${missing.map((f) => `${f} (${labels.get(f) ?? f})`).join(', ')}.`);
 
+  if (input.scheduling) {
+    if (ctx.appointments.length) {
+      lines.push('Consultas marcadas do lead (use o id para remarcar, cancelar ou confirmar presença):');
+      for (const a of ctx.appointments) lines.push(`- id ${a.id}: ${formatSlot(new Date(a.start), ctx.tenant.timezone)} (${a.status})`);
+    } else {
+      lines.push('O lead não tem consulta marcada.');
+    }
+  }
+
   if (ctx.contact.memories.length) {
     lines.push('Memória do lead (de conversas anteriores; não pergunte de novo):', '<memoria_do_lead>');
     for (const m of ctx.contact.memories) lines.push(`- ${m.key}: ${m.value}`);
@@ -176,7 +189,7 @@ export function buildTurnRequest(input: BuildContextInput): TurnRequestParts | n
   const history = buildHistory(input.ctx, input.includeImages);
   if (!history) return null;
   return {
-    tools: TOOL_DEFINITIONS,
+    tools: input.scheduling ? [...TOOL_DEFINITIONS, ...SCHEDULING_TOOL_DEFINITIONS] : TOOL_DEFINITIONS,
     system: buildSystemBlocks(input.profile, input.prompts, input.ctx.brain.playbook, input.connectedSystems ?? [], input.ctx.style ?? null),
     messages: [...history, { role: 'system', content: buildTurnSystemMessage(input) }],
   };

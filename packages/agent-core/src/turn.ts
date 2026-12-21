@@ -18,6 +18,9 @@ import { reviewDraft } from './reviewer.js';
 import { buildMcpParts, type McpServerSetting } from './settings.js';
 import { clinicalHandoffSummary, detectClinicalSignal, URGENT_REPLIES } from './clinical.js';
 import { executeTool, type ToolState } from './tools.js';
+import type { CalendarProvider } from './scheduling/calendar.js';
+import type { Tracer } from './tracing.js';
+import { executeSchedulingTool, newSchedulingState, SCHEDULING_TOOL_NAMES, type SchedulingSettings } from './scheduling/tools.js';
 
 /** AGENTS.md 7.1: at most 8 tool calls per turn. */
 export const MAX_TOOL_CALLS_PER_TURN = 8;
@@ -60,6 +63,10 @@ export interface TurnDeps {
   mcpServers?: readonly McpServerSetting[];
   /** Handoff reasons the tenant turned off (`disabledHandoffReasons`). */
   disabledHandoffs?: ReadonlySet<HandoffReason>;
+  /** Calendar of the tenant; absent = the AI does not schedule. */
+  scheduling?: { calendar: CalendarProvider; settings: SchedulingSettings };
+  /** Langfuse (optional); never receives lead text. */
+  tracer?: Tracer;
 }
 
 export interface ToolCallLog {
@@ -84,6 +91,8 @@ export interface TurnResult {
   toolCalls: ToolCallLog[];
   thinking: string;
   latencyMs: number;
+  /** Scheduling in this turn: availability shown (abandoned-scheduling follow-up) and booked. */
+  scheduling?: { askedAvailability: boolean; booked: boolean };
 }
 
 type BetaParam = Anthropic.Beta.BetaMessageParam;
@@ -161,6 +170,7 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
   const thinking: string[] = [];
   let servedBy = settings.turnModel;
 
+  const schedulingState = newSchedulingState();
   const result = (r: Pick<TurnResult, 'status' | 'replies' | 'reviewerVerdict' | 'attempts'> & Partial<TurnResult>): TurnResult => ({
     promptVersion,
     model: servedBy,
@@ -169,6 +179,7 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
     toolCalls,
     thinking: thinking.join('\n\n').slice(0, 20_000),
     latencyMs: Date.now() - started,
+    ...(deps.scheduling ? { scheduling: { askedAvailability: schedulingState.askedAvailability, booked: schedulingState.booked } } : {}),
     ...r,
   });
 
@@ -210,7 +221,7 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
   const examples = await findExamples(deps, ctx);
   const mcp = buildMcpParts(deps.mcpServers ?? []);
   const connectedSystems = (deps.mcpServers ?? []).filter((s) => s.tools.length > 0).map((s) => ({ name: s.name, description: s.description ?? null }));
-  const request = buildTurnRequest({ ctx, profile, prompts, now, examples, connectedSystems, includeImages: deps.includeImages ?? false });
+  const request = buildTurnRequest({ ctx, profile, prompts, now, examples, connectedSystems, includeImages: deps.includeImages ?? false, scheduling: !!deps.scheduling });
   if (!request) {
     return result({ status: 'skipped', skipReason: 'last message is not from the lead', replies: [], reviewerVerdict: 'skipped', attempts: 0 });
   }
@@ -230,6 +241,20 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
     state,
     ...(deps.disabledHandoffs ? { disabledHandoffs: deps.disabledHandoffs } : {}),
   };
+  const schedulingRuntime = deps.scheduling
+    ? {
+        calendar: deps.scheduling.calendar,
+        settings: deps.scheduling.settings,
+        businessHours: profile.businessHours,
+        timezone: ctx.tenant.timezone,
+        now,
+        contactId: ctx.contact.id,
+        opportunityId: ctx.opportunity.id,
+        companyName: profile.companyName,
+        appointments: ctx.appointments,
+        state: schedulingState,
+      }
+    : null;
   let modelCalls = 0;
   const actions: { tool: string; input: unknown; result: string; isError: boolean }[] = [];
   const provider = asProvider(deps.client);
@@ -273,7 +298,10 @@ export async function runTurn(deps: TurnDeps, context: ConversationContext): Pro
           const t0 = Date.now();
           let outcome;
           try {
-            outcome = await executeTool(runtime, use.name, use.input);
+            outcome =
+              schedulingRuntime && SCHEDULING_TOOL_NAMES.has(use.name)
+                ? await executeSchedulingTool(schedulingRuntime, use.name, use.input)
+                : await executeTool(runtime, use.name, use.input);
           } catch {
             outcome = { content: `Falha ao executar ${use.name}. Siga sem essa informação.`, isError: true };
           }

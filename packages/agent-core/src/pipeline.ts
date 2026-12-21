@@ -34,6 +34,9 @@ export interface ProcessTurnOutcome {
   messageIds?: string[];
   /** Set when a memory.extract job should follow. */
   memory?: { contactId: string; opportunityId: string; upToMessageId: string };
+  opportunityId?: string;
+  /** Scheduling in the turn (the worker plans the abandoned-scheduling follow-up with it). */
+  scheduling?: { askedAvailability: boolean; booked: boolean };
 }
 
 /** dedupeKey for the replies of a turn: a retried job never sends twice. */
@@ -100,7 +103,12 @@ export async function processTurn(deps: TurnDeps, input: ProcessTurnInput): Prom
   }
 
   await transcribeLeadAudio(deps, ctx);
+  const startedAt = new Date();
   const turn = await runTurn(deps, ctx);
+  const trace = (agentRunId?: string) =>
+    deps.tracer
+      ?.turn({ tenantId: input.tenantId, conversationId: input.conversationId, result: turn, startedAt, ...(agentRunId ? { agentRunId } : {}) })
+      .catch(() => undefined);
   if (turn.status === 'skipped') return { status: 'skipped', ...(turn.skipReason ? { skipReason: turn.skipReason } : {}) };
 
   let messageIds: string[] = [];
@@ -132,11 +140,14 @@ export async function processTurn(deps: TurnDeps, input: ProcessTurnInput): Prom
   }
 
   const run = await deps.api.recordAgentRun(runRecord(ctx, input, trigger, turn, turn.status));
+  await trace(run.id);
   return {
     status: turn.status,
     agentRunId: run.id,
     messageIds,
     memory: { contactId: ctx.contact.id, opportunityId: ctx.opportunity.id, upToMessageId: trigger.id },
+    opportunityId: ctx.opportunity.id,
+    ...(turn.scheduling ? { scheduling: turn.scheduling } : {}),
   };
 }
 
