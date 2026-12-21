@@ -108,11 +108,14 @@ describe('patient registration (complete contact)', () => {
     expect((await req('POST', '/v1/contacts', agent, { phone: '11 95555-0016', name: 'Hoje', birthDate: today })).statusCode).toBe(201);
     expect((await req('POST', '/v1/contacts', agent, { phone: '11 95555-0017', name: 'Amanhã', birthDate: tomorrow.toISOString().slice(0, 10) })).statusCode).toBe(422);
 
-    // failed creation is atomic: no orphan contact with the phone
-    const failed = await req('POST', '/v1/contacts', agent, { phone: '31 97777-1111', name: 'Fantasma', cpf: '123' });
-    expect(failed.statusCode).toBe(422);
+    // failed creation is atomic: duplicate CPF fails at the DB unique constraint inside ingestLead,
+    // rolling back the contact/opportunity insert (no orphan contact with the phone)
+    const dupCpf = await req('POST', '/v1/contacts', agent, { phone: '31 97777-2222', name: 'Fantasma', cpf: '529.982.247-25' });
+    expect(dupCpf.statusCode).toBe(409);
     const ghost = await req('GET', '/v1/contacts?q=Fantasma', agent);
     expect(ghost.json().items.find((c: { name: string }) => c.name === 'Fantasma')).toBeUndefined();
+    const ghostPhone = await req('GET', '/v1/contacts?q=31977772222', agent);
+    expect(ghostPhone.json().items).toHaveLength(0);
   });
 
   it('enforces unique CPF per tenant when present and validates PATCH updates', async () => {
@@ -381,6 +384,7 @@ describe('PEP complete: vital signs, notes, clinical profile, specialty assessme
     expect((await req('POST', `/v1/clinical/patients/${patientWithCpf.id}/documents`, doctor, { kind: 'medical_certificate', title: 'Tipo errado', body: { days: 'três' } })).statusCode).toBe(422);
     expect((await req('POST', `/v1/clinical/patients/${patientWithCpf.id}/documents`, doctor, { kind: 'referral', title: 'Só prioridade', body: { priority: 'routine' } })).statusCode).toBe(422);
     expect((await req('POST', `/v1/clinical/patients/${patientWithCpf.id}/documents`, doctor, { kind: 'medical_certificate', title: 'Só data', body: { date: '2026-01-10' } })).statusCode).toBe(422);
+    expect((await req('POST', `/v1/clinical/patients/${patientWithCpf.id}/documents`, doctor, { kind: 'attendance_declaration', title: 'Só metadados', body: { date: '2026-01-10', time: '10:00', period: 'manhã' } })).statusCode).toBe(422);
     expect((await req('POST', `/v1/clinical/patients/${patientWithCpf.id}/documents`, doctor, { kind: 'exam_request', title: 'Só motivo', body: { reason: 'Dor' } })).statusCode).toBe(422);
     expect((await req('POST', `/v1/clinical/patients/${patientWithCpf.id}/documents`, doctor, { kind: 'medical_report', title: 'Extra', body: { summary: 'ok', extra: true } })).statusCode).toBe(422);
 
@@ -559,5 +563,26 @@ describe('PEP complete: vital signs, notes, clinical profile, specialty assessme
       expect((await req(r.method, r.url, otherAdmin, r.payload)).statusCode, `cross-tenant ${r.method} ${r.url}`).toBe(404);
       expect((await req(r.method, r.url, null, r.payload)).statusCode, `unauthenticated ${r.method} ${r.url}`).toBe(401);
     }
+  });
+
+  it('rate-limits public document verification to 60 requests/min per IP', async () => {
+    const { doctor, patientContact } = await setupPatient();
+    const created = await req('POST', `/v1/clinical/patients/${patientContact.id}/documents`, doctor, {
+      kind: 'medical_certificate',
+      title: 'Atestado rate-limit',
+      body: { text: 'Atesto para teste de rate-limit.' },
+    });
+    expect(created.statusCode).toBe(201);
+    const code = created.json().verificationCode as string;
+    const url = `/v1/public/clinical-documents/${code}`;
+    const remoteAddress = '203.0.113.77';
+    for (let i = 1; i <= 60; i++) {
+      const res = await env.app.inject({ method: 'GET', url, remoteAddress });
+      expect(res.statusCode, `request ${i}`).toBe(200);
+    }
+    const limited = await env.app.inject({ method: 'GET', url, remoteAddress });
+    expect(limited.statusCode).toBe(429);
+    const otherIp = await env.app.inject({ method: 'GET', url, remoteAddress: '203.0.113.78' });
+    expect(otherIp.statusCode).toBe(200);
   });
 });

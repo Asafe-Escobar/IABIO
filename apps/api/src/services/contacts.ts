@@ -148,13 +148,6 @@ export async function createContact(ctx: ServiceCtx, tenantId: string, input: Cr
   if (existing) throw conflict('Já existe um contato com este telefone', { contactId: existing.id });
 
   const registration = normalizeRegistrationFields(input);
-  if (registration.cpf) {
-    const [byCpf] = await ctx.db
-      .select({ id: contacts.id })
-      .from(contacts)
-      .where(and(eq(contacts.tenantId, tenantId), eq(contacts.cpf, registration.cpf)));
-    if (byCpf) throw conflict('Já existe um contato com este CPF', { contactId: byCpf.id });
-  }
 
   try {
     const result = await ingestLead(ctx, {

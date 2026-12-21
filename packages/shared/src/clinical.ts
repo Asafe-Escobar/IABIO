@@ -563,10 +563,7 @@ export function hasSubstantiveClinicalDocumentBody(kind: ClinicalDocumentKind, b
         substantiveText(body.purpose) ||
         substantiveText(body.reason) ||
         substantiveText(body.notes) ||
-        substantiveText(body.observation) ||
-        substantiveText(body.date) ||
-        substantiveText(body.time) ||
-        substantiveText(body.period)
+        substantiveText(body.observation)
       );
     case 'referral':
       return (
