@@ -1,6 +1,7 @@
 import { pgEnum } from 'drizzle-orm/pg-core';
 import {
   AGENT_RUN_STATUSES,
+  AUTH_TOKEN_KINDS,
   TENANT_STATUSES,
   AGENT_STYLE_STATUSES,
   BUSINESS_SEGMENTS,
@@ -74,3 +75,4 @@ export const integrationProviderEnum = pgEnum('integration_provider', INTEGRATIO
 export const connectionTestStatusEnum = pgEnum('connection_test_status', CONNECTION_TEST_STATUSES);
 export const mcpToolModeEnum = pgEnum('mcp_tool_mode', MCP_TOOL_MODES);
 export const tenantStatusEnum = pgEnum('tenant_status', TENANT_STATUSES);
+export const authTokenKindEnum = pgEnum('auth_token_kind', AUTH_TOKEN_KINDS);

@@ -183,6 +183,13 @@
       "when": 1797877821053,
       "tag": "0025_appointments_no_overlap",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797886602054,
+      "tag": "0026_email_auth",
+      "breakpoints": true
     }
   ]
 }
