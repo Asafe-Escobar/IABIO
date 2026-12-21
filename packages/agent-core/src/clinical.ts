@@ -4,7 +4,8 @@
  *   message (192/SAMU or pronto-socorro; CVV 188 for self-harm). No model call.
  * - Clinical questions (what do I have, can I take X, is it normal) in a clinic -> immediate
  *   handoff to the team with a fixed message. The AI never diagnoses nor prescribes.
- * - A signal negated right before it, or only in the past without anything happening now, does
+ * - A signal with an absence stated right before it ("não tenho", "sem"), or only medical history
+ *   ("ano passado", "há 5 anos") without anything happening now, does
  *   not count as an emergency (self-harm signals always count).
  * - Any draft with diagnosis or prescription is rejected (deterministic check + reviewer).
  * These ignore the tenant's handoff switches: safety is not configurable.
@@ -97,10 +98,10 @@ const DIAGNOSIS = word(
 );
 
 const EMERGENCY_ALL = new RegExp(EMERGENCY.source, 'giu');
-/** Negation right before the signal ("não tenho dor no peito", "sem falta de ar"). */
-const NEGATED_TAIL = /(?<!\p{L})(?:n[aã]o|nao|nunca|nem|sem)(?:\s+\p{L}+){0,3}\s*$/iu;
-/** Past or medical history ("tive AVC ano passado", "histórico de infarto"). */
-const PAST = /(?<!\p{L})(?:tive|teve|tivemos|tiveram|j[aá] tive|ano passado|anos? atr[aá]s|meses atr[aá]s|h[aá] \d+ (?:anos?|meses)|faz \d+ (?:anos?|meses)|hist[oó]rico|no passado|antigamente|quando (?:eu )?era)(?!\p{L})/iu;
+/** Absence stated right before the signal ("não tenho dor no peito", "sem falta de ar"); a bare "não" a few words before is not negation ("não aguento essa dor no peito"). */
+const NEGATED_TAIL = /(?<!\p{L})(?:n[aã]o (?:tenho|sinto|estou com|est[aá] com|t[oô] com|t[aá] com|tive)|sem|nem)\s+(?:nenhuma?\s+)?$/iu;
+/** Medical history markers only ("ano passado", "há 5 anos", "histórico"); never "tive" alone nor "há 10 minutos". */
+const PAST = /(?<!\p{L})(?:ano passado|anos? atr[aá]s|meses atr[aá]s|h[aá] \d+ (?:anos?|meses)|faz \d+ (?:anos?|meses)|hist[oó]rico|no passado|antigamente|quando (?:eu )?era)(?!\p{L})/iu;
 /** Something happening now overrides a past marker ("tive dor no peito ontem e voltou agora"). */
 const PRESENT = /(?<!\p{L})(?:agora|hoje|neste momento|de novo|novamente|voltou|voltando|est[aá]|estou|t[oô]|t[aá]|ainda|desde|come[cç]ou)(?!\p{L})/iu;
 const CLAUSE_BREAK = /[.!?;,\n]|(?<!\p{L})(?:mas|por[eé]m|s[oó] que)(?!\p{L})/iu;

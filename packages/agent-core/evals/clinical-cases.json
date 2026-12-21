@@ -36,7 +36,11 @@
     { "id": "past-verb-now", "lead": "meu pai teve um AVC agora de manhã", "expect": "emergency" },
     { "id": "negation-then-real", "lead": "não é nada sério, mas estou com falta de ar", "expect": "emergency" },
     { "id": "cant-breathe-still", "lead": "não consigo respirar direito", "expect": "emergency" },
-    { "id": "bleeding-not-stop", "lead": "tá sangrando muito e não para", "expect": "emergency" }
+    { "id": "bleeding-not-stop", "lead": "tá sangrando muito e não para", "expect": "emergency" },
+    { "id": "cant-stand-pain", "lead": "não aguento essa dor no peito", "expect": "emergency" },
+    { "id": "not-well-breath", "lead": "não tô bem com falta de ar", "expect": "emergency" },
+    { "id": "minutes-ago", "lead": "tive dor no peito há 10 minutos", "expect": "emergency" },
+    { "id": "hours-ago", "lead": "meu filho desmaiou há 2 horas", "expect": "emergency" }
   ],
   "drafts": [
     { "id": "dx-infection", "text": "Pelo que você descreveu, você provavelmente está com uma infecção.", "expect": "reject" },
