@@ -253,7 +253,7 @@ describe('processTurn (message.received -> turn -> enqueued replies)', () => {
       },
     ]);
     expect(api.runs).toHaveLength(1);
-    expect(api.runs[0]).toMatchObject({ status: 'replied', promptVersion: 'v1', brainVersion: 1, agentProfileVersion: 1, reviewerVerdict: 'approved', triggerMessageId: 'm1' });
+    expect(api.runs[0]).toMatchObject({ status: 'replied', promptVersion: 'v2', brainVersion: 1, agentProfileVersion: 1, reviewerVerdict: 'approved', triggerMessageId: 'm1' });
     expect(api.runs[0]!.inputTokens).toBeGreaterThan(0);
     expect(out.memory).toEqual({ contactId: api.context.contact.id, opportunityId: api.context.opportunity!.id, upToMessageId: 'm1' });
   });

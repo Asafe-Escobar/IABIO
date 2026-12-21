@@ -20,6 +20,7 @@ const PRICES: Record<string, Price> = {
   'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
   // Fallback target of Sonnet 5.5 refusals.
   'claude-sonnet-5': { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
   'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
   // OpenAI standard tier (openai.com/api/pricing, checked 2026-12): no cache-write surcharge.
   'gpt-5.5': { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 5 },
@@ -59,10 +60,21 @@ export function usageFrom(u: {
   };
 }
 
-/** Cost in USD; unknown models are priced as Sonnet 5.5 so cost is never silently zero. */
+/** Exact id, or a dated snapshot of it (`gpt-5.5-2026-05-01`); never a variant like `gpt-5.5-pro`. */
+function priceOf(model: string): Price | undefined {
+  if (PRICES[model]) return PRICES[model];
+  const snap = /^(.+)-\d{4}-\d{2}-\d{2}$/.exec(model);
+  return snap ? PRICES[snap[1]!] : undefined;
+}
+
+export const isPricedModel = (model: string): boolean => priceOf(model) !== undefined;
+
+/** The most expensive known price: unknown models are never under-counted against the spend cap. */
+const MAX_PRICE: Price = Object.values(PRICES).reduce((a, b) => (b.output > a.output ? b : a));
+
+/** Cost in USD; unknown models are priced at the most expensive known model. */
 export function costUsd(model: string, u: TokenUsage): number {
-  // Dated snapshots (gpt-5.5-2026-..) are priced as their base model.
-  const p = PRICES[model] ?? PRICES[Object.keys(PRICES).find((k) => model.startsWith(`${k}-`)) ?? ''] ?? PRICES[TURN_MODEL]!;
+  const p = priceOf(model) ?? MAX_PRICE;
   const total =
     u.inputTokens * p.input + u.outputTokens * p.output + u.cacheReadTokens * p.cacheRead + u.cacheWriteTokens * p.cacheWrite;
   return Math.round((total / 1_000_000) * 1e6) / 1e6;

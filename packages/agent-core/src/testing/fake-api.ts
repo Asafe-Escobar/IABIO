@@ -157,6 +157,14 @@ export class FakeAgentApi implements AgentApi {
     this.summaries.push({ summary, untilId });
   }
 
+  /** messageId -> transcription returned by transcribeMessage. */
+  transcriptions = new Map<string, string | null>();
+  readonly transcribed: string[] = [];
+  async transcribeMessage(_t: string, messageId: string) {
+    this.transcribed.push(messageId);
+    return this.transcriptions.get(messageId) ?? null;
+  }
+
   settings: unknown = { aiEnabled: true, anthropic: { keySource: 'platform' }, mcpServers: [] };
   submissions = new Map<string, OnboardingSubmission>();
   readonly applied: { submissionId: string; input: OnboardingApply }[] = [];

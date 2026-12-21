@@ -202,6 +202,11 @@ export class HttpAgentApi implements AgentApi, LearningApi, StyleApi {
   saveStyleProfile(tenantId: string, input: Parameters<StyleApi['saveStyleProfile']>[1]) {
     return this.call('POST', '/brain/style-profile', z.object({ id: z.string(), version: z.number().int(), status: z.string() }), { tenantId, ...input });
   }
+
+  async transcribeMessage(tenantId: string, messageId: string): Promise<string | null> {
+    const res = await this.call('POST', `/messages/${messageId}/transcribe`, z.object({ transcription: z.string().nullable() }), { tenantId });
+    return res.transcription;
+  }
 }
 
 export const learningTenantSchema = z.object({ tenantId: z.string(), timezone: z.string(), learning: z.unknown() });

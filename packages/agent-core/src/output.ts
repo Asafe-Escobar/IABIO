@@ -1,4 +1,5 @@
 /** Final turn output: 1–3 WhatsApp bubbles and an optional handoff (docs/agent-brain.md section 5). */
+import { containsDiagnosisOrPrescription } from './clinical.js';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { HANDOFF_REASONS } from '@crm/shared';
 import { z } from 'zod';
@@ -83,6 +84,9 @@ export function deterministicReview(
   opts: DeterministicReviewOptions,
 ): string | null {
   const all = output.messages.join('\n');
+  if (containsDiagnosisOrPrescription(all)) {
+    return 'A resposta dá diagnóstico, indica remédio/dose/tratamento ou avalia gravidade. Você nunca faz isso: diga que é uma dúvida para o profissional e chame handoff_to_human (complaint_or_sensitive).';
+  }
   if (DENIES_AI.test(all)) return 'A resposta nega ser IA ou diz ser humana. Você é a assistente virtual; diga isso se perguntarem.';
   // Prices, installments and discounts only from the knowledge consulted (docs/agent-brain.md section 2).
   const amounts = moneyValues(all);

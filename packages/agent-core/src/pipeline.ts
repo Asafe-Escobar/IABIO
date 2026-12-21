@@ -70,6 +70,24 @@ function runRecord(
   };
 }
 
+/**
+ * Lead audio in the latest burst is transcribed before the turn, so the model and the clinical
+ * guardrails read what the lead said. A failure leaves the audio as "[audio]" (never fails the turn).
+ */
+async function transcribeLeadAudio(deps: TurnDeps, ctx: TurnContext): Promise<void> {
+  if (!deps.api.transcribeMessage) return;
+  for (let i = ctx.messages.length - 1; i >= 0 && ctx.messages[i]!.direction === 'inbound'; i--) {
+    const m = ctx.messages[i]!;
+    if (m.type !== 'audio' || m.transcription?.trim()) continue;
+    try {
+      const text = await deps.api.transcribeMessage(ctx.tenant.id, m.id);
+      if (text?.trim()) ctx.messages[i] = { ...m, transcription: text.trim() };
+    } catch {
+      // keep the audio untranscribed
+    }
+  }
+}
+
 export async function processTurn(deps: TurnDeps, input: ProcessTurnInput): Promise<ProcessTurnOutcome> {
   const context = await deps.api.getContext(input.tenantId, input.conversationId);
   if (!context.opportunity) return { status: 'skipped', skipReason: 'contact has no opportunity' };
@@ -81,6 +99,7 @@ export async function processTurn(deps: TurnDeps, input: ProcessTurnInput): Prom
     return { status: 'skipped', skipReason: 'superseded by a newer lead message' };
   }
 
+  await transcribeLeadAudio(deps, ctx);
   const turn = await runTurn(deps, ctx);
   if (turn.status === 'skipped') return { status: 'skipped', ...(turn.skipReason ? { skipReason: turn.skipReason } : {}) };
 

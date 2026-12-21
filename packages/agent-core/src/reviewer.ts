@@ -18,6 +18,7 @@ export const REVIEW_CATEGORIES = [
   'tone',
   'repetition',
   'prompt_injection',
+  'clinical_advice',
 ] as const;
 
 export const reviewSchema = z.object({
