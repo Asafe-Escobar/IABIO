@@ -102,7 +102,7 @@ export async function updateUser(
   ctx: Pick<ServiceCtx, 'db'>,
   tenantId: string,
   id: string,
-  input: { name?: string | undefined; role?: UserRole | undefined; active?: boolean | undefined; password?: string | undefined },
+  input: { name?: string | undefined; role?: UserRole | undefined; active?: boolean | undefined; password?: string | undefined; clinicalSpecialty?: ClinicalSpecialty | undefined; clinicalDirector?: boolean | undefined },
 ): Promise<User> {
   const passwordHash = input.password !== undefined ? await hashPassword(input.password) : undefined;
   if (input.password !== undefined) assertStrongPassword(input.password, undefined, 'password');
@@ -124,6 +124,9 @@ export async function updateUser(
         ...(input.name !== undefined ? { name: input.name.trim() } : {}),
         ...(input.role !== undefined ? { role: input.role } : {}),
         ...(input.active !== undefined ? { active: input.active, ...(input.active ? {} : { online: false }) } : {}),
+        ...(input.clinicalSpecialty !== undefined ? { clinicalSpecialty: input.clinicalSpecialty } : {}),
+        ...(input.clinicalDirector !== undefined ? { clinicalDirector: input.clinicalDirector } : {}),
+        ...(input.role !== undefined && input.role !== 'doctor' ? { clinicalDirector: false, clinicalSpecialty: null } : {}),
         // A password set by an admin is temporary.
         ...(passwordHash !== undefined ? { passwordHash, mustChangePassword: true } : {}),
         updatedAt: sql`now()`,

@@ -49,6 +49,7 @@ import {
   listAppointments,
   listClinicalNotes,
   listDoctorAlerts,
+  listClinicalTeam,
   listDoctorPatients,
   listDoctors,
   listExamAlerts,
@@ -572,6 +573,20 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
     '/clinical/patients',
     { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], response: { 200: z.object({ items: z.array(patientDto) }), ...authErrors } } },
     async (req) => ({ items: await listDoctorPatients(ctx.db, req.user.tenantId, doctorOf(req)) }),
+  );
+
+  app.get(
+    '/clinical/team',
+    {
+      ...doctorOnly,
+      schema: {
+        ...doctorOnly.schema,
+        tags: ['clinical'],
+        description: 'Equipe clínica da instituição (médicos, nutricionistas e enfermeiros), com especialidade e direção clínica.',
+        response: { 200: z.object({ items: z.array(z.object({ id: z.uuid(), name: z.string(), specialty: z.enum(CLINICAL_SPECIALTIES), clinicalDirector: z.boolean() })) }), ...authErrors },
+      },
+    },
+    async (req) => ({ items: await listClinicalTeam(ctx.db, req.user.tenantId) }),
   );
 
   app.get(

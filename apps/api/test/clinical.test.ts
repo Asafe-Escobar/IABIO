@@ -266,6 +266,10 @@ describe('clinical CRM + PEP: sector hierarchy', () => {
     const patient = await mkContact('Paciente Equipe');
     const docs = await req('GET', '/v1/doctors', reception);
     expect(docs.json().items.find((d: { id: string }) => d.id === nutritionist.id).specialty).toBe('nutritionist');
+    const team = await req('GET', '/v1/clinical/team', physician);
+    expect(team.statusCode).toBe(200);
+    expect(team.json().items.find((m: { id: string }) => m.id === nurse.id)).toMatchObject({ specialty: 'nurse' });
+    expect((await req('GET', '/v1/clinical/team', reception)).statusCode).toBe(403);
     for (const pro of [physician, nutritionist]) expect((await req('POST', '/v1/appointments', reception, { contactId: patient.id, doctorUserId: pro.id, type: 'first_visit', scheduledAt: new Date().toISOString() })).statusCode).toBe(201);
     const n1 = await req('POST', `/v1/clinical/patients/${patient.id}/notes`, physician, { subjective: 'Queixa médica', icdCodes: ['E66.9'] });
     expect(n1.statusCode).toBe(201);
@@ -286,6 +290,16 @@ describe('clinical CRM + PEP: sector hierarchy', () => {
 
     const nut = await req('POST', '/v1/users', env.admin, { name: 'Nutri Demo', email: `nutri${++seq}@clinic.test`, role: 'doctor', clinicalSpecialty: 'nutritionist' });
     expect(nut.statusCode).toBe(201);
+    expect(nut.json()).toMatchObject({ role: 'doctor', clinicalSpecialty: 'nutritionist' });
+    // admin lists users with their clinical specialty and can change it or deactivate them
+    const usersList = await req('GET', '/v1/users', env.admin);
+    expect(usersList.json().items.find((u: { id: string }) => u.id === nut.json().id)).toMatchObject({ clinicalSpecialty: 'nutritionist' });
+    const changed = await req('PATCH', `/v1/users/${nut.json().id}`, env.admin, { clinicalSpecialty: 'nurse' });
+    expect(changed.json()).toMatchObject({ clinicalSpecialty: 'nurse' });
+    const off = await req('PATCH', `/v1/users/${nut.json().id}`, env.admin, { active: false });
+    expect(off.json().active).toBe(false);
+    const plainAgent = await req('POST', '/v1/users', env.admin, { name: 'Atendente X', email: `atx${++seq}@clinic.test`, role: 'agent' });
+    expect((await req('PATCH', `/v1/users/${plainAgent.json().id}`, env.admin, { clinicalSpecialty: 'nurse' })).statusCode).toBe(422);
     expect((await req('POST', '/v1/users', env.admin, { name: 'Invalido', email: `inv${++seq}@clinic.test`, role: 'doctor', clinicalSpecialty: 'dentist' })).statusCode).toBe(400);
   });
 

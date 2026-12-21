@@ -2,7 +2,7 @@
  * Request/response schemas shared by the routes. Responses are Zod objects, so unknown
  * columns (e.g. users.password_hash) are stripped by the serializer and never leak.
  */
-import {
+import { CLINICAL_SPECIALTIES,
   ATTRIBUTION_SOURCES,
   CONSENT_SOURCES,
   CONVERSATION_STATUSES,
@@ -55,6 +55,11 @@ export const userDto = z
     createdAt: z.date(),
   })
   .meta({ id: 'User' });
+
+/** User as managed by the institution master (adds clinical specialty and patient link). */
+export const managedUserDto = userDto
+  .extend({ clinicalSpecialty: z.enum(CLINICAL_SPECIALTIES).nullable(), patientContactId: z.uuid().nullable() })
+  .meta({ id: 'ManagedUser' });
 
 export const contactDto = z
   .object({

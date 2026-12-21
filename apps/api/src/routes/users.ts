@@ -1,9 +1,9 @@
 import { CLINICAL_SPECIALTIES, USER_ROLES } from '@crm/shared';
-import { forbidden } from '../errors.js';
+import { AppError, forbidden } from '../errors.js';
 import { audit } from '../services/audit.js';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { idParam, userDto } from '../schemas.js';
+import { idParam, managedUserDto } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
 import { createUser, getVisibleUser, listUsers, updateUser } from '../services/users.js';
 import { authErrors, bearer } from './common.js';
@@ -16,7 +16,7 @@ export const userRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app
   const tags = ['users'];
   app.get(
     '/users',
-    { preHandler: app.requireRole('admin', 'manager'), schema: { tags, security: bearer, response: { 200: z.object({ items: z.array(userDto) }), ...authErrors } } },
+    { preHandler: app.requireRole('admin', 'manager'), schema: { tags, security: bearer, response: { 200: z.object({ items: z.array(managedUserDto) }), ...authErrors } } },
     async (req) => ({ items: await listUsers(ctx, req.user.tenantId) }),
   );
 
@@ -38,7 +38,7 @@ export const userRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app
           patientContactId: z.uuid().optional(),
           clinicalSpecialty: z.enum(CLINICAL_SPECIALTIES).optional(),
         }),
-        response: { 201: userDto.extend({ temporaryPassword: z.string().optional() }), ...authErrors },
+        response: { 201: managedUserDto.extend({ temporaryPassword: z.string().optional() }), ...authErrors },
       },
     },
     async (req, reply) => {
@@ -51,7 +51,7 @@ export const userRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app
 
   app.get(
     '/users/:id',
-    { preHandler: app.requireRole('admin', 'manager'), schema: { tags, security: bearer, params: idParam, response: { 200: userDto, ...authErrors } } },
+    { preHandler: app.requireRole('admin', 'manager'), schema: { tags, security: bearer, params: idParam, response: { 200: managedUserDto, ...authErrors } } },
     async (req) => getVisibleUser(ctx, req.user.tenantId, req.params.id),
   );
 
@@ -68,14 +68,19 @@ export const userRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app
           role: z.enum(USER_ROLES).optional(),
           active: z.boolean().optional(),
           password: password.optional(),
+          clinicalSpecialty: z.enum(CLINICAL_SPECIALTIES).optional(),
+          clinicalDirector: z.boolean().optional(),
         }),
-        response: { 200: userDto, ...authErrors },
+        response: { 200: managedUserDto, ...authErrors },
       },
     },
     async (req) => {
       const target = await getVisibleUser(ctx, req.user.tenantId, req.params.id);
       if (!canGrantAdmin(req.user) && (req.body.role === 'admin' || (target.role === 'admin' && target.id !== req.user.id))) {
         throw forbidden('Só o super admin altera masters');
+      }
+      if ((req.body.clinicalSpecialty !== undefined || req.body.clinicalDirector !== undefined) && (req.body.role ?? target.role) !== 'doctor') {
+        throw new AppError('UNPROCESSABLE', 'Especialidade clínica e direção clínica valem apenas para profissionais clínicos (papel doctor)');
       }
       const user = await updateUser(ctx, req.user.tenantId, req.params.id, req.body);
       await audit(ctx.db, {

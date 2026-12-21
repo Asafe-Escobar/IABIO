@@ -762,6 +762,16 @@ export async function listPatientReports(db: DbOrTx, tenantId: string, doctor: {
     .limit(200);
 }
 
+/** Clinical team of the institution (visible to every clinical professional and the admin). */
+export async function listClinicalTeam(db: DbOrTx, tenantId: string) {
+  const rows = await db
+    .select({ id: users.id, name: users.name, clinicalDirector: users.clinicalDirector, clinicalSpecialty: users.clinicalSpecialty })
+    .from(users)
+    .where(and(eq(users.tenantId, tenantId), eq(users.role, 'doctor'), eq(users.active, true)))
+    .orderBy(asc(users.name));
+  return rows.map((r) => ({ id: r.id, name: r.name, clinicalDirector: r.clinicalDirector, specialty: clinicalSpecialtyOf(r.clinicalSpecialty) }));
+}
+
 /** Re-exported so routes share the same alert shape in OpenAPI. */
 export type { CdsAlert, ClinicalNoteStatus, PrescriptionStatus };
 export { forbidden };
