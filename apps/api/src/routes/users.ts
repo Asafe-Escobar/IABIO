@@ -1,4 +1,4 @@
-import { USER_ROLES } from '@crm/shared';
+import { CLINICAL_SPECIALTIES, USER_ROLES } from '@crm/shared';
 import { forbidden } from '../errors.js';
 import { audit } from '../services/audit.js';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -36,6 +36,7 @@ export const userRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app
           role: z.enum(USER_ROLES),
           clinicalDirector: z.boolean().optional(),
           patientContactId: z.uuid().optional(),
+          clinicalSpecialty: z.enum(CLINICAL_SPECIALTIES).optional(),
         }),
         response: { 201: userDto.extend({ temporaryPassword: z.string().optional() }), ...authErrors },
       },

@@ -211,6 +211,7 @@ export const ACCESS_LOG_RESOURCE_TYPES = [
   'patient_report',
   'consent',
   'appointment',
+  'clinical_ai_analysis',
 ] as const;
 export type AccessLogResourceType = (typeof ACCESS_LOG_RESOURCE_TYPES)[number];
 

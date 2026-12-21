@@ -148,6 +148,13 @@
       "when": 1797823828545,
       "tag": "0020_clinical_portals",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797852275269,
+      "tag": "0021_clinical_team_ai",
+      "breakpoints": true
     }
   ]
 }

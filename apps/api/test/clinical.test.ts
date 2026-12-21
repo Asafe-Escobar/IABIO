@@ -96,13 +96,19 @@ describe('clinical CRM + PEP: sector hierarchy', () => {
     expect(note.json()).toMatchObject({ status: 'draft', doctorUserId: doctorA.id, icdCodes: ['M54.5'] });
     expect((await req('POST', `/v1/clinical/patients/${patient.id}/notes`, doctorA, { icdCodes: ['nao-e-cid'] })).statusCode).toBe(422);
 
-    expect((await req('GET', `/v1/clinical/patients/${patient.id}/notes`, doctorB)).statusCode).toBe(404);
-    expect((await req('GET', `/v1/clinical/patients/${patient.id}/exams`, doctorB)).statusCode).toBe(404);
+    // Integrated patient map: any clinical professional of the clinic reads the whole record...
+    const seenByB = await req('GET', `/v1/clinical/patients/${patient.id}/notes`, doctorB);
+    expect(seenByB.statusCode).toBe(200);
+    expect(seenByB.json().items).toHaveLength(1);
+    expect(seenByB.json().items[0].authorName).toBeTruthy();
+    expect((await req('GET', `/v1/clinical/patients/${patient.id}/exams`, doctorB)).statusCode).toBe(200);
+    // ...but editing/validating a note stays with its author (or a director/admin).
     expect((await req('PATCH', `/v1/clinical/notes/${note.json().id}`, doctorB, { subjective: 'hack' })).statusCode).toBe(404);
+    expect((await req('POST', `/v1/clinical/notes/${note.json().id}/validate`, doctorB)).statusCode).toBe(404);
     expect((await req('GET', `/v1/clinical/patients/${patient.id}/notes`, doctorA)).json().items).toHaveLength(1);
     expect((await req('GET', `/v1/clinical/patients/${patient.id}/notes`, director)).json().items).toHaveLength(1);
     const patientsB = await req('GET', '/v1/clinical/patients', doctorB);
-    expect(patientsB.json().items.some((p: { id: string }) => p.id === patient.id)).toBe(false);
+    expect(patientsB.json().items.some((p: { id: string }) => p.id === patient.id)).toBe(true);
     const patientsDir = await req('GET', '/v1/clinical/patients', director);
     expect(patientsDir.json().items.some((p: { id: string }) => p.id === patient.id)).toBe(true);
 
@@ -250,6 +256,37 @@ describe('clinical CRM + PEP: sector hierarchy', () => {
     const manager = await mkUser('manager');
     expect((await req('GET', '/v1/clinical/patients', manager)).statusCode).toBe(403);
     expect((await req('POST', `/v1/clinical/patients/${contact.id}/notes`, manager, {})).statusCode).toBe(403);
+  });
+
+  it('multi-professional team shares the integrated patient map and AI analyses support the professionals', async () => {
+    const reception = await mkUser('agent');
+    const physician = await mkUser('doctor');
+    const nutritionist = await mkUser('doctor', { clinicalSpecialty: 'nutritionist' });
+    const nurse = await mkUser('doctor', { clinicalSpecialty: 'nurse' });
+    const patient = await mkContact('Paciente Equipe');
+    const docs = await req('GET', '/v1/doctors', reception);
+    expect(docs.json().items.find((d: { id: string }) => d.id === nutritionist.id).specialty).toBe('nutritionist');
+    for (const pro of [physician, nutritionist]) expect((await req('POST', '/v1/appointments', reception, { contactId: patient.id, doctorUserId: pro.id, type: 'first_visit', scheduledAt: new Date().toISOString() })).statusCode).toBe(201);
+    const n1 = await req('POST', `/v1/clinical/patients/${patient.id}/notes`, physician, { subjective: 'Queixa médica', icdCodes: ['E66.9'] });
+    expect(n1.statusCode).toBe(201);
+    const n2 = await req('POST', `/v1/clinical/patients/${patient.id}/notes`, nutritionist, { subjective: 'Recordatório alimentar', plan: 'Déficit calórico leve' });
+    expect(n2.statusCode).toBe(201);
+    const all = await req('GET', `/v1/clinical/patients/${patient.id}/notes`, nurse);
+    expect(all.json().items).toHaveLength(2);
+    expect(all.json().items.map((n: { authorSpecialty: string }) => n.authorSpecialty).sort()).toEqual(['nutritionist', 'physician']);
+    expect((await req('POST', `/v1/clinical/notes/${n2.json().id}/validate`, nutritionist)).json().status).toBe('validated');
+    expect((await req('POST', `/v1/clinical/notes/${n1.json().id}/validate`, nutritionist)).statusCode).toBe(404);
+
+    const ai = await req('POST', `/v1/clinical/patients/${patient.id}/ai-analysis`, physician, { focus: 'Correlacionar sono, adesão e exames' });
+    expect(ai.statusCode).toBe(201);
+    expect(ai.json().analysis).toMatchObject({ summary: expect.stringContaining('Resumo integrado'), alerts: [expect.objectContaining({ level: 'warning' })] });
+    expect(ai.json()).toMatchObject({ model: 'fake-clinical-ai', requestedBy: physician.id, requestedSpecialty: 'physician', focus: 'Correlacionar sono, adesão e exames', promptVersion: 'clinical-analysis-v1' });
+    expect((await req('GET', `/v1/clinical/patients/${patient.id}/ai-analyses`, nutritionist)).json().items).toHaveLength(1);
+    expect((await req('POST', `/v1/clinical/patients/${patient.id}/ai-analysis`, reception, {})).statusCode).toBe(403);
+
+    const nut = await req('POST', '/v1/users', env.admin, { name: 'Nutri Demo', email: `nutri${++seq}@clinic.test`, role: 'doctor', clinicalSpecialty: 'nutritionist' });
+    expect(nut.statusCode).toBe(201);
+    expect((await req('POST', '/v1/users', env.admin, { name: 'Invalido', email: `inv${++seq}@clinic.test`, role: 'doctor', clinicalSpecialty: 'dentist' })).statusCode).toBe(400);
   });
 
   it('commercial flows: waitlist, packages and payments keep working for reception', async () => {

@@ -45,7 +45,20 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
   const publisher = createMemoryPublisher();
   const gateway = createFakeGateway();
   const embedder = new FakeEmbedder();
-  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, embedderFor: async () => embedder, healthChecks: { db: async () => true } });
+  const clinicalAi = async () => ({
+    analysis: {
+      summary: 'Resumo integrado de teste: paciente estável, com pontos de atenção.',
+      trends: ['Peso em queda de 74,2 kg para 72,5 kg'],
+      alerts: [{ level: 'warning' as const, text: 'Ferritina abaixo da meta' }],
+      suggestedQuestions: ['Como está a adesão ao plano alimentar?'],
+      nextSteps: ['Repetir ferritina em 8 semanas'],
+    },
+    model: 'fake-clinical-ai',
+    tokensIn: 120,
+    tokensOut: 60,
+    latencyMs: 12,
+  });
+  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, embedderFor: async () => embedder, clinicalAi, healthChecks: { db: async () => true } });
   await app.ready();
 
   // record realtime emissions without needing a socket client

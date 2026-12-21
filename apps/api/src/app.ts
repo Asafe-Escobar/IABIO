@@ -29,6 +29,7 @@ import { swaggerPlugin } from './plugins/swagger.js';
 import type { ConnectionTester } from './lib/connection-tests.js';
 import type { McpClient } from './lib/mcp-client.js';
 import type { SandboxRunner } from './services/playground.js';
+import type { ClinicalAiRunner } from './services/clinical-ai.js';
 import { registerRoutes } from './routes/index.js';
 import { healthRoutes, type HealthCheck } from './routes/health.js';
 
@@ -49,6 +50,8 @@ export interface AppDeps {
   gateway?: GatewayClient;
   /** Embedder of the knowledge index (tests: a fake); default OpenAI. */
   embedderFor?: EmbedderFor;
+  /** AI clinical analysis runner (tests: a deterministic fake); default uses the tenant's provider. */
+  clinicalAi?: ClinicalAiRunner;
 }
 
 /** Current role of an active user of the token's tenant, or null. */
@@ -64,6 +67,7 @@ export function createDbUserLookup(db: Db): UserLookup {
         platformAdminId: users.platformAdminId,
         clinicalDirector: users.clinicalDirector,
         patientContactId: users.patientContactId,
+        clinicalSpecialty: users.clinicalSpecialty,
         tenantStatus: tenants.status,
       })
       .from(users)
@@ -87,6 +91,7 @@ export function createDbUserLookup(db: Db): UserLookup {
       mustChangePassword: row.mustChangePassword,
       clinicalDirector: row.clinicalDirector,
       patientContactId: row.patientContactId,
+      clinicalSpecialty: row.clinicalSpecialty,
     };
   };
 }

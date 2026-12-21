@@ -23,6 +23,7 @@ import { userRoutes } from './users.js';
 import { webhookRoutes } from './webhooks.js';
 import { reportRoutes } from './reports.js';
 import { clinicalRoutes } from './clinical.js';
+import { makeDefaultClinicalAiRunner } from '../services/clinical-ai.js';
 
 export const API_PREFIX = '/v1';
 
@@ -40,6 +41,7 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
   };
 
   const playground = { connectors, embedderFor: app.embedderFor, runner: deps.sandboxRunner };
+  const clinicalAi = deps.clinicalAi ?? makeDefaultClinicalAiRunner(ctx, connectors);
 
   await app.register(
     async (v1) => {
@@ -56,7 +58,7 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
       await v1.register(instanceRoutes, { ctx });
       await v1.register(brainRoutes, { ctx, playground });
       await v1.register(reportRoutes, { ctx });
-      await v1.register(clinicalRoutes, { ctx });
+      await v1.register(clinicalRoutes, { ctx, clinicalAi });
     },
     { prefix: API_PREFIX },
   );

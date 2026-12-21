@@ -1,6 +1,6 @@
 import { verify } from 'argon2';
 import { and, asc, contacts, eq, hashPassword, isNull, sql, tenants, users, type User } from '@crm/db';
-import type { UserRole } from '@crm/shared';
+import type { ClinicalSpecialty, UserRole } from '@crm/shared';
 import { AppError, conflict, notFound, unauthorized } from '../errors.js';
 import { assertStrongPassword, temporaryPassword } from './passwords.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
@@ -65,7 +65,7 @@ export async function listUsers(ctx: Pick<ServiceCtx, 'db'>, tenantId: string): 
 export async function createUser(
   ctx: Pick<ServiceCtx, 'db'>,
   tenantId: string,
-  input: { name: string; email: string; password?: string | undefined; role: UserRole; clinicalDirector?: boolean | undefined; patientContactId?: string | undefined },
+  input: { name: string; email: string; password?: string | undefined; role: UserRole; clinicalDirector?: boolean | undefined; patientContactId?: string | undefined; clinicalSpecialty?: ClinicalSpecialty | undefined },
 ): Promise<User & { temporaryPassword?: string }> {
   if (input.role === 'patient' && !input.patientContactId) throw new AppError('UNPROCESSABLE', 'Usuário do portal do paciente precisa de patientContactId');
   if (input.patientContactId) {
@@ -85,6 +85,7 @@ export async function createUser(
         passwordHash: await hashPassword(password),
         role: input.role,
         clinicalDirector: input.role === 'doctor' && input.clinicalDirector === true,
+        clinicalSpecialty: input.role === 'doctor' ? (input.clinicalSpecialty ?? 'physician') : null,
         patientContactId: input.role === 'patient' ? (input.patientContactId ?? null) : null,
         mustChangePassword: true,
       })

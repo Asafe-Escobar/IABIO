@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import {
   allergies,
   anamnesisForms,
+  clinicalAiAnalyses,
   and,
   appointments,
   asc,
@@ -32,6 +33,7 @@ import {
 } from '@crm/db';
 import {
   APPOINTMENT_DEFAULT_MINUTES,
+  clinicalSpecialtyOf,
   classifyAnalyte,
   checkPrescriptionSafety,
   isValidIcd10,
@@ -40,6 +42,7 @@ import {
   type AppointmentType,
   type CdsAlert,
   type ClinicalNoteStatus,
+  type ClinicalSpecialty,
   type ExamSource,
   type MeasurementSource,
   type PackageStatus,
@@ -87,18 +90,15 @@ export async function isDoctorPatient(db: DbOrTx, tenantId: string, doctor: { id
   const [c] = await db.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, contactId)));
   if (!c) return false;
   if (doctor.clinicalDirector) return true;
-  const appt = await db
-    .select({ id: appointments.id })
-    .from(appointments)
-    .where(and(eq(appointments.tenantId, tenantId), eq(appointments.contactId, contactId), eq(appointments.doctorUserId, doctor.id)))
-    .limit(1);
-  if (appt.length) return true;
-  const note = await db
-    .select({ id: clinicalNotes.id })
-    .from(clinicalNotes)
-    .where(and(eq(clinicalNotes.tenantId, tenantId), eq(clinicalNotes.patientContactId, contactId), eq(clinicalNotes.doctorUserId, doctor.id)))
-    .limit(1);
-  return note.length > 0;
+  // Integrated patient map: every clinical professional of the clinic reaches any patient who
+  // has a clinical relation with the clinic (the patient goes through doctor, nutritionist, nurse).
+  const rows = await db.execute(sql`
+    select 1 from appointments where tenant_id = ${tenantId} and contact_id = ${contactId}
+    union all select 1 from clinical_notes where tenant_id = ${tenantId} and patient_contact_id = ${contactId}
+    union all select 1 from exams where tenant_id = ${tenantId} and patient_contact_id = ${contactId}
+    limit 1
+  `);
+  return rowsOf(rows).length > 0;
 }
 
 export async function assertDoctorPatient(db: DbOrTx, tenantId: string, doctor: { id: string; clinicalDirector?: boolean | undefined }, contactId: string) {
@@ -190,11 +190,12 @@ export async function updateAppointment(
 }
 
 export async function listDoctors(db: DbOrTx, tenantId: string) {
-  return db
-    .select({ id: users.id, name: users.name, clinicalDirector: users.clinicalDirector })
+  const rows = await db
+    .select({ id: users.id, name: users.name, clinicalDirector: users.clinicalDirector, clinicalSpecialty: users.clinicalSpecialty })
     .from(users)
     .where(and(eq(users.tenantId, tenantId), eq(users.role, 'doctor'), eq(users.active, true)))
     .orderBy(asc(users.name));
+  return rows.map((r) => ({ id: r.id, name: r.name, clinicalDirector: r.clinicalDirector, specialty: clinicalSpecialtyOf(r.clinicalSpecialty) }));
 }
 
 export async function createWaitlistEntry(db: DbOrTx, tenantId: string, actorId: string, input: { contactId: string; specialty?: string | undefined; priority?: number | undefined; notes?: string | undefined }) {
@@ -387,13 +388,15 @@ export async function handleAlert(db: DbOrTx, tenantId: string, id: string, esca
 // ---------------------------------------------------------------------------
 // Clinical sector (doctor)
 // ---------------------------------------------------------------------------
-export async function listDoctorPatients(db: DbOrTx, tenantId: string, doctor: { id: string; clinicalDirector?: boolean | undefined }) {
+export async function listDoctorPatients(db: DbOrTx, tenantId: string, _doctor: { id: string; clinicalDirector?: boolean | undefined }) {
+  void _doctor;
+  // The patient's map is shared by the whole clinical team (doctor, nutritionist, nurse).
   const rows = await db.execute(sql`
     select c.id, c.name from contacts c
     where c.tenant_id = ${tenantId} and (
-      c.id in (select patient_contact_id from clinical_notes where tenant_id = ${tenantId} and (${doctor.clinicalDirector === true} or doctor_user_id = ${doctor.id}))
-      or c.id in (select contact_id from appointments where tenant_id = ${tenantId} and (${doctor.clinicalDirector === true} or doctor_user_id = ${doctor.id}))
-      or c.id in (select patient_contact_id from exams where tenant_id = ${tenantId} and (${doctor.clinicalDirector === true} or recorded_by = ${doctor.id}))
+      c.id in (select patient_contact_id from clinical_notes where tenant_id = ${tenantId})
+      or c.id in (select contact_id from appointments where tenant_id = ${tenantId} and doctor_user_id is not null)
+      or c.id in (select patient_contact_id from exams where tenant_id = ${tenantId})
     )
     order by c.name nulls last, c.created_at
     limit 200
@@ -438,9 +441,15 @@ function normalizeIcdCodes(codes: string[]): string[] {
 
 export async function listClinicalNotes(db: DbOrTx, tenantId: string, doctor: { id: string; clinicalDirector?: boolean | undefined }, contactId: string) {
   await assertDoctorPatient(db, tenantId, doctor, contactId);
-  const where = [eq(clinicalNotes.tenantId, tenantId), eq(clinicalNotes.patientContactId, contactId)];
-  if (!doctor.clinicalDirector) where.push(eq(clinicalNotes.doctorUserId, doctor.id));
-  return db.select().from(clinicalNotes).where(and(...where)).orderBy(desc(clinicalNotes.createdAt)).limit(200);
+  // Integrated map: every professional reads the whole team's notes; editing stays with the author.
+  const rows = await db
+    .select({ n: clinicalNotes, authorName: users.name, authorSpecialty: users.clinicalSpecialty })
+    .from(clinicalNotes)
+    .leftJoin(users, and(eq(users.tenantId, clinicalNotes.tenantId), eq(users.id, clinicalNotes.doctorUserId)))
+    .where(and(eq(clinicalNotes.tenantId, tenantId), eq(clinicalNotes.patientContactId, contactId)))
+    .orderBy(desc(clinicalNotes.createdAt))
+    .limit(200);
+  return rows.map((r) => ({ ...r.n, authorName: r.authorName ?? null, authorSpecialty: clinicalSpecialtyOf(r.authorSpecialty) }));
 }
 
 async function ownNote(db: DbOrTx, tenantId: string, doctor: { id: string; clinicalDirector?: boolean | undefined }, id: string) {
@@ -665,9 +674,12 @@ async function ownPrescription(db: DbOrTx, tenantId: string, doctor: { id: strin
 
 export async function listPrescriptions(db: DbOrTx, tenantId: string, doctor: { id: string; clinicalDirector?: boolean | undefined }, contactId: string) {
   await assertDoctorPatient(db, tenantId, doctor, contactId);
-  const where = [eq(prescriptions.tenantId, tenantId), eq(prescriptions.patientContactId, contactId)];
-  if (!doctor.clinicalDirector) where.push(eq(prescriptions.doctorUserId, doctor.id));
-  return db.select().from(prescriptions).where(and(...where)).orderBy(desc(prescriptions.createdAt)).limit(200);
+  return db
+    .select()
+    .from(prescriptions)
+    .where(and(eq(prescriptions.tenantId, tenantId), eq(prescriptions.patientContactId, contactId)))
+    .orderBy(desc(prescriptions.createdAt))
+    .limit(200);
 }
 
 /**
@@ -742,9 +754,12 @@ export async function createPatientReport(
 
 export async function listPatientReports(db: DbOrTx, tenantId: string, doctor: { id: string; clinicalDirector?: boolean | undefined }, contactId: string) {
   await assertDoctorPatient(db, tenantId, doctor, contactId);
-  const where = [eq(patientReports.tenantId, tenantId), eq(patientReports.patientContactId, contactId)];
-  if (!doctor.clinicalDirector) where.push(eq(patientReports.doctorUserId, doctor.id));
-  return db.select().from(patientReports).where(and(...where)).orderBy(desc(patientReports.createdAt)).limit(200);
+  return db
+    .select()
+    .from(patientReports)
+    .where(and(eq(patientReports.tenantId, tenantId), eq(patientReports.patientContactId, contactId)))
+    .orderBy(desc(patientReports.createdAt))
+    .limit(200);
 }
 
 /** Re-exported so routes share the same alert shape in OpenAPI. */

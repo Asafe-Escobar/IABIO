@@ -8,6 +8,8 @@
  */
 import {
   APPOINTMENT_STATUSES,
+  CLINICAL_AI_ALERT_LEVELS,
+  CLINICAL_SPECIALTIES,
   APPOINTMENT_TYPES,
   ALLERGY_SEVERITIES,
   CHECK_IN_ALERT_LEVELS,
@@ -19,11 +21,13 @@ import {
   PAYMENT_STATUSES,
   PRESCRIPTION_KINDS,
   WAITLIST_STATUSES,
+  clinicalSpecialtyOf,
 } from '@crm/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { idParam } from '../schemas.js';
 import type { ServiceCtx } from '../services/context.js';
+import { listClinicalAiAnalyses, runClinicalAiAnalysis, type ClinicalAiRunner } from '../services/clinical-ai.js';
 import {
   addAllergy,
   addMeasurement,
@@ -170,6 +174,30 @@ const clinicalNoteDto = z.object({
   validatedBy: z.uuid().nullable(),
   createdAt: z.date(),
   updatedAt: z.date(),
+  authorName: nullableText.optional(),
+  authorSpecialty: z.enum(CLINICAL_SPECIALTIES).optional(),
+});
+const aiAnalysisDto = z.object({
+  id: z.uuid(),
+  tenantId: z.uuid(),
+  patientContactId: z.uuid(),
+  requestedBy: z.uuid(),
+  requestedSpecialty: z.enum(CLINICAL_SPECIALTIES).nullable(),
+  focus: nullableText,
+  promptVersion: z.string(),
+  model: z.string(),
+  analysis: z.object({
+    summary: z.string(),
+    trends: z.array(z.string()),
+    alerts: z.array(z.object({ level: z.enum(CLINICAL_AI_ALERT_LEVELS), text: z.string() })),
+    suggestedQuestions: z.array(z.string()),
+    nextSteps: z.array(z.string()),
+  }),
+  tokensIn: z.number().int(),
+  tokensOut: z.number().int(),
+  latencyMs: z.number().int().nullable(),
+  createdAt: z.date(),
+  updatedAt: z.date(),
 });
 const measurementDto = z.object({
   id: z.uuid(),
@@ -288,9 +316,15 @@ const checkInSchema = z.object({
 });
 
 /** Admin (master) has full access to the clinical sector too, with director-level visibility. */
-function doctorOf(req: { user: { id: string; role: string; clinicalDirector?: boolean | undefined }; ip: string; headers: Record<string, string | string[] | undefined> }) {
+function doctorOf(req: { user: { id: string; role: string; clinicalDirector?: boolean | undefined; clinicalSpecialty?: string | null | undefined }; ip: string; headers: Record<string, string | string[] | undefined> }) {
   const ua = req.headers['user-agent'];
-  return { id: req.user.id, clinicalDirector: req.user.role === 'admin' || req.user.clinicalDirector === true, ip: req.ip, userAgent: typeof ua === 'string' ? ua : null };
+  return {
+    id: req.user.id,
+    clinicalDirector: req.user.role === 'admin' || req.user.clinicalDirector === true,
+    specialty: req.user.role === 'admin' ? undefined : clinicalSpecialtyOf(req.user.clinicalSpecialty),
+    ip: req.ip,
+    userAgent: typeof ua === 'string' ? ua : null,
+  };
 }
 function commercialActor(req: { user: { id: string; role: ClinicalActor['role'] }; ip: string; headers: Record<string, string | string[] | undefined> }): ClinicalActor {
   const ua = req.headers['user-agent'];
@@ -301,7 +335,7 @@ function patientOf(req: { user: { id: string; tenantId: string; patientContactId
   return { id: req.user.id, tenantId: req.user.tenantId, patientContactId: req.user.patientContactId, ip: req.ip, userAgent: typeof ua === 'string' ? ua : null };
 }
 
-export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app, { ctx }) => {
+export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi: ClinicalAiRunner }> = async (app, { ctx, clinicalAi }) => {
   const commercial = { preHandler: app.requireRole(...COMMERCIAL), schema: { security: bearer } };
   // Admin (master) has access to everything the doctor and the reception have.
   const doctorOnly = { preHandler: app.requireRole('doctor', 'admin'), schema: { security: bearer } };
@@ -338,7 +372,7 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async 
   // ------------------------------------------------------------------ reception / management
   app.get(
     '/doctors',
-    { ...commercial, schema: { ...commercial.schema, tags: ['reception'], response: { 200: z.object({ items: z.array(z.object({ id: z.uuid(), name: z.string(), clinicalDirector: z.boolean() })) }), ...authErrors } } },
+    { ...commercial, schema: { ...commercial.schema, tags: ['reception'], response: { 200: z.object({ items: z.array(z.object({ id: z.uuid(), name: z.string(), clinicalDirector: z.boolean(), specialty: z.enum(CLINICAL_SPECIALTIES) })) }), ...authErrors } } },
     async (req) => ({ items: await listDoctors(ctx.db, req.user.tenantId) }),
   );
 
@@ -739,6 +773,29 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async 
       },
     },
     async (req, reply) => reply.status(201).send(await createPatientReport(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId, req.body)),
+  );
+
+  // ------------------------------------------------------------------ AI clinical analysis (integrated map)
+  app.get(
+    '/clinical/patients/:patientContactId/ai-analyses',
+    { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], description: 'Análises de IA já geradas para este paciente (mais recentes primeiro).', params: contactIdParam, response: { 200: z.object({ items: z.array(aiAnalysisDto) }), ...authErrors } } },
+    async (req) => ({ items: await listClinicalAiAnalyses(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId) }),
+  );
+  app.post(
+    '/clinical/patients/:patientContactId/ai-analysis',
+    {
+      ...doctorOnly,
+      schema: {
+        ...doctorOnly.schema,
+        tags: ['clinical'],
+        description:
+          'Análise de IA (apoio à decisão) sobre o mapa integrado do paciente: prontuários de toda a equipe, composição corporal, exames, alergias, receitas, check-ins e relatórios. Usa o provedor de IA do tenant; não envia notas privadas nem telefone/e-mail.',
+        params: contactIdParam,
+        body: z.object({ focus: z.string().trim().max(500).optional() }).nullish(),
+        response: { 201: aiAnalysisDto, ...authErrors },
+      },
+    },
+    async (req, reply) => reply.status(201).send(await runClinicalAiAnalysis(ctx.db, clinicalAi, req.user.tenantId, doctorOf(req), req.params.patientContactId, req.body ?? {})),
   );
 
   // ------------------------------------------------------------------ patient portal

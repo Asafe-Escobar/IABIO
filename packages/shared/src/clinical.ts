@@ -3,6 +3,7 @@
  * rules shared by API, worker and panel — appointment durations, exam classification, the
  * prescription safety engine (CDS) and check-in escalation.
  */
+import { z } from 'zod';
 import type { UserRole } from './enums.js';
 
 // ---------------------------------------------------------------------------
@@ -17,6 +18,31 @@ export function portalOf(role: UserRole): Portal {
   if (role === 'agent') return 'reception';
   return 'management';
 }
+
+// ---------------------------------------------------------------------------
+// Clinical team: the patient goes through every professional; the record is shared.
+// ---------------------------------------------------------------------------
+export const CLINICAL_SPECIALTIES = ['physician', 'nutritionist', 'nurse'] as const;
+export type ClinicalSpecialty = (typeof CLINICAL_SPECIALTIES)[number];
+export const DEFAULT_CLINICAL_SPECIALTY: ClinicalSpecialty = 'physician';
+export const clinicalSpecialtyOf = (v: string | null | undefined): ClinicalSpecialty =>
+  (CLINICAL_SPECIALTIES as readonly string[]).includes(v ?? '') ? (v as ClinicalSpecialty) : DEFAULT_CLINICAL_SPECIALTY;
+
+// ---------------------------------------------------------------------------
+// AI clinical analysis (decision support over the integrated patient map)
+// ---------------------------------------------------------------------------
+export const CLINICAL_AI_PROMPT_VERSION = 'clinical-analysis-v1';
+export const CLINICAL_AI_ALERT_LEVELS = ['info', 'warning', 'critical'] as const;
+export const clinicalAiAnalysisSchema = z.object({
+  /** Short plain-language summary of the patient's integrated record. */
+  summary: z.string(),
+  /** Trends across visits/professionals (weight, body fat, labs, adherence, sleep...). */
+  trends: z.array(z.string()),
+  alerts: z.array(z.object({ level: z.enum(CLINICAL_AI_ALERT_LEVELS), text: z.string() })),
+  suggestedQuestions: z.array(z.string()),
+  nextSteps: z.array(z.string()),
+});
+export type ClinicalAiAnalysis = z.infer<typeof clinicalAiAnalysisSchema>;
 
 // ---------------------------------------------------------------------------
 // Appointments & waitlist

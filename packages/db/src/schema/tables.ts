@@ -51,7 +51,9 @@ import type {
   CdsAlert,
   CheckInAlertLevel,
   CheckInEscalationTarget,
+  ClinicalAiAnalysis,
   ClinicalNoteStatus,
+  ClinicalSpecialty,
   ConsentKind,
   ExamSource,
   ExamStatus,
@@ -169,6 +171,8 @@ export const users = pgTable('users', {
   clinicalDirector: boolean('clinical_director').notNull().default(false),
   /** For role `patient`: the contact (the person) this portal login belongs to. */
   patientContactId: uuid('patient_contact_id'),
+  /** For role `doctor`: the clinical profession (physician, nutritionist, nurse). */
+  clinicalSpecialty: text('clinical_specialty').$type<ClinicalSpecialty>(),
   ...timestamps(),
 }, (t) => [
   unique('users_tenant_id_id_key').on(t.tenantId, t.id),
@@ -1522,4 +1526,24 @@ export const consents = pgTable('consents', {
 }, (t) => [
   unique('consents_tenant_id_id_key').on(t.tenantId, t.id),
   uniqueIndex('consents_tenant_contact_kind_key').on(t.tenantId, t.contactId, t.kind),
+]).enableRLS();
+
+/** AI clinical analyses generated over the integrated patient map (decision support, human validates). */
+export const clinicalAiAnalyses = pgTable('clinical_ai_analyses', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  requestedBy: uuid('requested_by').notNull(),
+  requestedSpecialty: text('requested_specialty').$type<ClinicalSpecialty>(),
+  focus: text('focus'),
+  promptVersion: text('prompt_version').notNull(),
+  model: text('model').notNull(),
+  analysis: jsonb('analysis').$type<ClinicalAiAnalysis>().notNull(),
+  tokensIn: integer('tokens_in').notNull().default(0),
+  tokensOut: integer('tokens_out').notNull().default(0),
+  latencyMs: integer('latency_ms'),
+  ...timestamps(),
+}, (t) => [
+  unique('clinical_ai_analyses_tenant_id_id_key').on(t.tenantId, t.id),
+  index('clinical_ai_analyses_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.createdAt),
 ]).enableRLS();

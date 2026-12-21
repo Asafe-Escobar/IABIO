@@ -31,6 +31,8 @@ export interface AuthUser {
   clinicalDirector?: boolean | undefined;
   /** Patient role: the contact this portal login belongs to. */
   patientContactId?: string | null | undefined;
+  /** Doctor role: clinical profession (physician, nutritionist, nurse). */
+  clinicalSpecialty?: string | null | undefined;
 }
 
 /** Routes every authenticated role may call (own session only). */
