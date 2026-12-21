@@ -2,7 +2,7 @@
  * agent-worker: consumes message.received (inbound-messages), runs debounced AI turns (agent-turns)
  * and post-turn memory extraction (memory). Sends only through the API's /internal routes.
  */
-import { createLogger, QUEUES } from '@crm/shared';
+import { createLogger, installConnectionErrorGuards, QUEUES } from '@crm/shared';
 import { DelayedError, Queue, Worker, type Job, type JobsOptions } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
@@ -53,11 +53,20 @@ export function redisLock(redis: Redis): ConversationLock {
 async function main() {
   const config = loadConfig();
   const log = createLogger('agent-worker', { level: config.LOG_LEVEL });
+  // Redis/ioredis connection drops are transient; never let an escaped one kill the worker.
+  installConnectionErrorGuards(log);
   const connection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
+  connection.on('error', (err) => log.error({ err: err.message }, 'redis error'));
   const queues = new Map<string, Queue>();
   const queue = (name: string) => {
     let q = queues.get(name);
-    if (!q) queues.set(name, (q = new Queue(name, { connection, defaultJobOptions: JOB_OPTIONS })));
+    if (!q) {
+      q = new Queue(name, { connection, defaultJobOptions: JOB_OPTIONS });
+      // BullMQ Workers and Queues emit `error` on connection failures; an unhandled
+      // EventEmitter `error` would crash the process.
+      q.on('error', (err) => log.error({ queue: name, err: err.message }, 'queue error'));
+      queues.set(name, q);
+    }
     return q;
   };
   const scheduler: Scheduler = {
@@ -109,6 +118,7 @@ async function main() {
   await queue(QUEUES.learning).upsertJobScheduler(LEARNING_SCAN_JOB, { pattern: '0 3 * * *', tz: 'America/Sao_Paulo' }, { name: LEARNING_SCAN_JOB });
   for (const w of workers) {
     w.on('failed', (job, err) => log.error({ queue: w.name, jobId: job?.id, err: err.message }, 'job failed'));
+    w.on('error', (err) => log.error({ queue: w.name, err: err.message }, 'worker error'));
   }
   log.info({ queues: workers.map((w) => w.name) }, 'agent-worker started');
 

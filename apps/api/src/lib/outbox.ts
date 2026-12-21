@@ -68,6 +68,11 @@ export interface OutboxRelayOptions {
   backoffBaseSeconds?: number;
   /** Published rows older than this are deleted by the relay. */
   retentionDays?: number;
+  /**
+   * Ceiling of the relay's own backoff when the database is unreachable: after n failed ticks
+   * the next one waits intervalMs * 2^n, capped at this. Default 30 s.
+   */
+  maxBackoffMs?: number;
 }
 
 export const OUTBOX_MAX_ATTEMPTS = 20;
@@ -94,10 +99,13 @@ export function createOutboxRelay(opts: OutboxRelayOptions): OutboxRelay {
   const publishTimeoutMs = opts.publishTimeoutMs ?? 5_000;
   const retentionDays = opts.retentionDays ?? 7;
   const due = retryDue(opts.backoffBaseSeconds ?? 2);
+  const maxBackoffMs = opts.maxBackoffMs ?? 30_000;
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<unknown> = Promise.resolve();
   let stopped = false;
   let lastPrune = 0;
+  /** Consecutive ticks that failed (database unreachable); drives the retry backoff. */
+  let failures = 0;
 
   async function publishPending(ids?: string[]): Promise<number> {
     return opts.db.transaction(async (tx) => {
@@ -172,16 +180,26 @@ export function createOutboxRelay(opts: OutboxRelayOptions): OutboxRelay {
       // Drain in batches until empty (or a failure leaves rows pending).
       while (!stopped && (await publishPending()) === batchSize);
       await prune();
+      failures = 0;
     } catch (err) {
+      // A dropped database connection rejects the batch transaction; the pool reconnects on a
+      // later query, so keep the relay alive and retry with exponential backoff.
+      failures++;
       opts.log.error({ err }, 'outbox relay error');
     }
+  };
+
+  const nextDelay = () => {
+    if (opts.intervalMs <= 0) return opts.intervalMs;
+    if (failures === 0) return opts.intervalMs;
+    return Math.min(opts.intervalMs * 2 ** Math.min(failures, 10), maxBackoffMs);
   };
 
   const schedule = () => {
     if (stopped || opts.intervalMs <= 0) return;
     timer = setTimeout(() => {
       running = tick().finally(schedule);
-    }, opts.intervalMs);
+    }, nextDelay());
     timer.unref();
   };
 

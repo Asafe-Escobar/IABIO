@@ -3,6 +3,7 @@
  * Graceful shutdown on SIGTERM/SIGINT closes everything in reverse order.
  */
 import { createDb, sql } from '@crm/db';
+import { createLogger, installConnectionErrorGuards } from '@crm/shared';
 import { reindexEmbeddings } from './services/embeddings.js';
 import { buildApp } from './app.js';
 import { ConfigError, loadConfig } from './config.js';
@@ -22,8 +23,12 @@ async function main() {
     throw err;
   }
 
+  // A dropped Postgres/Redis connection must never kill the API: the pool reconnects and the
+  // relay retries. Non-connection errors still exit.
+  const guardLog = createLogger('api');
+  installConnectionErrorGuards(guardLog);
   const database = createDb(config.DATABASE_URL);
-  const publisher = createBullPublisher(config.REDIS_URL);
+  const publisher = createBullPublisher(config.REDIS_URL, (err) => guardLog.error({ err: err.message }, 'redis error'));
   const app = await buildApp({
     config,
     db: database.db,

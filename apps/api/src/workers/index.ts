@@ -11,6 +11,7 @@ export interface Workers {
 /** Workers owned by the API process: lead forms from the `webhooks` queue. */
 export function startWorkers(opts: { redisUrl: string; deps: LeadFormDeps; log: FastifyBaseLogger; concurrency?: number }): Workers {
   const connection = new Redis(opts.redisUrl, { maxRetriesPerRequest: null });
+  connection.on('error', (err) => opts.log.error({ err: err.message }, 'redis error'));
   const worker = new Worker(
     QUEUES.webhooks,
     async (job) => {

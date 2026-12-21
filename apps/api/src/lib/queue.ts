@@ -25,13 +25,18 @@ const DEFAULT_JOB_OPTIONS: JobsOptions = {
 
 export const safeJobId = (...parts: string[]) => parts.map((p) => p.replace(/[^A-Za-z0-9_.-]/g, '_')).join('__');
 
-export function createBullPublisher(redisUrl: string): JobPublisher {
+export function createBullPublisher(redisUrl: string, onError?: (err: Error) => void): JobPublisher {
   const connection = new Redis(redisUrl, { maxRetriesPerRequest: null, lazyConnect: true });
+  // BullMQ re-emits Redis errors on its Queue objects; without a listener an `error` event
+  // would throw and kill the process on a Redis blip.
+  const report = (err: Error) => onError?.(err);
+  connection.on('error', report);
   const queues = new Map<string, Queue>();
   const get = (name: string) => {
     let q = queues.get(name);
     if (!q) {
       q = new Queue(name, { connection, defaultJobOptions: DEFAULT_JOB_OPTIONS });
+      q.on('error', report);
       queues.set(name, q);
     }
     return q;
