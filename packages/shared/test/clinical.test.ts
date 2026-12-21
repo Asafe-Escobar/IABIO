@@ -12,6 +12,7 @@ import {
   isValidIcd10,
   normalizeCpf,
   portalOf,
+  todayInBirthDateTimezone,
   triageCareMessage,
 } from '../src/clinical.js';
 
@@ -112,6 +113,9 @@ describe('patient registration and vital signs helpers', () => {
     expect(isValidCpf('52998224724')).toBe(false);
     expect(isValidCpf('11111111111')).toBe(false);
     expect(isValidCpf('123')).toBe(false);
+    expect(isValidCpf('abc52998224725')).toBe(false);
+    expect(isValidCpf('52998224725x')).toBe(false);
+    expect(isValidCpf('529 982 247 25')).toBe(true);
     expect(normalizeCpf('529.982.247-25')).toBe('52998224725');
   });
 
@@ -122,6 +126,11 @@ describe('patient registration and vital signs helpers', () => {
     expect(isValidBirthDate('2026-06-16', now)).toBe(false);
     expect(isValidBirthDate('2023-02-30', now)).toBe(false);
     expect(isValidBirthDate('20/05/1990', now)).toBe(false);
+    // 2026-06-16 01:30 UTC is still 2026-06-15 22:30 in America/Sao_Paulo (same clock as the DB CHECK).
+    const boundary = new Date('2026-06-16T01:30:00Z');
+    expect(todayInBirthDateTimezone(boundary)).toBe('2026-06-15');
+    expect(isValidBirthDate('2026-06-15', boundary)).toBe(true);
+    expect(isValidBirthDate('2026-06-16', boundary)).toBe(false);
   });
 
   it('calculates and classifies BMI', () => {

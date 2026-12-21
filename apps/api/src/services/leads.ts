@@ -28,13 +28,28 @@ import {
   type NewAttribution,
   type Opportunity,
 } from '@crm/db';
-import { InvalidPhoneError, TERMINAL_STAGES, toE164, type ConsentSource } from '@crm/shared';
+import { InvalidPhoneError, TERMINAL_STAGES, toE164, type ConsentSource, type ContactAddress, type ContactSex } from '@crm/shared';
 import type { DbOrTx } from '@crm/db';
 import { AppError } from '../errors.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
 import type { ServiceCtx } from './context.js';
 
 export type AttributionInput = Omit<NewAttribution, 'id' | 'tenantId' | 'opportunityId' | 'createdAt' | 'updatedAt'>;
+
+/** Complete patient registration fields written atomically with a new contact. */
+export interface LeadContactExtra {
+  cpf?: string | null | undefined;
+  birthDate?: string | null | undefined;
+  sex?: ContactSex | null | undefined;
+  address?: ContactAddress | null | undefined;
+  guardianName?: string | null | undefined;
+  guardianPhone?: string | null | undefined;
+  emergencyContactName?: string | null | undefined;
+  emergencyContactPhone?: string | null | undefined;
+  insuranceName?: string | null | undefined;
+  insuranceNumber?: string | null | undefined;
+  tags?: string[] | undefined;
+}
 
 export interface LeadInput {
   tenantId: string;
@@ -44,6 +59,8 @@ export interface LeadInput {
   city?: string | null | undefined;
   /** Only pass `granted: true` when the source carries explicit consent (§6.4). */
   consent?: { granted: boolean; source: ConsentSource; legalBasis?: string | undefined } | undefined;
+  /** Registration fields inserted together with the contact (manual creation from the panel). */
+  contactExtra?: LeadContactExtra | undefined;
   attribution: AttributionInput;
 }
 
@@ -100,9 +117,13 @@ async function ingestLeadOnce(ctx: LeadCtx, input: LeadInput): Promise<LeadResul
       if (dup) return dup;
     }
 
+    const extraFields = input.contactExtra
+      ? (Object.fromEntries(Object.entries(input.contactExtra).filter(([, v]) => v !== undefined)) as Partial<typeof contacts.$inferInsert>)
+      : {};
     const inserted = await tx
       .insert(contacts)
       .values({
+        ...extraFields,
         tenantId,
         phoneE164,
         name,

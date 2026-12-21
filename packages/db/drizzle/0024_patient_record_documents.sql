@@ -16,7 +16,7 @@ CREATE TABLE "clinical_documents" (
 	CONSTRAINT "clinical_documents_status_valid" CHECK ("clinical_documents"."status" in ('issued', 'cancelled')),
 	CONSTRAINT "clinical_documents_title_not_empty" CHECK (length(btrim("clinical_documents"."title")) > 0),
 	CONSTRAINT "clinical_documents_body_object" CHECK (jsonb_typeof("clinical_documents"."body") = 'object'),
-	CONSTRAINT "clinical_documents_body_size" CHECK (length("clinical_documents"."body"::text) <= 20000)
+	CONSTRAINT "clinical_documents_body_size" CHECK (length("clinical_documents"."body"::text) <= 40000)
 );
 --> statement-breakpoint
 ALTER TABLE "clinical_documents" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
@@ -70,7 +70,7 @@ CREATE TABLE "specialty_assessments" (
 	CONSTRAINT "specialty_assessments_tenant_id_id_key" UNIQUE("tenant_id","id"),
 	CONSTRAINT "specialty_assessments_specialty_valid" CHECK ("specialty_assessments"."specialty" in ('physician', 'nutritionist', 'nurse', 'physiotherapist')),
 	CONSTRAINT "specialty_assessments_data_object" CHECK (jsonb_typeof("specialty_assessments"."data") = 'object'),
-	CONSTRAINT "specialty_assessments_data_size" CHECK (length("specialty_assessments"."data"::text) <= 20000)
+	CONSTRAINT "specialty_assessments_data_size" CHECK (length("specialty_assessments"."data"::text) <= 40000)
 );
 --> statement-breakpoint
 ALTER TABLE "specialty_assessments" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
@@ -143,5 +143,5 @@ CREATE INDEX "specialty_assessments_tenant_specialty_idx" ON "specialty_assessme
 CREATE INDEX "vital_signs_tenant_patient_idx" ON "vital_signs" USING btree ("tenant_id","patient_contact_id","measured_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "contacts_tenant_cpf_key" ON "contacts" USING btree ("tenant_id","cpf") WHERE "contacts"."cpf" is not null;--> statement-breakpoint
 ALTER TABLE "contacts" ADD CONSTRAINT "contacts_cpf_format" CHECK ("contacts"."cpf" is null or "contacts"."cpf" ~ '^[0-9]{11}$');--> statement-breakpoint
-ALTER TABLE "contacts" ADD CONSTRAINT "contacts_birth_date_not_future" CHECK ("contacts"."birth_date" is null or "contacts"."birth_date" <= current_date);--> statement-breakpoint
+ALTER TABLE "contacts" ADD CONSTRAINT "contacts_birth_date_not_future" CHECK ("contacts"."birth_date" is null or "contacts"."birth_date" <= (now() at time zone 'America/Sao_Paulo')::date);--> statement-breakpoint
 ALTER TABLE "contacts" ADD CONSTRAINT "contacts_sex_valid" CHECK ("contacts"."sex" is null or "contacts"."sex" in ('female', 'male', 'other', 'not_informed'));

@@ -27416,7 +27416,7 @@
         "tags": [
           "public"
         ],
-        "description": "Verificação pública de documento clínico pelo código do QR (dados mínimos, sem login).",
+        "description": "Verificação pública de documento clínico pelo código do QR (apenas dados mínimos de verificação, sem login e sem conteúdo clínico).",
         "parameters": [
           {
             "schema": {
@@ -27447,9 +27447,6 @@
                         "exam_request"
                       ]
                     },
-                    "title": {
-                      "type": "string"
-                    },
                     "patientName": {
                       "type": [
                         "string",
@@ -27464,20 +27461,20 @@
                       "type": "string"
                     },
                     "specialty": {
-                      "type": "string",
-                      "enum": [
-                        "physician",
-                        "nutritionist",
-                        "nurse",
-                        "physiotherapist"
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "physician",
+                            "nutritionist",
+                            "nurse",
+                            "physiotherapist"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
-                    },
-                    "body": {
-                      "type": "object",
-                      "propertyNames": {
-                        "type": "string"
-                      },
-                      "additionalProperties": {}
                     },
                     "status": {
                       "type": "string",
@@ -27489,12 +27486,10 @@
                   },
                   "required": [
                     "kind",
-                    "title",
                     "patientName",
                     "issuedAt",
                     "issuerName",
                     "specialty",
-                    "body",
                     "status"
                   ],
                   "additionalProperties": false

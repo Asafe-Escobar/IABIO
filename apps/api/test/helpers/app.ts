@@ -5,7 +5,7 @@ import { createSeededTestDb, type TestDb } from '@crm/db/testing';
 import type { UserRole } from '@crm/shared';
 import { FakeEmbedder } from '@crm/agent-core';
 import { buildApp, type App } from '../../src/app.js';
-import type { ClinicalAiRunner } from '../../src/services/clinical-ai.js';
+import type { ClinicalAiRunner, ClinicalAiRunnerInput } from '../../src/services/clinical-ai.js';
 import { createMemoryPublisher, type RecordedJob } from '../../src/lib/queue.js';
 import { REALTIME_PAYLOADS, type RealtimeEvent } from '../../src/plugins/realtime.js';
 import type { ServiceCtx } from '../../src/services/context.js';
@@ -31,6 +31,8 @@ export interface TestEnv {
   ctx: ServiceCtx;
   tenantId: string;
   admin: TestUser;
+  /** Every call made to the fake clinical AI runner (system/user/output/tenantId). */
+  clinicalAiCalls: ClinicalAiRunnerInput[];
   /** Creates a user (and optionally a new tenant) and returns it with a token. */
   user(role: UserRole, opts?: { tenantId?: string }): Promise<TestUser>;
   newTenant(slug: string): Promise<string>;
@@ -49,7 +51,9 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
   const publisher = createMemoryPublisher();
   const gateway = createFakeGateway();
   const embedder = new FakeEmbedder();
+  const clinicalAiCalls: ClinicalAiRunnerInput[] = [];
   const clinicalAi: ClinicalAiRunner = async (input) => {
+    clinicalAiCalls.push(input);
     if (input.output === 'pre_consult_summary') {
       return {
         analysis: {
@@ -124,6 +128,7 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
     emitted,
     ctx: { db: tdb.db, publisher, outbox: app.outbox, realtime: app.realtime, piiHashPepper: testConfig(configOverrides).PII_HASH_PEPPER },
     tenantId: tdb.seed.tenantId,
+    clinicalAiCalls,
     admin: mk(tdb.seed.adminUserId, tdb.seed.tenantId, 'admin'),
     async user(role, opts = {}) {
       const tenantId = opts.tenantId ?? tdb.seed.tenantId;

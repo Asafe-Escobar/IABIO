@@ -1,5 +1,5 @@
 {
-  "id": "d479c939-3320-4084-921b-bb191d3edf66",
+  "id": "75b0757a-ace0-4f8e-aaec-163e90663d7a",
   "prevId": "2e39d517-8cc9-419a-8ecb-4a132b532df2",
   "version": "7",
   "dialect": "postgresql",
@@ -3607,7 +3607,7 @@
         },
         "clinical_documents_body_size": {
           "name": "clinical_documents_body_size",
-          "value": "length(\"clinical_documents\".\"body\"::text) <= 20000"
+          "value": "length(\"clinical_documents\".\"body\"::text) <= 40000"
         }
       },
       "isRLSEnabled": true
@@ -4354,7 +4354,7 @@
         },
         "contacts_birth_date_not_future": {
           "name": "contacts_birth_date_not_future",
-          "value": "\"contacts\".\"birth_date\" is null or \"contacts\".\"birth_date\" <= current_date"
+          "value": "\"contacts\".\"birth_date\" is null or \"contacts\".\"birth_date\" <= (now() at time zone 'America/Sao_Paulo')::date"
         },
         "contacts_sex_valid": {
           "name": "contacts_sex_valid",
@@ -8960,7 +8960,7 @@
         },
         "specialty_assessments_data_size": {
           "name": "specialty_assessments_data_size",
-          "value": "length(\"specialty_assessments\".\"data\"::text) <= 20000"
+          "value": "length(\"specialty_assessments\".\"data\"::text) <= 40000"
         }
       },
       "isRLSEnabled": true

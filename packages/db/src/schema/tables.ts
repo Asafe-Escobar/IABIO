@@ -276,7 +276,7 @@ export const contacts = pgTable('contacts', {
   check('contacts_phone_e164_format', sql`${t.phoneE164} ~ '^\\+[1-9][0-9]{7,14}$'`),
   check('contacts_opted_out_at', sql`(not ${t.optedOut}) or ${t.optedOutAt} is not null`),
   check('contacts_cpf_format', sql`${t.cpf} is null or ${t.cpf} ~ '^[0-9]{11}$'`),
-  check('contacts_birth_date_not_future', sql`${t.birthDate} is null or ${t.birthDate} <= current_date`),
+  check('contacts_birth_date_not_future', sql`${t.birthDate} is null or ${t.birthDate} <= (now() at time zone 'America/Sao_Paulo')::date`),
   check('contacts_sex_valid', sql`${t.sex} is null or ${t.sex} in ('female', 'male', 'other', 'not_informed')`),
 ]).enableRLS();
 
@@ -1768,7 +1768,8 @@ export const specialtyAssessments = pgTable('specialty_assessments', {
   index('specialty_assessments_tenant_specialty_idx').on(t.tenantId, t.specialty),
   check('specialty_assessments_specialty_valid', sql`${t.specialty} in ('physician', 'nutritionist', 'nurse', 'physiotherapist')`),
   check('specialty_assessments_data_object', sql`jsonb_typeof(${t.data}) = 'object'`),
-  check('specialty_assessments_data_size', sql`length(${t.data}::text) <= 20000`),
+  // The API enforces 20,000 chars of compact JSON; jsonb::text adds spaces after ':' and ',', so the DB keeps a 2x safety margin.
+  check('specialty_assessments_data_size', sql`length(${t.data}::text) <= 40000`),
 ]).enableRLS();
 
 export const clinicalDocuments = pgTable('clinical_documents', {
@@ -1805,7 +1806,8 @@ export const clinicalDocuments = pgTable('clinical_documents', {
   check('clinical_documents_status_valid', sql`${t.status} in ('issued', 'cancelled')`),
   check('clinical_documents_title_not_empty', sql`length(btrim(${t.title})) > 0`),
   check('clinical_documents_body_object', sql`jsonb_typeof(${t.body}) = 'object'`),
-  check('clinical_documents_body_size', sql`length(${t.body}::text) <= 20000`),
+  // The API enforces 20,000 chars of compact JSON; jsonb::text adds spaces after ':' and ',', so the DB keeps a 2x safety margin.
+  check('clinical_documents_body_size', sql`length(${t.body}::text) <= 40000`),
 ]).enableRLS();
 
 export const preConsultSummaries = pgTable('pre_consult_summaries', {

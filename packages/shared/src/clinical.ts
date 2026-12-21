@@ -313,8 +313,9 @@ export function normalizeCpf(value: string): string {
   return value.replace(/\D/g, '');
 }
 
-/** Validates a Brazilian CPF (11 digits, rejecting repeated digits and bad check digits). */
+/** Accepts only digits and CPF punctuation (dots, hyphen, spaces) before normalizing. */
 export function isValidCpf(value: string): boolean {
+  if (!/^[0-9.\-\s]+$/.test(value)) return false;
   const digits = normalizeCpf(value);
   if (digits.length !== 11 || /^(\d)\1{10}$/.test(digits)) return false;
   const checkDigit = (len: number): number => {
@@ -326,13 +327,28 @@ export function isValidCpf(value: string): boolean {
   return checkDigit(9) === Number(digits[9]) && checkDigit(10) === Number(digits[10]);
 }
 
-/** ISO calendar date (YYYY-MM-DD), real date, not in the future. */
+/** Timezone shared by the API validation and the database CHECK constraint for birth_date. */
+export const BIRTH_DATE_TIMEZONE = 'America/Sao_Paulo';
+
+/** Today's ISO calendar date in the same timezone used by the database birth_date CHECK. */
+export function todayInBirthDateTimezone(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: BIRTH_DATE_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const pick = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${pick('year')}-${pick('month')}-${pick('day')}`;
+}
+
+/** ISO calendar date (YYYY-MM-DD), real date, not in the future (America/Sao_Paulo, same as the DB). */
 export function isValidBirthDate(value: string, now: Date = new Date()): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [y, m, d] = value.split('-').map(Number) as [number, number, number];
   const dt = new Date(Date.UTC(y, m - 1, d));
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return false;
-  return value <= now.toISOString().slice(0, 10);
+  return value <= todayInBirthDateTimezone(now);
 }
 
 export const contactAddressSchema = z.object({
@@ -520,6 +536,62 @@ export const CLINICAL_DOCUMENT_BODY_SCHEMAS = {
     })
     .strict(),
 } satisfies Record<ClinicalDocumentKind, z.ZodType>;
+
+const substantiveText = (v: unknown): boolean => typeof v === 'string' && v.trim().length > 0;
+const substantivePositive = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v) && v > 0;
+const substantiveArray = (v: unknown): boolean => Array.isArray(v) && v.length > 0;
+
+/** Each document kind has its own substantive content; metadata-only bodies (date, priority...) are refused. */
+export function hasSubstantiveClinicalDocumentBody(kind: ClinicalDocumentKind, body: Record<string, unknown>): boolean {
+  switch (kind) {
+    case 'medical_certificate':
+      return (
+        substantiveText(body.text) ||
+        substantiveText(body.content) ||
+        substantiveText(body.purpose) ||
+        substantiveText(body.reason) ||
+        substantiveText(body.notes) ||
+        substantiveText(body.observation) ||
+        substantiveText(body.observations) ||
+        substantivePositive(body.days) ||
+        substantivePositive(body.restDays)
+      );
+    case 'attendance_declaration':
+      return (
+        substantiveText(body.text) ||
+        substantiveText(body.content) ||
+        substantiveText(body.purpose) ||
+        substantiveText(body.reason) ||
+        substantiveText(body.notes) ||
+        substantiveText(body.observation) ||
+        substantiveText(body.date) ||
+        substantiveText(body.time) ||
+        substantiveText(body.period)
+      );
+    case 'referral':
+      return (
+        substantiveText(body.specialty) ||
+        substantiveText(body.reason) ||
+        substantiveText(body.diagnosis) ||
+        substantiveText(body.summary) ||
+        substantiveText(body.content) ||
+        substantiveText(body.notes)
+      );
+    case 'medical_report':
+      return (
+        substantiveText(body.summary) ||
+        substantiveText(body.content) ||
+        substantiveText(body.text) ||
+        substantiveText(body.conclusion) ||
+        substantiveText(body.findings) ||
+        substantiveText(body.diagnosis) ||
+        substantiveText(body.impression) ||
+        substantiveText(body.notes)
+      );
+    case 'exam_request':
+      return substantiveArray(body.exams) || substantiveArray(body.items) || substantiveArray(body.tests);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Pre-consultation AI summary

@@ -277,12 +277,10 @@ const clinicalDocumentDto = z.object({
 });
 const publicClinicalDocumentDto = z.object({
   kind: z.enum(CLINICAL_DOCUMENT_KINDS),
-  title: z.string(),
   patientName: z.string().nullable(),
   issuedAt: z.date(),
   issuerName: z.string(),
-  specialty: z.enum(CLINICAL_SPECIALTIES),
-  body: z.record(z.string(), z.unknown()),
+  specialty: z.enum(CLINICAL_SPECIALTIES).nullable(),
   status: z.enum(CLINICAL_DOCUMENT_STATUSES),
 });
 const preConsultSummaryDto = z.object({
@@ -1056,9 +1054,10 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
   app.get(
     '/public/clinical-documents/:code',
     {
+      preHandler: app.rateLimit({ max: 60, timeWindow: 60_000, keyGenerator: (req) => `public-clinical-document:${req.ip}` }),
       schema: {
         tags: ['public'],
-        description: 'Verificação pública de documento clínico pelo código do QR (dados mínimos, sem login).',
+        description: 'Verificação pública de documento clínico pelo código do QR (apenas dados mínimos de verificação, sem login e sem conteúdo clínico).',
         params: z.object({ code: z.string().trim().min(1).max(128) }),
         response: { 200: publicClinicalDocumentDto, ...authErrors },
       },

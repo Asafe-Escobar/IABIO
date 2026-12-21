@@ -466,22 +466,12 @@ export async function runPreConsultSummary(
   } catch {
     throw new AppError('SERVICE_UNAVAILABLE', 'Não foi possível gerar o resumo pré-consulta com IA agora. Verifique a chave e os créditos do provedor de IA em Configuração > Conectores.');
   }
-  let analysis: PreConsultSummary;
   const parsed = preConsultSummarySchema.safeParse(result.analysis);
-  if (parsed.success) analysis = parsed.data;
-  else {
-    const legacy = clinicalAiAnalysisSchema.safeParse(result.analysis);
-    if (!legacy.success) {
-      throw new AppError('SERVICE_UNAVAILABLE', 'Não foi possível gerar o resumo pré-consulta com IA agora. Verifique a chave e os créditos do provedor de IA em Configuração > Conectores.');
-    }
-    analysis = {
-      objective: legacy.data.summary,
-      relevantHistory: legacy.data.trends,
-      allergiesMedications: [],
-      pendingExams: [],
-      attentionPoints: legacy.data.alerts.map((a) => a.text),
-    };
+  if (!parsed.success) {
+    // Fail closed: never relabel a legacy/invalid analysis as a pre-consult summary.
+    throw new AppError('SERVICE_UNAVAILABLE', 'Não foi possível gerar o resumo pré-consulta com IA agora. Verifique a chave e os créditos do provedor de IA em Configuração > Conectores.');
   }
+  const analysis: PreConsultSummary = parsed.data;
   const [row] = await db
     .insert(preConsultSummaries)
     .values({

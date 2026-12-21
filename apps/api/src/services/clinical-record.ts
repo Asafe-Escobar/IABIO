@@ -20,25 +20,38 @@ import {
 import {
   CLINICAL_DOCUMENT_BODY_SCHEMAS,
   CLINICAL_DOCUMENT_MAX_CHARS,
+  CLINICAL_SPECIALTIES,
   SPECIALTY_ASSESSMENT_MAX_CHARS,
   SPECIALTY_ASSESSMENT_SCHEMAS,
   calculateBmi,
-  clinicalSpecialtyOf,
+  hasSubstantiveClinicalDocumentBody,
   type ClinicalDocumentKind,
   type ClinicalSpecialty,
 } from '@crm/shared';
 import { AppError, conflict, notFound } from '../errors.js';
+import { PG, pgErrorCode } from '../lib/pg-errors.js';
 import { logAccess } from './access-logs.js';
 import { assertDoctorPatient } from './clinical.js';
 
 export interface RecordDoctor {
   id: string;
   clinicalDirector?: boolean | undefined;
+  specialty?: ClinicalSpecialty | undefined;
   ip?: string | undefined;
   userAgent?: string | null | undefined;
 }
 
 const clientOf = (actor: RecordDoctor) => ({ userId: actor.id, ip: actor.ip, userAgent: actor.userAgent ?? null });
+
+/** Maps database CHECK violations (e.g. provider-specific limits) to 422 instead of 500. */
+async function mapCheckViolation<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (pgErrorCode(err) === PG.checkViolation) throw new AppError('UNPROCESSABLE', 'Dados fora dos limites permitidos');
+    throw err;
+  }
+}
 const cleanText = (v: string | null | undefined): string | null => {
   const t = v?.trim();
   return t ? t : null;
@@ -80,26 +93,28 @@ export async function addVitalSign(db: DbOrTx, tenantId: string, doctor: RecordD
   if (Number.isNaN(measuredAt.getTime())) throw new AppError('UNPROCESSABLE', 'Data da medição inválida');
   const bmi = calculateBmi(input.weightKg, input.heightCm);
   if (bmi != null && (bmi < 5 || bmi > 200)) throw new AppError('UNPROCESSABLE', 'IMC fora de faixa plausível');
-  const [row] = await db
-    .insert(vitalSigns)
-    .values({
-      tenantId,
-      patientContactId,
-      measuredAt,
-      systolic: input.systolic ?? null,
-      diastolic: input.diastolic ?? null,
-      heartRate: input.heartRate ?? null,
-      respiratoryRate: input.respiratoryRate ?? null,
-      temperatureC: input.temperatureC ?? null,
-      oxygenSaturation: input.oxygenSaturation ?? null,
-      weightKg: input.weightKg ?? null,
-      heightCm: input.heightCm ?? null,
-      bmi,
-      painScale: input.painScale ?? null,
-      notes: input.notes?.trim() || null,
-      recordedBy: doctor.id,
-    })
-    .returning();
+  const [row] = await mapCheckViolation(() =>
+    db
+      .insert(vitalSigns)
+      .values({
+        tenantId,
+        patientContactId,
+        measuredAt,
+        systolic: input.systolic ?? null,
+        diastolic: input.diastolic ?? null,
+        heartRate: input.heartRate ?? null,
+        respiratoryRate: input.respiratoryRate ?? null,
+        temperatureC: input.temperatureC ?? null,
+        oxygenSaturation: input.oxygenSaturation ?? null,
+        weightKg: input.weightKg ?? null,
+        heightCm: input.heightCm ?? null,
+        bmi,
+        painScale: input.painScale ?? null,
+        notes: input.notes?.trim() || null,
+        recordedBy: doctor.id,
+      })
+      .returning(),
+  );
   await logAccess(db, tenantId, clientOf(doctor), 'update', 'vital_sign', row!.id);
   return row!;
 }
@@ -192,7 +207,7 @@ export interface SpecialtyAssessmentInput {
 function meaningfulValue(value: unknown): boolean {
   if (typeof value === 'string') return value.trim().length > 0;
   if (typeof value === 'number') return Number.isFinite(value);
-  if (Array.isArray(value)) return value.length > 0;
+  if (Array.isArray(value)) return value.some(meaningfulValue);
   if (value && typeof value === 'object') return Object.values(value).some(meaningfulValue);
   return false;
 }
@@ -205,6 +220,9 @@ export async function createSpecialtyAssessment(
   input: SpecialtyAssessmentInput,
 ) {
   await assertDoctorPatient(db, tenantId, doctor, patientContactId);
+  if (!doctor.clinicalDirector && doctor.specialty && input.specialty !== doctor.specialty) {
+    throw new AppError('FORBIDDEN', 'O profissional só pode registrar avaliações da própria especialidade');
+  }
   if (!input.data || typeof input.data !== 'object' || Array.isArray(input.data)) {
     throw new AppError('UNPROCESSABLE', 'Dados da avaliação inválidos');
   }
@@ -222,18 +240,20 @@ export async function createSpecialtyAssessment(
   }
   const assessedAt = input.assessedAt ? new Date(input.assessedAt) : new Date();
   if (Number.isNaN(assessedAt.getTime())) throw new AppError('UNPROCESSABLE', 'Data da avaliação inválida');
-  const [row] = await db
-    .insert(specialtyAssessments)
-    .values({
-      tenantId,
-      patientContactId,
-      professionalUserId: doctor.id,
-      specialty: input.specialty,
-      assessedAt,
-      data,
-      notes: input.notes?.trim() || null,
-    })
-    .returning();
+  const [row] = await mapCheckViolation(() =>
+    db
+      .insert(specialtyAssessments)
+      .values({
+        tenantId,
+        patientContactId,
+        professionalUserId: doctor.id,
+        specialty: input.specialty,
+        assessedAt,
+        data,
+        notes: input.notes?.trim() || null,
+      })
+      .returning(),
+  );
   await logAccess(db, tenantId, clientOf(doctor), 'update', 'specialty_assessment', row!.id);
   return row!;
 }
@@ -285,28 +305,30 @@ export async function createClinicalDocument(
     throw new AppError('UNPROCESSABLE', 'Corpo do documento inválido para o tipo', { issues: parsed.error.issues });
   }
   const body = parsed.data as Record<string, unknown>;
-  if (!Object.values(body).some(meaningfulValue)) {
-    throw new AppError('UNPROCESSABLE', 'Corpo do documento vazio');
+  if (!hasSubstantiveClinicalDocumentBody(input.kind, body)) {
+    throw new AppError('UNPROCESSABLE', 'Documento sem conteúdo substantivo para o tipo');
   }
   if (JSON.stringify(body).length > CLINICAL_DOCUMENT_MAX_CHARS) {
     throw new AppError('UNPROCESSABLE', `Documento excede o limite de ${CLINICAL_DOCUMENT_MAX_CHARS} caracteres`);
   }
   const issuedAt = input.issuedAt ? new Date(input.issuedAt) : new Date();
   if (Number.isNaN(issuedAt.getTime())) throw new AppError('UNPROCESSABLE', 'Data de emissão inválida');
-  const [row] = await db
-    .insert(clinicalDocuments)
-    .values({
-      tenantId,
-      patientContactId,
-      doctorUserId: doctor.id,
-      kind: input.kind,
-      title,
-      body,
-      status: 'issued',
-      issuedAt,
-      verificationCode: randomUUID(),
-    })
-    .returning();
+  const [row] = await mapCheckViolation(() =>
+    db
+      .insert(clinicalDocuments)
+      .values({
+        tenantId,
+        patientContactId,
+        doctorUserId: doctor.id,
+        kind: input.kind,
+        title,
+        body,
+        status: 'issued',
+        issuedAt,
+        verificationCode: randomUUID(),
+      })
+      .returning(),
+  );
   await logAccess(db, tenantId, clientOf(doctor), 'update', 'clinical_document', row!.id);
   return row!;
 }
@@ -334,13 +356,30 @@ export async function cancelClinicalDocument(db: DbOrTx, tenantId: string, docto
   return row!;
 }
 
-/** Public QR verification: minimal data only (no ids, phone, e-mail or CPF). */
+/** Masks the patient name for public verification (initials only, never the full name). */
+function maskPatientName(name: string | null | undefined): string | null {
+  if (!name) return null;
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return null;
+  return parts
+    .slice(0, 2)
+    .map((p) => `${p[0]!.toUpperCase()}***`)
+    .join(' ');
+}
+
+/** Specialty of the issuer, or null when not registered (an admin without clinical specialty is not "physician"). */
+function issuerSpecialty(value: string | null | undefined): ClinicalSpecialty | null {
+  return value && (CLINICAL_SPECIALTIES as readonly string[]).includes(value) ? (value as ClinicalSpecialty) : null;
+}
+
+/**
+ * Public QR verification: minimal non-sensitive data only. The free-text body, title
+ * (certificate/report content, CID, diagnosis, reasons, exams) and identifiers are never returned.
+ */
 export async function getPublicClinicalDocument(db: DbOrTx, code: string) {
   const [row] = await db
     .select({
       kind: clinicalDocuments.kind,
-      title: clinicalDocuments.title,
-      body: clinicalDocuments.body,
       issuedAt: clinicalDocuments.issuedAt,
       status: clinicalDocuments.status,
       patientName: contacts.name,
@@ -354,12 +393,10 @@ export async function getPublicClinicalDocument(db: DbOrTx, code: string) {
   if (!row) throw notFound('Documento');
   return {
     kind: row.kind,
-    title: row.title,
-    patientName: row.patientName ?? null,
+    status: row.status,
     issuedAt: row.issuedAt,
     issuerName: row.issuerName ?? '',
-    specialty: clinicalSpecialtyOf(row.issuerSpecialty),
-    body: row.body,
-    status: row.status,
+    specialty: issuerSpecialty(row.issuerSpecialty),
+    patientName: maskPatientName(row.patientName),
   };
 }

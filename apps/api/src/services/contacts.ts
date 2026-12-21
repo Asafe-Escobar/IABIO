@@ -156,20 +156,27 @@ export async function createContact(ctx: ServiceCtx, tenantId: string, input: Cr
     if (byCpf) throw conflict('Já existe um contato com este CPF', { contactId: byCpf.id });
   }
 
-  const result = await ingestLead(ctx, {
-    tenantId,
-    phone: phoneE164,
-    name: input.name,
-    email: input.email,
-    city: input.city,
-    attribution: { source: 'unknown', raw: { origin: 'manual' } },
-  });
-  if (!result.created.contact) throw conflict('Já existe um contato com este telefone', { contactId: result.contact.id });
-  const patch: UpdateContactInput = { ...registration, ...(input.tags?.length ? { tags: input.tags } : {}) };
-  if (Object.keys(patch).length) {
-    result.contact = await updateContact(ctx, tenantId, result.contact.id, patch);
+  try {
+    const result = await ingestLead(ctx, {
+      tenantId,
+      phone: phoneE164,
+      name: input.name,
+      email: input.email,
+      city: input.city,
+      contactExtra: {
+        ...registration,
+        ...(input.tags?.length ? { tags: [...new Set(input.tags.map((t) => t.trim()).filter(Boolean))] } : {}),
+      },
+      attribution: { source: 'unknown', raw: { origin: 'manual' } },
+    });
+    if (!result.created.contact) throw conflict('Já existe um contato com este telefone', { contactId: result.contact.id });
+    return result;
+  } catch (err) {
+    const code = pgErrorCode(err);
+    if (code === PG.uniqueViolation) throw conflict('Já existe um contato com este CPF');
+    if (code === PG.checkViolation) throw new AppError('UNPROCESSABLE', 'Dados do contato inválidos');
+    throw err;
   }
-  return result;
 }
 
 export async function updateContact(ctx: ServiceCtx, tenantId: string, id: string, input: UpdateContactInput): Promise<Contact> {
@@ -208,7 +215,9 @@ export async function updateContact(ctx: ServiceCtx, tenantId: string, id: strin
     row = result.updated;
     optOutId = result.idOutbox;
   } catch (err) {
-    if (pgErrorCode(err) === PG.uniqueViolation) throw conflict('Já existe um contato com este CPF');
+    const code = pgErrorCode(err);
+    if (code === PG.uniqueViolation) throw conflict('Já existe um contato com este CPF');
+    if (code === PG.checkViolation) throw new AppError('UNPROCESSABLE', 'Dados do contato inválidos');
     throw err;
   }
   await ctx.outbox.flush([optOutId]);
