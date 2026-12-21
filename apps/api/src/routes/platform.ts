@@ -5,6 +5,7 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { ServiceCtx } from '../services/context.js';
+import { sendInvite } from '../services/account.js';
 import {
   audit,
   createMaster,
@@ -44,7 +45,7 @@ const timezone = z.string().min(1).max(64).refine((tz) => {
   }
 }, 'fuso horário IANA inválido');
 
-export const platformRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app, { ctx }) => {
+export const platformRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; appUrl: string }> = async (app, { ctx, appUrl }) => {
   const meta = { tags: ['platform'], security: bearer };
   const guard = app.requirePlatformAdmin;
   const actor = (req: { platform?: { adminId: string } | undefined; ip: string }) => ({ platformAdminId: req.platform!.adminId, ip: req.ip });
@@ -106,16 +107,17 @@ export const platformRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async 
       preHandler: guard,
       schema: {
         ...meta,
-        description: 'Cria o master (admin) da instituição com senha temporária devolvida uma única vez; troca obrigatória no primeiro acesso.',
+        description: 'Cria o master (admin) da instituição e envia o convite por e-mail (ele define a própria senha pelo link, 7 dias). inviteSent=false se o e-mail falhou (reenvie entrando na instituição: POST /users/{id}/invite).',
         params: idParam,
         body: z.object({ name: z.string().trim().min(1).max(120), email: z.email().max(254) }),
-        response: { 201: z.object({ user: userDto, temporaryPassword: z.string() }), ...authErrors },
+        response: { 201: z.object({ user: userDto, inviteSent: z.boolean() }), ...authErrors },
       },
     },
     async (req, reply) => {
       const r = await createMaster(ctx.db, req.params.id, req.body);
       await audit(ctx.db, { ...actor(req), tenantId: req.params.id, action: 'tenant.master_create', targetType: 'user', targetId: r.user.id });
-      return reply.status(201).send(r);
+      const inviteSent = await sendInvite({ db: ctx.db, mailer: app.mailer, appUrl, log: app.log }, r.user);
+      return reply.status(201).send({ user: r.user, inviteSent });
     },
   );
 

@@ -31,7 +31,8 @@ import { AppError, conflict, notFound, unauthorized } from '../errors.js';
 import { PG, pgErrorCode } from '../lib/pg-errors.js';
 import { newTotpSecret, otpauthUrl, verifyTotp } from '../lib/totp.js';
 import { audit } from './audit.js';
-import { assertStrongPassword, temporaryPassword } from './passwords.js';
+import { assertStrongPassword } from './passwords.js';
+import { unusablePasswordHash } from './account.js';
 
 let dummy: Promise<string> | undefined;
 const dummyHash = () => (dummy ??= hashPassword('dummy-password-for-timing'));
@@ -164,13 +165,13 @@ export async function updateTenant(
 /** The master (tenant admin), created with a temporary password shown once. */
 export async function createMaster(db: DbOrTx, tenantId: string, input: { name: string; email: string }) {
   await getTenant(db, tenantId);
-  const password = temporaryPassword();
   try {
+    // Invite: the master sets its own password from the e-mail (sendInvite).
     const [user] = await db
       .insert(users)
-      .values({ tenantId, name: input.name.trim(), email: input.email.trim().toLowerCase(), passwordHash: await hashPassword(password), role: 'admin', mustChangePassword: true })
+      .values({ tenantId, name: input.name.trim(), email: input.email.trim().toLowerCase(), passwordHash: await unusablePasswordHash(), role: 'admin', invitationPending: true, mustChangePassword: false })
       .returning();
-    return { user: user!, temporaryPassword: password };
+    return { user: user! };
   } catch (err) {
     if (pgErrorCode(err) === PG.uniqueViolation) throw conflict('E-mail já cadastrado');
     throw err;

@@ -64,21 +64,25 @@ describe('institutions, masters and isolation', () => {
   let masterB = '';
   let contactA = '';
 
-  it('creates an institution and its master (temporary password, change on first access)', async () => {
+  it('creates an institution and invites its master by e-mail (the master sets its own password)', async () => {
     const t = await req('POST', '/v1/platform/tenants', platformToken, { name: 'Clínica B', slug: 'clinica-b' });
     expect(t.statusCode).toBe(201);
     tenantB = t.json().id;
     const m = await req('POST', `/v1/platform/tenants/${tenantB}/master`, platformToken, { name: 'Master B', email: 'master@b.test' });
     expect(m.statusCode).toBe(201);
-    expect(m.json().user).toMatchObject({ role: 'admin', mustChangePassword: true, tenantId: tenantB });
+    expect(m.json()).toMatchObject({ inviteSent: true, user: { role: 'admin', invitationPending: true, tenantId: tenantB } });
+    expect(m.body).not.toContain('temporaryPassword');
 
-    const l = await login('master@b.test', m.json().temporaryPassword);
-    expect(l.json().user.mustChangePassword).toBe(true);
-    masterB = l.json().accessToken;
-    expect((await req('GET', '/v1/contacts', masterB)).json().error.code).toBe('PASSWORD_CHANGE_REQUIRED');
-    expect((await req('GET', '/v1/auth/me', masterB)).json()).toMatchObject({ kind: 'user', activeTenant: { id: tenantB, name: 'Clínica B' } });
-    expect((await req('POST', '/v1/auth/password', masterB, { currentPassword: m.json().temporaryPassword, newPassword: 'Clinica-B-Forte-1!' })).statusCode).toBe(204);
+    const mail = env.mailer.sent.at(-1)!;
+    expect(mail.to).toBe('master@b.test');
+    const token = /accept-invite\?token=([\w-]+)/.exec(mail.text)![1]!;
+    expect((await login('master@b.test', 'Clinica-B-Forte-1!')).statusCode).toBe(401); // not accepted yet
+    const acc = await env.app.inject({ method: 'POST', url: '/v1/auth/invites/accept', payload: { token, password: 'Clinica-B-Forte-1!' } });
+    expect(acc.statusCode).toBe(200);
+    masterB = acc.json().accessToken;
+    expect((await req('GET', '/v1/auth/me', masterB)).json()).toMatchObject({ kind: 'user', invitationPending: false, activeTenant: { id: tenantB, name: 'Clínica B', slug: 'clinica-b' } });
     expect((await req('GET', '/v1/contacts', masterB)).statusCode).toBe(200);
+    expect((await login('master@b.test', 'Clinica-B-Forte-1!')).statusCode).toBe(200);
   });
 
   it('a master never sees another institution', async () => {
@@ -103,7 +107,7 @@ describe('institutions, masters and isolation', () => {
     expect((await req('POST', '/v1/users', masterB, { name: 'Outro master', email: 'm2@b.test', role: 'admin' })).statusCode).toBe(403);
     const a = await req('POST', '/v1/users', masterB, { name: 'Atendente', email: 'agent@b.test', role: 'agent' });
     expect(a.statusCode).toBe(201);
-    expect(a.json()).toMatchObject({ role: 'agent', mustChangePassword: true, temporaryPassword: expect.any(String) });
+    expect(a.json()).toMatchObject({ role: 'agent', invitationPending: true, inviteSent: true });
     expect((await req('PATCH', `/v1/users/${a.json().id}`, masterB, { role: 'admin' })).statusCode).toBe(403);
     expect((await req('PATCH', `/v1/users/${a.json().id}`, masterB, { role: 'manager' })).json().role).toBe('manager');
   });

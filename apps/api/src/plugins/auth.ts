@@ -18,6 +18,7 @@ export interface AccessTokenClaims {
   tid?: string; // tenant id (active tenant for the super admin)
   role?: UserRole;
   uid?: string; // proxy user id (super admin inside a tenant)
+  k?: 'user'; // totp challenge of an institution user (else: the super admin)
 }
 
 export interface AuthUser {
@@ -33,6 +34,15 @@ export interface AuthUser {
   patientContactId?: string | null | undefined;
   /** Doctor role: clinical profession (physician, nutritionist, nurse). */
   clinicalSpecialty?: string | null | undefined;
+  /** From the token: when it was issued (seconds since epoch). */
+  issuedAt?: number | undefined;
+  /** From the database: tokens issued before this instant (ms) are revoked (password reset). */
+  sessionsValidAfter?: number | null | undefined;
+}
+
+/** A token issued before the user's sessions were revoked. */
+export function sessionRevoked(fromToken: AuthUser, current: AuthUser): boolean {
+  return !!current.sessionsValidAfter && (fromToken.issuedAt ?? 0) * 1000 < current.sessionsValidAfter;
 }
 
 /** Routes every authenticated role may call (own session only). */
@@ -114,22 +124,30 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export const JWT_ALGORITHM = 'HS256';
 
+/** Every later log line of this request (incl. "request completed") carries tenant_id. */
+export function bindTenantLog(request: FastifyRequest, reply: FastifyReply | undefined, tenantId: string) {
+  const child = request.log.child({ tenant_id: tenantId });
+  request.log = child;
+  if (reply) reply.log = child;
+}
+
 /**
  * The only way a token becomes a user (HTTP and Socket.IO): rejects tokens that are
  * correctly signed but lack a valid user id, tenant id or role.
  */
 export function claimsToUser(payload: unknown): AuthUser | null {
   if (!payload || typeof payload !== 'object') return null;
-  const { typ, sub, tid, role, uid } = payload as Record<string, unknown>;
+  const { typ, sub, tid, role, uid, iat } = payload as Record<string, unknown>;
   if (typeof sub !== 'string' || !UUID_RE.test(sub)) return null;
   if (typeof tid !== 'string' || !UUID_RE.test(tid)) return null;
   if (!isRole(role)) return null;
+  const issuedAt = typeof iat === 'number' ? iat : undefined;
   if (typ === 'platform') {
     if (typeof uid !== 'string' || !UUID_RE.test(uid) || role !== 'admin') return null;
-    return { id: uid, tenantId: tid, role, platformAdminId: sub };
+    return { id: uid, tenantId: tid, role, platformAdminId: sub, issuedAt };
   }
   if (typ !== undefined && typ !== 'user') return null;
-  return { id: sub, tenantId: tid, role };
+  return { id: sub, tenantId: tid, role, issuedAt };
 }
 
 /** Super admin claims (any `typ: 'platform'` token), or null. */
@@ -193,9 +211,10 @@ export const authPlugin = fp<AuthPluginOptions>(
       // The token says who; the database says whether they still may, and with which role.
       const current = await resolveUser(request.user);
       if (current === 'suspended') throw new AppError('TENANT_SUSPENDED', 'Instituição suspensa');
-      if (!current) throw unauthorized('Usuário inativo ou removido');
+      if (!current || sessionRevoked(request.user, current)) throw unauthorized('Usuário inativo ou removido');
       if (!portalAllows(current.role, request.routeOptions.url ?? '')) throw forbidden('Perfil sem acesso a esta área do sistema');
       request.user = current;
+      bindTenantLog(request, _reply, current.tenantId);
       mustChangeGuard(request, current.mustChangePassword);
     };
 
@@ -211,6 +230,7 @@ export const authPlugin = fp<AuthPluginOptions>(
       const admin = opts.platformAdminLookup ? await opts.platformAdminLookup(session.adminId) : null;
       if (!admin) throw unauthorized('Administrador inativo ou removido');
       request.platform = session;
+      if (session.tenantId) bindTenantLog(request, undefined, session.tenantId);
       mustChangeGuard(request, admin.mustChangePassword);
     });
 
@@ -224,12 +244,15 @@ export const authPlugin = fp<AuthPluginOptions>(
       };
     });
 
-    app.decorate('requireInternal', async (request: FastifyRequest) => {
+    app.decorate('requireInternal', async (request: FastifyRequest, reply: FastifyReply) => {
       const header = request.headers.authorization ?? '';
       const token = header.startsWith('Bearer ') ? header.slice(7) : (request.headers['x-internal-token'] ?? '');
       if (typeof token !== 'string' || !token || !safeEqual(token, opts.internalToken)) {
         throw unauthorized('Token interno inválido');
       }
+      // Internal routes name the tenant in the query or body.
+      const tid = (request.query as { tenantId?: unknown } | undefined)?.tenantId ?? (request.body as { tenantId?: unknown } | undefined)?.tenantId;
+      if (typeof tid === 'string' && UUID_RE.test(tid)) bindTenantLog(request, reply, tid);
     });
 
     app.decorate('signAccessToken', (user: AuthUser) => app.jwt.sign({ typ: 'user', sub: user.id, tid: user.tenantId, role: user.role }));

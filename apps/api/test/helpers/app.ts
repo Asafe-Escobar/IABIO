@@ -1,3 +1,4 @@
+import { createFakeMailer } from '../../src/lib/mailer.js';
 import os from 'node:os';
 import path from 'node:path';
 import { hashPassword, tenants, users } from '@crm/db';
@@ -39,6 +40,8 @@ export interface TestEnv {
   examVisionCalls: ExamVisionInput[];
   /** Every call made to the fake audio transcription runner. */
   audioTranscriptionCalls: AudioTranscriptionInput[];
+  /** Fake mailer: every e-mail sent (links carry the tokens). */
+  mailer: ReturnType<typeof createFakeMailer>;
   /** Creates a user (and optionally a new tenant) and returns it with a token. */
   user(role: UserRole, opts?: { tenantId?: string }): Promise<TestUser>;
   newTenant(slug: string): Promise<string>;
@@ -125,7 +128,8 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
     tokensOut: 30,
     latencyMs: 8,
   });
-  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, embedderFor: async () => embedder, clinicalAi, textAi, examVision, audioTranscription, healthChecks: { db: async () => true } });
+  const mailer = createFakeMailer();
+  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, embedderFor: async () => embedder, clinicalAi, textAi, examVision, audioTranscription, mailer, healthChecks: { db: async () => true } });
   await app.ready();
 
   // record realtime emissions without needing a socket client
@@ -164,6 +168,7 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
     clinicalAiCalls,
     examVisionCalls,
     audioTranscriptionCalls,
+    mailer,
     admin: mk(tdb.seed.adminUserId, tdb.seed.tenantId, 'admin'),
     async user(role, opts = {}) {
       const tenantId = opts.tenantId ?? tdb.seed.tenantId;

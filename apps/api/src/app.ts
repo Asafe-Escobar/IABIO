@@ -17,6 +17,9 @@ import { loadEncryptionKeys } from '@crm/shared';
 
 declare module 'fastify' {
   interface FastifyInstance {
+    mailer: Mailer;
+  }
+  interface FastifyInstance {
     gateway: GatewayClient;
     embedderFor: EmbedderFor;
   }
@@ -33,6 +36,7 @@ import type { ClinicalAiRunner, TextAiRunner } from './services/clinical-ai.js';
 import type { ExamVisionRunner } from './services/exam-vision.js';
 import type { AudioTranscriptionRunner } from './services/audio-transcription.js';
 import { registerRoutes } from './routes/index.js';
+import { mailerFromConfig, type Mailer } from './lib/mailer.js';
 import { healthRoutes, type HealthCheck } from './routes/health.js';
 
 export interface AppDeps {
@@ -60,6 +64,8 @@ export interface AppDeps {
   examVision?: ExamVisionRunner;
   /** Clinical voice dictation transcription (tests: a deterministic fake). */
   audioTranscription?: AudioTranscriptionRunner;
+  /** Outgoing e-mail (tests: a fake that keeps the messages); default from MAIL_PROVIDER. */
+  mailer?: Mailer;
 }
 
 /** Current role of an active user of the token's tenant, or null. */
@@ -76,6 +82,7 @@ export function createDbUserLookup(db: Db): UserLookup {
         clinicalDirector: users.clinicalDirector,
         patientContactId: users.patientContactId,
         clinicalSpecialty: users.clinicalSpecialty,
+        sessionsValidAfter: users.sessionsValidAfter,
         tenantStatus: tenants.status,
       })
       .from(users)
@@ -100,6 +107,7 @@ export function createDbUserLookup(db: Db): UserLookup {
       clinicalDirector: row.clinicalDirector,
       patientContactId: row.patientContactId,
       clinicalSpecialty: row.clinicalSpecialty,
+      sessionsValidAfter: row.sessionsValidAfter ? new Date(row.sessionsValidAfter).getTime() : null,
     };
   };
 }
@@ -140,6 +148,9 @@ export const LOG_REDACT_PATHS = [
   '*.refreshToken',
 ];
 
+/** Capability tokens in paths (invites, anamnesis links) never reach the logs. */
+export const maskPathTokens = (path: string) => path.replace(/\/(auth\/invites|public\/anamnesis)\/[^/]+/, '/$1/[token]');
+
 /** Logger options. Overrides (tests) keep the PII scrubber: it cannot be turned off. */
 type LoggerOpts = Exclude<FastifyServerOptions['logger'], boolean | undefined>;
 
@@ -150,7 +161,7 @@ export function loggerOptions(config: Config, override?: AppDeps['logger']): Log
     redact: { paths: LOG_REDACT_PATHS, censor: CENSOR },
     serializers: {
       // Query strings may carry hub.verify_token and similar secrets: log only the path.
-      req: (req: { method?: string; url?: string; id?: string; raw?: { url?: string } }) => ({ id: req.id, method: req.method, path: (req.url ?? req.raw?.url ?? '').split('?')[0] }),
+      req: (req: { method?: string; url?: string; id?: string; raw?: { url?: string } }) => ({ id: req.id, method: req.method, path: maskPathTokens((req.url ?? req.raw?.url ?? '').split('?')[0] ?? '') }),
     },
   };
   const extra: LoggerOpts = typeof override === 'object' && override ? override : {};
@@ -170,9 +181,28 @@ export async function buildApp(deps: AppDeps) {
       const incoming = req.headers['x-request-id'];
       return typeof incoming === 'string' && /^[\w-]{8,64}$/.test(incoming) ? incoming : randomUUID();
     },
+    // JSON logs: every request line carries request_id (and tenant_id once known, see bindTenantLog).
+    requestIdLogLabel: 'request_id',
     bodyLimit: 1_048_576,
     trustProxy: config.TRUST_PROXY,
   }).withTypeProvider<ZodTypeProvider>();
+
+  // Security headers on every response. The API serves JSON only, so the CSP forbids everything
+  // (the Swagger UI, outside production, needs its own scripts/styles).
+  app.addHook('onSend', async (req, reply, payload) => {
+    const docs = (req.routeOptions.url ?? req.url).startsWith('/docs');
+    reply.header(
+      'content-security-policy',
+      docs ? "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'" : "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    );
+    if (config.NODE_ENV === 'production') reply.header('strict-transport-security', 'max-age=31536000; includeSubDomains');
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('x-frame-options', 'DENY');
+    reply.header('referrer-policy', 'no-referrer');
+    reply.header('cross-origin-opener-policy', 'same-origin');
+    reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+    return payload;
+  });
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
@@ -194,6 +224,8 @@ export async function buildApp(deps: AppDeps) {
     platformAdminLookup: createDbPlatformAdminLookup(deps.db),
   });
   await app.register(realtimePlugin, { corsOrigins: config.CORS_ORIGINS });
+
+  app.decorate('mailer', deps.mailer ?? mailerFromConfig(config, app.log));
 
   const gateway = deps.gateway ?? createGatewayClient({ baseUrl: config.GATEWAY_URL, token: config.GATEWAY_API_TOKEN });
   app.decorate('gateway', gateway);

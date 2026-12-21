@@ -231,7 +231,7 @@ describe('clinical CRM + PEP: sector hierarchy', () => {
     const c = await mkContact('Novo paciente');
     const doc = await req('POST', '/v1/users', env.admin, { name: 'Dr. João', email: `joao${++seq}@clinic.test`, role: 'doctor', clinicalDirector: true });
     expect(doc.statusCode).toBe(201);
-    expect(doc.json()).toMatchObject({ role: 'doctor', temporaryPassword: expect.any(String) });
+    expect(doc.json()).toMatchObject({ role: 'doctor', invitationPending: true, inviteSent: true });
     const badPatient = await req('POST', '/v1/users', env.admin, { name: 'Sem contato', email: `np${++seq}@clinic.test`, role: 'patient' });
     expect(badPatient.statusCode).toBe(422);
     const pat = await req('POST', '/v1/users', env.admin, { name: 'Paciente', email: `pac${++seq}@clinic.test`, role: 'patient', patientContactId: c.id });

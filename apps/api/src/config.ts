@@ -132,6 +132,15 @@ export const configSchema = z
      * Once the map has entries, unknown pages are dropped, never sent to this tenant.
      */
     DEFAULT_TENANT_ID: z.preprocess(emptyToUndefined, z.uuid().optional()),
+
+    /** Front base URL for e-mail links (reset password, accept invite). */
+    APP_URL: z.preprocess(emptyToUndefined, z.url().default('http://localhost:5173')),
+    /** E-mail: resend (default in production), smtp, or log (dev only: prints that a mail was sent, never the link). */
+    MAIL_PROVIDER: z.enum(['resend', 'smtp', 'log']).default('log'),
+    MAIL_FROM: z.preprocess(emptyToUndefined, z.string().min(3).default('IABIO <no-reply@localhost>')),
+    RESEND_API_KEY: optionalSecret,
+    /** smtp://user:pass@host:587 or smtps://... */
+    SMTP_URL: optionalSecret,
   })
   .superRefine((cfg, ctx) => {
     if (cfg.NODE_ENV !== 'production') return;
@@ -142,6 +151,9 @@ export const configSchema = z
         message: 'with META_APP_SECRET set, map pages to tenants or set DEFAULT_TENANT_ID (leads would be lost)',
       });
     }
+    if (cfg.MAIL_PROVIDER === 'log') ctx.addIssue({ code: 'custom', path: ['MAIL_PROVIDER'], message: 'use resend or smtp in production' });
+    if (cfg.MAIL_PROVIDER === 'resend' && !cfg.RESEND_API_KEY) ctx.addIssue({ code: 'custom', path: ['RESEND_API_KEY'], message: 'required with MAIL_PROVIDER=resend' });
+    if (cfg.MAIL_PROVIDER === 'smtp' && !cfg.SMTP_URL) ctx.addIssue({ code: 'custom', path: ['SMTP_URL'], message: 'required with MAIL_PROVIDER=smtp' });
     for (const key of ['JWT_SECRET', 'INTERNAL_API_TOKEN', 'GATEWAY_API_TOKEN', 'GATEWAY_WEBHOOK_SECRET'] as const) {
       const value = cfg[key];
       if (value.length < 32 || value === 'change-me') {
