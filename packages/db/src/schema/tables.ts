@@ -1302,9 +1302,28 @@ export const appointments = pgTable('appointments', {
   status: text('status').$type<AppointmentStatus>().notNull().default('scheduled'),
   notes: text('notes'),
   createdBy: uuid('created_by'),
+  /** Lead opportunity the booking belongs to (AI scheduling from WhatsApp). */
+  opportunityId: uuid('opportunity_id'),
+  /** Event id in the external calendar (`external_provider`), for sync. */
+  externalEventId: text('external_event_id'),
+  externalProvider: text('external_provider').$type<'google'>(),
+  /** Who booked it: the AI agent or the staff. */
+  source: text('source').$type<'ai' | 'staff'>().notNull().default('staff'),
   ...timestamps(),
 }, (t) => [
   unique('appointments_tenant_id_id_key').on(t.tenantId, t.id),
+  foreignKey({
+    name: 'appointments_opportunity_fk',
+    columns: [t.tenantId, t.opportunityId],
+    foreignColumns: [opportunities.tenantId, opportunities.id],
+  }),
+  index('appointments_tenant_opportunity_idx').on(t.tenantId, t.opportunityId),
+  uniqueIndex('appointments_external_event_key')
+    .on(t.tenantId, t.externalProvider, t.externalEventId)
+    .where(sql`${t.externalEventId} is not null`),
+  check('appointments_source', sql`${t.source} in ('ai', 'staff')`),
+  check('appointments_external_provider', sql`${t.externalProvider} is null or ${t.externalProvider} = 'google'`),
+  check('appointments_external_event_has_provider', sql`${t.externalEventId} is null or ${t.externalProvider} is not null`),
   index('appointments_tenant_scheduled_idx').on(t.tenantId, t.scheduledAt),
   index('appointments_tenant_contact_idx').on(t.tenantId, t.contactId),
   index('appointments_tenant_doctor_idx').on(t.tenantId, t.doctorUserId),
