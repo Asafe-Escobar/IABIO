@@ -169,6 +169,13 @@
       "when": 1797865806987,
       "tag": "0023_exam_attachments",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797869392199,
+      "tag": "0024_patient_record_documents",
+      "breakpoints": true
     }
   ]
 }

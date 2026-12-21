@@ -46,6 +46,11 @@ import { id, timestamps, tstz } from './columns.js';
 import type {
   AllergySeverity,
   AnamnesisStatus,
+  ClinicalDocumentKind,
+  ClinicalDocumentStatus,
+  ContactAddress,
+  ContactSex,
+  PreConsultSummary,
   AppointmentStatus,
   AppointmentType as ClinicalAppointmentType,
   CdsAlert,
@@ -249,12 +254,30 @@ export const contacts = pgTable('contacts', {
   legalBasis: text('legal_basis'),
   optedOut: boolean('opted_out').notNull().default(false),
   optedOutAt: tstz('opted_out_at'),
+  /** Patient registration (PEP): 11 digits, check digits validated by the API, unique per tenant. */
+  cpf: text('cpf'),
+  /** ISO calendar date YYYY-MM-DD; never in the future. */
+  birthDate: date('birth_date', { mode: 'string' }),
+  sex: text('sex').$type<ContactSex>(),
+  address: jsonb('address').$type<ContactAddress>(),
+  guardianName: text('guardian_name'),
+  guardianPhone: text('guardian_phone'),
+  emergencyContactName: text('emergency_contact_name'),
+  emergencyContactPhone: text('emergency_contact_phone'),
+  insuranceName: text('insurance_name'),
+  insuranceNumber: text('insurance_number'),
   ...timestamps(),
 }, (t) => [
   unique('contacts_tenant_id_id_key').on(t.tenantId, t.id),
   uniqueIndex('contacts_tenant_phone_key').on(t.tenantId, t.phoneE164),
+  uniqueIndex('contacts_tenant_cpf_key')
+    .on(t.tenantId, t.cpf)
+    .where(sql`${t.cpf} is not null`),
   check('contacts_phone_e164_format', sql`${t.phoneE164} ~ '^\\+[1-9][0-9]{7,14}$'`),
   check('contacts_opted_out_at', sql`(not ${t.optedOut}) or ${t.optedOutAt} is not null`),
+  check('contacts_cpf_format', sql`${t.cpf} is null or ${t.cpf} ~ '^[0-9]{11}$'`),
+  check('contacts_birth_date_not_future', sql`${t.birthDate} is null or ${t.birthDate} <= current_date`),
+  check('contacts_sex_valid', sql`${t.sex} is null or ${t.sex} in ('female', 'male', 'other', 'not_informed')`),
 ]).enableRLS();
 
 export const opportunities = pgTable('opportunities', {
@@ -1369,6 +1392,8 @@ export const clinicalNotes = pgTable('clinical_notes', {
   objective: text('objective').notNull().default(''),
   assessment: text('assessment').notNull().default(''),
   plan: text('plan').notNull().default(''),
+  physicalExam: text('physical_exam').notNull().default(''),
+  hypotheses: text('hypotheses').array().notNull().default(sql`'{}'::text[]`),
   icdCodes: text('icd_codes').array().notNull().default(sql`'{}'::text[]`),
   /** Doctor's private notes: never released to the patient portal. */
   privateNotes: text('private_notes'),
@@ -1639,4 +1664,173 @@ export const examAttachments = pgTable('exam_attachments', {
 }, (t) => [
   unique('exam_attachments_tenant_id_id_key').on(t.tenantId, t.id),
   index('exam_attachments_tenant_exam_idx').on(t.tenantId, t.examId),
+]).enableRLS();
+
+// ---------------------------------------------------------------------------
+// Complete PEP: vital signs, clinical profile, specialty assessments,
+// clinical documents and pre-consult AI summaries
+// ---------------------------------------------------------------------------
+export const vitalSigns = pgTable('vital_signs', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  measuredAt: tstz('measured_at').notNull().defaultNow(),
+  systolic: integer('systolic'),
+  diastolic: integer('diastolic'),
+  heartRate: integer('heart_rate'),
+  respiratoryRate: integer('respiratory_rate'),
+  temperatureC: numeric('temperature_c', { precision: 5, scale: 2, mode: 'number' }),
+  oxygenSaturation: integer('oxygen_saturation'),
+  weightKg: numeric('weight_kg', { precision: 8, scale: 2, mode: 'number' }),
+  heightCm: numeric('height_cm', { precision: 8, scale: 2, mode: 'number' }),
+  bmi: numeric('bmi', { precision: 5, scale: 2, mode: 'number' }),
+  painScale: integer('pain_scale'),
+  notes: text('notes'),
+  recordedBy: uuid('recorded_by').notNull(),
+  ...timestamps(),
+}, (t) => [
+  unique('vital_signs_tenant_id_id_key').on(t.tenantId, t.id),
+  foreignKey({
+    name: 'vital_signs_patient_contact_fk',
+    columns: [t.tenantId, t.patientContactId],
+    foreignColumns: [contacts.tenantId, contacts.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'vital_signs_recorded_by_fk',
+    columns: [t.tenantId, t.recordedBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  index('vital_signs_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.measuredAt),
+  check('vital_signs_systolic_range', sql`${t.systolic} is null or ${t.systolic} between 60 and 260`),
+  check('vital_signs_diastolic_range', sql`${t.diastolic} is null or ${t.diastolic} between 30 and 180`),
+  check('vital_signs_heart_rate_range', sql`${t.heartRate} is null or ${t.heartRate} between 20 and 250`),
+  check('vital_signs_respiratory_rate_range', sql`${t.respiratoryRate} is null or ${t.respiratoryRate} between 4 and 80`),
+  check('vital_signs_temperature_range', sql`${t.temperatureC} is null or ${t.temperatureC} between 30 and 45`),
+  check('vital_signs_oxygen_range', sql`${t.oxygenSaturation} is null or ${t.oxygenSaturation} between 50 and 100`),
+  check('vital_signs_weight_range', sql`${t.weightKg} is null or ${t.weightKg} between 1 and 500`),
+  check('vital_signs_height_range', sql`${t.heightCm} is null or ${t.heightCm} between 20 and 300`),
+  check('vital_signs_bmi_range', sql`${t.bmi} is null or ${t.bmi} between 5 and 200`),
+  check('vital_signs_pain_range', sql`${t.painScale} is null or ${t.painScale} between 0 and 10`),
+]).enableRLS();
+
+export const patientClinicalProfiles = pgTable('patient_clinical_profiles', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  bloodType: text('blood_type'),
+  chronicConditions: text('chronic_conditions').array().notNull().default(sql`'{}'::text[]`),
+  surgeries: text('surgeries').array().notNull().default(sql`'{}'::text[]`),
+  familyHistory: text('family_history'),
+  currentMedications: text('current_medications').array().notNull().default(sql`'{}'::text[]`),
+  lifestyle: text('lifestyle'),
+  gynecologicalObstetricHistory: text('gynecological_obstetric_history'),
+  notes: text('notes'),
+  updatedBy: uuid('updated_by'),
+  ...timestamps(),
+}, (t) => [
+  unique('patient_clinical_profiles_tenant_id_id_key').on(t.tenantId, t.id),
+  uniqueIndex('patient_clinical_profiles_tenant_patient_key').on(t.tenantId, t.patientContactId),
+  foreignKey({
+    name: 'patient_clinical_profiles_patient_contact_fk',
+    columns: [t.tenantId, t.patientContactId],
+    foreignColumns: [contacts.tenantId, contacts.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'patient_clinical_profiles_updated_by_fk',
+    columns: [t.tenantId, t.updatedBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+]).enableRLS();
+
+export const specialtyAssessments = pgTable('specialty_assessments', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  professionalUserId: uuid('professional_user_id').notNull(),
+  specialty: text('specialty').$type<ClinicalSpecialty>().notNull(),
+  assessedAt: tstz('assessed_at').notNull().defaultNow(),
+  data: jsonb('data').$type<Record<string, unknown>>().notNull(),
+  notes: text('notes'),
+  ...timestamps(),
+}, (t) => [
+  unique('specialty_assessments_tenant_id_id_key').on(t.tenantId, t.id),
+  foreignKey({
+    name: 'specialty_assessments_patient_contact_fk',
+    columns: [t.tenantId, t.patientContactId],
+    foreignColumns: [contacts.tenantId, contacts.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'specialty_assessments_professional_fk',
+    columns: [t.tenantId, t.professionalUserId],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  index('specialty_assessments_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.assessedAt),
+  index('specialty_assessments_tenant_specialty_idx').on(t.tenantId, t.specialty),
+  check('specialty_assessments_specialty_valid', sql`${t.specialty} in ('physician', 'nutritionist', 'nurse', 'physiotherapist')`),
+  check('specialty_assessments_data_object', sql`jsonb_typeof(${t.data}) = 'object'`),
+  check('specialty_assessments_data_size', sql`length(${t.data}::text) <= 20000`),
+]).enableRLS();
+
+export const clinicalDocuments = pgTable('clinical_documents', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  doctorUserId: uuid('doctor_user_id').notNull(),
+  kind: text('kind').$type<ClinicalDocumentKind>().notNull(),
+  title: text('title').notNull(),
+  body: jsonb('body').$type<Record<string, unknown>>().notNull(),
+  status: text('status').$type<ClinicalDocumentStatus>().notNull().default('issued'),
+  issuedAt: tstz('issued_at').notNull().defaultNow(),
+  /** Code printed as QR for public verification. */
+  verificationCode: text('verification_code').notNull(),
+  ...timestamps(),
+}, (t) => [
+  unique('clinical_documents_tenant_id_id_key').on(t.tenantId, t.id),
+  uniqueIndex('clinical_documents_verification_code_key').on(t.verificationCode),
+  foreignKey({
+    name: 'clinical_documents_patient_contact_fk',
+    columns: [t.tenantId, t.patientContactId],
+    foreignColumns: [contacts.tenantId, contacts.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'clinical_documents_doctor_fk',
+    columns: [t.tenantId, t.doctorUserId],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  index('clinical_documents_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.issuedAt),
+  check(
+    'clinical_documents_kind_valid',
+    sql`${t.kind} in ('medical_certificate', 'attendance_declaration', 'referral', 'medical_report', 'exam_request')`,
+  ),
+  check('clinical_documents_status_valid', sql`${t.status} in ('issued', 'cancelled')`),
+  check('clinical_documents_title_not_empty', sql`length(btrim(${t.title})) > 0`),
+  check('clinical_documents_body_object', sql`jsonb_typeof(${t.body}) = 'object'`),
+  check('clinical_documents_body_size', sql`length(${t.body}::text) <= 20000`),
+]).enableRLS();
+
+export const preConsultSummaries = pgTable('pre_consult_summaries', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  requestedBy: uuid('requested_by').notNull(),
+  promptVersion: text('prompt_version').notNull(),
+  model: text('model').notNull(),
+  analysis: jsonb('analysis').$type<PreConsultSummary>().notNull(),
+  tokensIn: integer('tokens_in').notNull().default(0),
+  tokensOut: integer('tokens_out').notNull().default(0),
+  latencyMs: integer('latency_ms'),
+  ...timestamps(),
+}, (t) => [
+  unique('pre_consult_summaries_tenant_id_id_key').on(t.tenantId, t.id),
+  foreignKey({
+    name: 'pre_consult_summaries_patient_contact_fk',
+    columns: [t.tenantId, t.patientContactId],
+    foreignColumns: [contacts.tenantId, contacts.id],
+  }).onDelete('cascade'),
+  foreignKey({
+    name: 'pre_consult_summaries_requested_by_fk',
+    columns: [t.tenantId, t.requestedBy],
+    foreignColumns: [users.tenantId, users.id],
+  }),
+  index('pre_consult_summaries_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.createdAt),
 ]).enableRLS();

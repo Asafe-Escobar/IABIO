@@ -5,7 +5,12 @@ import {
   classifyAnalyte,
   classifyCheckIn,
   CLINICAL_SPECIALTIES,
+  calculateBmi,
+  classifyBmi,
+  isValidBirthDate,
+  isValidCpf,
   isValidIcd10,
+  normalizeCpf,
   portalOf,
   triageCareMessage,
 } from '../src/clinical.js';
@@ -97,5 +102,35 @@ describe('CID-10', () => {
     expect(isValidIcd10('F32')).toBe(true);
     expect(isValidIcd10('66.9')).toBe(false);
     expect(isValidIcd10('CID-11 1A00')).toBe(false);
+  });
+});
+
+describe('patient registration and vital signs helpers', () => {
+  it('validates CPF check digits and normalizes formatting', () => {
+    expect(isValidCpf('529.982.247-25')).toBe(true);
+    expect(isValidCpf('12345678909')).toBe(true);
+    expect(isValidCpf('52998224724')).toBe(false);
+    expect(isValidCpf('11111111111')).toBe(false);
+    expect(isValidCpf('123')).toBe(false);
+    expect(normalizeCpf('529.982.247-25')).toBe('52998224725');
+  });
+
+  it('accepts real ISO birth dates and rejects future/invalid ones', () => {
+    const now = new Date('2026-06-15T12:00:00Z');
+    expect(isValidBirthDate('1990-05-20', now)).toBe(true);
+    expect(isValidBirthDate('2026-06-15', now)).toBe(true);
+    expect(isValidBirthDate('2026-06-16', now)).toBe(false);
+    expect(isValidBirthDate('2023-02-30', now)).toBe(false);
+    expect(isValidBirthDate('20/05/1990', now)).toBe(false);
+  });
+
+  it('calculates and classifies BMI', () => {
+    expect(calculateBmi(70, 175)).toBe(22.86);
+    expect(calculateBmi(null, 175)).toBeNull();
+    expect(calculateBmi(70, 0)).toBeNull();
+    expect(classifyBmi(22.86)).toBe('normal');
+    expect(classifyBmi(17)).toBe('underweight');
+    expect(classifyBmi(27)).toBe('overweight');
+    expect(classifyBmi(41)).toBe('obesity_3');
   });
 });

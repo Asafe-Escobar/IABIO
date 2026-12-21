@@ -301,3 +301,235 @@ export function triageCareMessage(body: string): CareRouting {
   void CARE_ADMIN_TERMS;
   return 'reception';
 }
+
+// ---------------------------------------------------------------------------
+// Patient registration (contacts): CPF, birth date, sex, address and contacts
+// ---------------------------------------------------------------------------
+export const CONTACT_SEXES = ['female', 'male', 'other', 'not_informed'] as const;
+export type ContactSex = (typeof CONTACT_SEXES)[number];
+
+/** Digits only (accepts formatted CPF on input; persistence is always 11 digits). */
+export function normalizeCpf(value: string): string {
+  return value.replace(/\D/g, '');
+}
+
+/** Validates a Brazilian CPF (11 digits, rejecting repeated digits and bad check digits). */
+export function isValidCpf(value: string): boolean {
+  const digits = normalizeCpf(value);
+  if (digits.length !== 11 || /^(\d)\1{10}$/.test(digits)) return false;
+  const checkDigit = (len: number): number => {
+    let sum = 0;
+    for (let i = 0; i < len; i++) sum += Number(digits[i]) * (len + 1 - i);
+    const rest = (sum * 10) % 11;
+    return rest === 10 ? 0 : rest;
+  };
+  return checkDigit(9) === Number(digits[9]) && checkDigit(10) === Number(digits[10]);
+}
+
+/** ISO calendar date (YYYY-MM-DD), real date, not in the future. */
+export function isValidBirthDate(value: string, now: Date = new Date()): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number) as [number, number, number];
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return false;
+  return value <= now.toISOString().slice(0, 10);
+}
+
+export const contactAddressSchema = z.object({
+  cep: z.string().trim().max(9).nullable().optional(),
+  street: z.string().trim().max(200).nullable().optional(),
+  number: z.string().trim().max(30).nullable().optional(),
+  complement: z.string().trim().max(120).nullable().optional(),
+  district: z.string().trim().max(120).nullable().optional(),
+  city: z.string().trim().max(120).nullable().optional(),
+  state: z.string().trim().max(2).nullable().optional(),
+});
+export type ContactAddress = z.infer<typeof contactAddressSchema>;
+
+// ---------------------------------------------------------------------------
+// Vital signs ranges and BMI
+// ---------------------------------------------------------------------------
+export const VITAL_SIGN_LIMITS = {
+  systolic: { min: 60, max: 260 },
+  diastolic: { min: 30, max: 180 },
+  heartRate: { min: 20, max: 250 },
+  respiratoryRate: { min: 4, max: 80 },
+  temperatureC: { min: 30, max: 45 },
+  oxygenSaturation: { min: 50, max: 100 },
+  weightKg: { min: 1, max: 500 },
+  heightCm: { min: 20, max: 300 },
+  painScale: { min: 0, max: 10 },
+} as const;
+
+/** BMI = weight / (height in meters)^2, rounded to 2 decimals; null when either is missing. */
+export function calculateBmi(weightKg: number | null | undefined, heightCm: number | null | undefined): number | null {
+  if (weightKg == null || heightCm == null || !Number.isFinite(weightKg) || !Number.isFinite(heightCm) || weightKg <= 0 || heightCm <= 0) return null;
+  const meters = heightCm / 100;
+  return Math.round((weightKg / (meters * meters)) * 100) / 100;
+}
+
+export type BmiCategory = 'underweight' | 'normal' | 'overweight' | 'obesity_1' | 'obesity_2' | 'obesity_3';
+
+/** WHO adult BMI bands (used by panels/reports). */
+export function classifyBmi(bmi: number): BmiCategory {
+  if (bmi < 18.5) return 'underweight';
+  if (bmi < 25) return 'normal';
+  if (bmi < 30) return 'overweight';
+  if (bmi < 35) return 'obesity_1';
+  if (bmi < 40) return 'obesity_2';
+  return 'obesity_3';
+}
+
+// ---------------------------------------------------------------------------
+// Specialty assessments (multi-professional record): validated per specialty
+// ---------------------------------------------------------------------------
+export const SPECIALTY_ASSESSMENT_MAX_CHARS = 20_000;
+const assessmentText = z.string().max(SPECIALTY_ASSESSMENT_MAX_CHARS);
+/** Each field accepts free text, a list of items or a simple key/value record (total size capped by the service). */
+const assessmentValue = z.union([
+  assessmentText,
+  z.array(z.union([assessmentText, z.record(z.string(), assessmentText)])).max(100),
+  z.record(z.string(), z.union([assessmentText, z.array(assessmentText).max(100)])).refine((obj) => Object.keys(obj).length <= 100),
+]);
+
+export const SPECIALTY_ASSESSMENT_SCHEMAS = {
+  nutritionist: z
+    .object({
+      recordatorio24h: assessmentValue.optional(),
+      plano: assessmentValue.optional(),
+      metas: assessmentValue.optional(),
+    })
+    .strict(),
+  physiotherapist: z
+    .object({
+      avaliacaoFuncional: assessmentValue.optional(),
+      avaliacao_funcional: assessmentValue.optional(),
+      testesForca: assessmentValue.optional(),
+      testes_forca: assessmentValue.optional(),
+      adm: assessmentValue.optional(),
+    })
+    .strict(),
+  nurse: z
+    .object({
+      sae: assessmentValue.optional(),
+      evolucao: assessmentValue.optional(),
+      procedimentos: assessmentValue.optional(),
+      vacinas: assessmentValue.optional(),
+    })
+    .strict(),
+  physician: z
+    .object({
+      anamnese: assessmentValue.optional(),
+    })
+    .strict(),
+} satisfies Record<ClinicalSpecialty, z.ZodType>;
+export type SpecialtyAssessmentData = Record<string, unknown>;
+
+// ---------------------------------------------------------------------------
+// Clinical documents (certificates, declarations, referrals, reports, requests)
+// ---------------------------------------------------------------------------
+export const CLINICAL_DOCUMENT_KINDS = [
+  'medical_certificate',
+  'attendance_declaration',
+  'referral',
+  'medical_report',
+  'exam_request',
+] as const;
+export type ClinicalDocumentKind = (typeof CLINICAL_DOCUMENT_KINDS)[number];
+export const CLINICAL_DOCUMENT_STATUSES = ['issued', 'cancelled'] as const;
+export type ClinicalDocumentStatus = (typeof CLINICAL_DOCUMENT_STATUSES)[number];
+export const CLINICAL_DOCUMENT_MAX_CHARS = 20_000;
+const docText = z.string().max(CLINICAL_DOCUMENT_MAX_CHARS);
+
+export const CLINICAL_DOCUMENT_BODY_SCHEMAS = {
+  medical_certificate: z
+    .object({
+      text: docText.optional(),
+      content: docText.optional(),
+      purpose: docText.optional(),
+      cid: z.string().max(16).optional(),
+      reason: docText.optional(),
+      days: z.number().int().min(0).max(365).optional(),
+      restDays: z.number().int().min(0).max(365).optional(),
+      date: z.string().max(40).optional(),
+      notes: docText.optional(),
+      observation: docText.optional(),
+      observations: docText.optional(),
+    })
+    .strict(),
+  attendance_declaration: z
+    .object({
+      text: docText.optional(),
+      content: docText.optional(),
+      purpose: docText.optional(),
+      reason: docText.optional(),
+      date: z.string().max(40).optional(),
+      time: z.string().max(20).optional(),
+      period: z.string().max(40).optional(),
+      notes: docText.optional(),
+      observation: docText.optional(),
+    })
+    .strict(),
+  referral: z
+    .object({
+      specialty: z.string().trim().min(1).max(120).optional(),
+      reason: docText.optional(),
+      diagnosis: docText.optional(),
+      cid: z.string().max(16).optional(),
+      summary: docText.optional(),
+      content: docText.optional(),
+      notes: docText.optional(),
+      priority: z.enum(['routine', 'priority', 'urgent']).optional(),
+    })
+    .strict(),
+  medical_report: z
+    .object({
+      summary: docText.optional(),
+      content: docText.optional(),
+      text: docText.optional(),
+      conclusion: docText.optional(),
+      findings: docText.optional(),
+      diagnosis: docText.optional(),
+      impression: docText.optional(),
+      cid: z.string().max(16).optional(),
+      notes: docText.optional(),
+    })
+    .strict(),
+  exam_request: z
+    .object({
+      exams: z
+        .array(
+          z.union([
+            z.string().trim().min(1).max(200),
+            z.object({ name: z.string().trim().min(1).max(200), notes: z.string().max(1000).optional() }).strict(),
+          ]),
+        )
+        .min(1)
+        .max(100)
+        .optional(),
+      items: z.array(z.union([z.string().trim().min(1).max(200), z.object({ name: z.string().trim().min(1).max(200), notes: z.string().max(1000).optional() }).strict()])).min(1).max(100).optional(),
+      tests: z.array(z.string().trim().min(1).max(200)).min(1).max(100).optional(),
+      reason: docText.optional(),
+      diagnosis: docText.optional(),
+      cid: z.string().max(16).optional(),
+      notes: docText.optional(),
+      instructions: docText.optional(),
+      text: docText.optional(),
+      content: docText.optional(),
+      description: docText.optional(),
+    })
+    .strict(),
+} satisfies Record<ClinicalDocumentKind, z.ZodType>;
+
+// ---------------------------------------------------------------------------
+// Pre-consultation AI summary
+// ---------------------------------------------------------------------------
+export const PRE_CONSULT_SUMMARY_PROMPT_VERSION = 'pre-consult-summary-v1';
+export const preConsultSummarySchema = z.object({
+  objective: z.string(),
+  relevantHistory: z.array(z.string()),
+  allergiesMedications: z.array(z.string()),
+  pendingExams: z.array(z.string()),
+  attentionPoints: z.array(z.string()),
+});
+export type PreConsultSummary = z.infer<typeof preConsultSummarySchema>;
