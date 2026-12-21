@@ -37,6 +37,8 @@ describe('connectors', () => {
       mainModel: 'llama3.1:8b',
       baseUrl: 'http://localhost:11434/v1',
     });
+    expect(anthropicConfigSchema.parse({ baseUrl: null }).baseUrl).toBeNull();
+    expect(openaiConfigSchema.parse({ baseUrl: null }).baseUrl).toBeNull();
     expect(anthropicConfigSchema.safeParse({ mainModel: '   ' }).success).toBe(false);
     expect(anthropicConfigSchema.safeParse({ baseUrl: 'ftp://example.com' }).success).toBe(false);
     expect(anthropicConfigSchema.safeParse({ monthlySpendLimitUsd: -5 }).success).toBe(false);

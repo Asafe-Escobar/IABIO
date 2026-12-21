@@ -65,8 +65,8 @@ export const anthropicConfigSchema = z.object({
   keySource: z.enum(['platform', 'own']).default('platform'),
   mainModel: apiModelId.default(DEFAULT_MAIN_MODEL),
   fastModel: apiModelId.default(DEFAULT_FAST_MODEL),
-  /** Custom Anthropic-compatible endpoint; absent = official Anthropic API. */
-  baseUrl: apiBaseUrlSchema.optional(),
+  /** Custom Anthropic-compatible endpoint; absent/null = official Anthropic API. null clears it on update. */
+  baseUrl: apiBaseUrlSchema.nullish(),
   effort: z.enum(EFFORT_LEVELS).default('low'),
   /** Monthly spend cap in USD; null = no cap. */
   monthlySpendLimitUsd: z.number().positive().nullable().default(null),
@@ -81,8 +81,8 @@ export const openaiConfigSchema = z.object({
   keySource: z.enum(['platform', 'own']).default('platform'),
   mainModel: apiModelId.default(DEFAULT_OPENAI_MAIN_MODEL),
   fastModel: apiModelId.default(DEFAULT_OPENAI_FAST_MODEL),
-  /** Custom OpenAI-compatible endpoint (OpenRouter, Groq, Ollama, proxy…); absent = official API. */
-  baseUrl: apiBaseUrlSchema.optional(),
+  /** Custom OpenAI-compatible endpoint (OpenRouter, Groq, Ollama, proxy…); absent/null = official API. null clears it on update. */
+  baseUrl: apiBaseUrlSchema.nullish(),
   effort: z.enum(EFFORT_LEVELS).default('low'),
   /** Monthly spend cap in USD; null = no cap. */
   monthlySpendLimitUsd: z.number().positive().nullable().default(null),

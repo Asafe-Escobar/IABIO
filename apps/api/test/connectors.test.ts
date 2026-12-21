@@ -74,6 +74,11 @@ describe('integrations (connectors)', () => {
     // No vendor lock: any model id and an http(s) API base URL are accepted.
     const any = await env.app.inject({ method: 'PUT', url: '/v1/integrations/anthropic', headers: env.admin.auth, payload: { config: { mainModel: 'gpt-5', fastModel: 'llama-3.1-8b', baseUrl: 'https://openrouter.ai/api/v1' } } });
     expect(any.statusCode).toBe(200);
+    expect(any.json().config.baseUrl).toBe('https://openrouter.ai/api/v1');
+    // Empty baseUrl from the panel clears it (no longer forces the custom endpoint).
+    const cleared = await env.app.inject({ method: 'PUT', url: '/v1/integrations/anthropic', headers: env.admin.auth, payload: { config: { baseUrl: null } } });
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().config.baseUrl).toBeNull();
     const bad = await env.app.inject({ method: 'PUT', url: '/v1/integrations/anthropic', headers: env.admin.auth, payload: { config: { baseUrl: 'ftp://example.com' } } });
     expect(bad.statusCode).toBe(400);
     const noKey = await env.app.inject({
