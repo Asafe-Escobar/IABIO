@@ -49,16 +49,31 @@ export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 const apiModelId = z.string().trim().min(1).max(200);
 
 /**
- * Optional custom API base URL of an OpenAI- or Anthropic-compatible endpoint. Empty = the
- * official API host. http(s) only (local gateways such as Ollama are allowed).
+ * Optional custom API base URL of an OpenAI- or Anthropic-compatible endpoint (only with
+ * keySource `own`). Absent = the official API host. Public HTTPS only: no credentials,
+ * query or fragment, no internal host (same check as MCP servers). DNS, redirects and
+ * clinical-data rules are enforced by the API at call time.
  */
 export const apiBaseUrlSchema = z
   .string()
   .trim()
   .max(500)
   .url()
-  .refine((u) => /^https?:\/\//i.test(u), 'baseUrl must be an http(s) URL')
+  .refine((u) => u.toLowerCase().startsWith('https://'), 'baseUrl must be HTTPS')
+  .refine((u) => {
+    try {
+      const url = new URL(u);
+      return !url.username && !url.password && !url.search && !url.hash && !u.includes('?') && !u.includes('#');
+    } catch {
+      return false;
+    }
+  }, 'baseUrl must not contain credentials, query or fragment')
+  .refine((u) => isPublicUrlHost(u), 'baseUrl must be publicly reachable')
   .transform((u) => u.replace(/\/+$/, ''));
+
+/** A custom endpoint receives the tenant's own key only: never the platform key. */
+const baseUrlNeedsOwnKey = (c: { keySource: 'platform' | 'own'; baseUrl?: string | null | undefined }) => !c.baseUrl || c.keySource === 'own';
+const BASE_URL_NEEDS_OWN_KEY = { message: "baseUrl requires keySource 'own'", path: ['baseUrl'] };
 
 export const anthropicConfigSchema = z.object({
   /** `platform`: our key (env); `own`: the tenant's key, stored encrypted as secret `apiKey`. */
@@ -70,7 +85,7 @@ export const anthropicConfigSchema = z.object({
   effort: z.enum(EFFORT_LEVELS).default('low'),
   /** Monthly spend cap in USD; null = no cap. */
   monthlySpendLimitUsd: z.number().positive().nullable().default(null),
-});
+}).refine(baseUrlNeedsOwnKey, BASE_URL_NEEDS_OWN_KEY);
 export type AnthropicConfig = z.infer<typeof anthropicConfigSchema>;
 
 export const DEFAULT_OPENAI_MAIN_MODEL = 'gpt-5.5';
@@ -86,7 +101,7 @@ export const openaiConfigSchema = z.object({
   effort: z.enum(EFFORT_LEVELS).default('low'),
   /** Monthly spend cap in USD; null = no cap. */
   monthlySpendLimitUsd: z.number().positive().nullable().default(null),
-});
+}).refine(baseUrlNeedsOwnKey, BASE_URL_NEEDS_OWN_KEY);
 export type OpenaiConfig = z.infer<typeof openaiConfigSchema>;
 
 export const voyageConfigSchema = z.object({
@@ -192,6 +207,22 @@ export function isPublicIpAddress(address: string): boolean {
 const PRIVATE_NAME = /(^|\.)(localhost|local|internal|intranet|lan|home|corp|localdomain|home\.arpa)$/;
 
 /**
+ * True when the URL's host may be a public server: IP literals must be public
+ * (WHATWG URL already normalises 2130706433, 0x7f.1…), names must be dotted and
+ * not a private suffix. Name checks alone are bypassed by DNS: the API resolves.
+ */
+export function isPublicUrlHost(u: string): boolean {
+  let host: string;
+  try {
+    host = new URL(u).hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return false;
+  }
+  if (host.startsWith('[') || isIP(host)) return isPublicIpAddress(host);
+  return host.includes('.') && !PRIVATE_NAME.test(host);
+}
+
+/**
  * MCP server URL: public HTTPS only (the Anthropic API connects to it). IP
  * literals must be public (WHATWG URL already normalises 2130706433, 0x7f.1…);
  * names must be dotted and not a private suffix. DNS is checked by the API.
@@ -200,19 +231,7 @@ export const mcpServerUrlSchema = z
   .url()
   .max(2000)
   .refine((u) => u.startsWith('https://'), { message: 'MCP server must be HTTPS' })
-  .refine(
-    (u) => {
-      let host: string;
-      try {
-        host = new URL(u).hostname.toLowerCase().replace(/\.$/, '');
-      } catch {
-        return false;
-      }
-      if (host.startsWith('[') || isIP(host)) return isPublicIpAddress(host);
-      return host.includes('.') && !PRIVATE_NAME.test(host);
-    },
-    { message: 'MCP server must be publicly reachable' },
-  );
+  .refine((u) => isPublicUrlHost(u), { message: 'MCP server must be publicly reachable' });
 
 /** Tool name as the MCP server reports it (and as sent to the Claude API). */
 export const MCP_TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;

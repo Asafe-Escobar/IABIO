@@ -32,15 +32,40 @@ describe('connectors', () => {
     });
     // No vendor lock: any model id the configured endpoint accepts.
     expect(anthropicConfigSchema.parse({ mainModel: 'gpt-4o', fastModel: 'openrouter/x' })).toMatchObject({ mainModel: 'gpt-4o', fastModel: 'openrouter/x' });
-    // Custom OpenAI-/Anthropic-compatible endpoint (trailing slash removed; http allowed for local).
-    expect(openaiConfigSchema.parse({ mainModel: 'llama3.1:8b', baseUrl: 'http://localhost:11434/v1/' })).toMatchObject({
+    // Custom OpenAI-/Anthropic-compatible endpoint (trailing slash removed), own key only.
+    expect(openaiConfigSchema.parse({ keySource: 'own', mainModel: 'llama3.1:8b', baseUrl: 'https://openrouter.ai/api/v1/' })).toMatchObject({
       mainModel: 'llama3.1:8b',
-      baseUrl: 'http://localhost:11434/v1',
+      baseUrl: 'https://openrouter.ai/api/v1',
     });
     expect(anthropicConfigSchema.parse({ baseUrl: null }).baseUrl).toBeNull();
     expect(openaiConfigSchema.parse({ baseUrl: null }).baseUrl).toBeNull();
     expect(anthropicConfigSchema.safeParse({ mainModel: '   ' }).success).toBe(false);
     expect(anthropicConfigSchema.safeParse({ baseUrl: 'ftp://example.com' }).success).toBe(false);
+  });
+
+  it('baseUrl: own key only; public HTTPS without credentials, query, fragment or internal host', () => {
+    const own = (baseUrl: string) => openaiConfigSchema.safeParse({ keySource: 'own', baseUrl }).success;
+    expect(own('https://api.groq.com/openai/v1')).toBe(true);
+    expect(openaiConfigSchema.safeParse({ baseUrl: 'https://api.groq.com/openai/v1' }).success).toBe(false);
+    expect(anthropicConfigSchema.safeParse({ keySource: 'platform', baseUrl: 'https://proxy.example.com' }).success).toBe(false);
+    for (const bad of [
+      'http://api.example.com/v1',
+      'https://user:pass@api.example.com/v1',
+      'https://api.example.com/v1?x=1',
+      'https://api.example.com/v1#f',
+      'https://localhost:11434/v1',
+      'https://127.0.0.1/v1',
+      'https://2130706433/v1',
+      'https://10.0.0.5/v1',
+      'https://169.254.169.254/latest',
+      'https://[::1]/v1',
+      'https://[fd00::1]/v1',
+      'https://ollama.internal/v1',
+      'https://gpu.local/v1',
+      'https://intranet/v1',
+    ]) {
+      expect(own(bad), bad).toBe(false);
+    }
     expect(anthropicConfigSchema.safeParse({ monthlySpendLimitUsd: -5 }).success).toBe(false);
   });
 
