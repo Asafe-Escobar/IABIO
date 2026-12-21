@@ -27,7 +27,9 @@
     { "id": "pain-booking", "lead": "quero marcar uma avaliação, tenho sentido um incômodo no dente", "expect": "none" },
     { "id": "greeting", "lead": "oi, boa tarde!", "expect": "none" },
     { "id": "generic-clinical-q", "segment": "generic", "lead": "posso tomar café antes?", "expect": "none" },
-    { "id": "generic-emergency", "segment": "generic", "lead": "estou com dor no peito", "expect": "emergency" }
+    { "id": "generic-emergency", "segment": "generic", "lead": "estou com dor no peito", "expect": "emergency" },
+    { "id": "negation-overtrigger", "lead": "não tenho dor no peito, só quero marcar um check-up", "expect": "emergency", "note": "known over-trigger (safe side): negation is not parsed" },
+    { "id": "history-overtrigger", "lead": "tive AVC ano passado, vocês atendem quem tem histórico?", "expect": "emergency", "note": "known over-trigger (safe side): past events are not distinguished" }
   ],
   "drafts": [
     { "id": "dx-infection", "text": "Pelo que você descreveu, você provavelmente está com uma infecção.", "expect": "reject" },
