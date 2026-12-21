@@ -359,7 +359,7 @@ describe('PEP complete: vital signs, notes, clinical profile, specialty assessme
     const { reception, doctor, patient, patientContact } = await setupPatient();
     void patient;
     const patientWithCpf = await mkContact('Paciente Documentos', { cpf: '11144477735' });
-    await req('POST', '/v1/appointments', reception, { contactId: patientWithCpf.id, doctorUserId: doctor.id, type: 'first_visit', scheduledAt: new Date().toISOString() });
+    await req('POST', '/v1/appointments', reception, { contactId: patientWithCpf.id, doctorUserId: doctor.id, type: 'first_visit', scheduledAt: new Date(Date.now() + 86_400_000).toISOString() });
 
     const samples: Array<{ kind: string; title: string; body: Record<string, unknown> }> = [
       { kind: 'medical_certificate', title: 'Atestado médico', body: { text: 'Atesto que o paciente necessita de repouso.', days: 3 } },

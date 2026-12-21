@@ -170,7 +170,7 @@ describe('clinical CRM + PEP: sector hierarchy', () => {
     const doctor = await mkUser('doctor');
     const c1 = await mkContact('Paciente 1');
     const c2 = await mkContact('Paciente 2');
-    for (const c of [c1, c2]) expect((await req('POST', '/v1/appointments', reception, { contactId: c.id, doctorUserId: doctor.id, type: 'first_visit', scheduledAt: new Date().toISOString() })).statusCode).toBe(201);
+    for (const [i, c] of [c1, c2].entries()) expect((await req('POST', '/v1/appointments', reception, { contactId: c.id, doctorUserId: doctor.id, type: 'first_visit', scheduledAt: new Date(Date.now() + i * 7_200_000).toISOString() })).statusCode).toBe(201);
     const p1 = await mkUser('patient', { patientContactId: c1.id });
     const p2 = await mkUser('patient', { patientContactId: c2.id });
 

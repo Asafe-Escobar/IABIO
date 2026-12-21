@@ -58,6 +58,8 @@ import {
 } from '../services/clinical-record.js';
 import { buildCareSuggestionInput, listCareThreadMessages, listCareThreads, listPatientCareMessages, sendPatientCareMessage, sendTeamCareMessage } from '../services/care-chat.js';
 import { findExamForAttachment, getExamAttachment, readAttachmentBytes, saveExamAttachment } from '../services/exam-files.js';
+import { extractExamWithAi, type ExamVisionRunner } from '../services/exam-vision.js';
+import { transcribeAudio, type AudioTranscriptionRunner } from '../services/audio-transcription.js';
 import { logAccess } from '../services/access-logs.js';
 import {
   addAllergy,
@@ -107,6 +109,7 @@ import {
   listPatientAppointments,
   listPatientCheckIns,
   listPatientConsents,
+  listPatientDocuments,
   listPatientExams,
   listPatientMeasurements,
   listPatientPrescriptions,
@@ -433,6 +436,34 @@ const reportDto = z.object({
   updatedAt: z.date(),
 });
 const patientDto = z.object({ id: z.uuid(), name: z.string().nullable() });
+const examExtractionAnalyteDto = z.object({
+  name: z.string(),
+  label: nullableText,
+  value: z.number(),
+  unit: nullableText,
+  referenceMin: numeric,
+  referenceMax: numeric,
+  targetMin: numeric,
+  targetMax: numeric,
+  confidence: z.number().nullable(),
+});
+const examExtractionDto = z.object({
+  analytes: z.array(examExtractionAnalyteDto),
+  notes: nullableText,
+  attachmentId: z.uuid(),
+  applied: z.boolean(),
+});
+const patientDocumentDto = z.object({
+  id: z.uuid(),
+  kind: z.enum(CLINICAL_DOCUMENT_KINDS),
+  title: z.string(),
+  body: z.record(z.string(), z.unknown()),
+  issuedAt: z.date(),
+  issuerName: z.string(),
+  specialty: z.enum(CLINICAL_SPECIALTIES),
+  verificationCode: z.string(),
+  status: z.enum(CLINICAL_DOCUMENT_STATUSES),
+});
 const checkInSchema = z.object({
   energy: z.number().int().min(1).max(5),
   sleep: z.number().int().min(1).max(5),
@@ -463,9 +494,15 @@ function patientOf(req: { user: { id: string; tenantId: string; patientContactId
   return { id: req.user.id, tenantId: req.user.tenantId, patientContactId: req.user.patientContactId, ip: req.ip, userAgent: typeof ua === 'string' ? ua : null };
 }
 
-export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi: ClinicalAiRunner; textAi: TextAiRunner }> = async (app, { ctx, clinicalAi, textAi }) => {
-  // Multipart uploads (exam documents/photos), encapsulated to this plugin.
-  await app.register(fastifyMultipart, { limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 4 } });
+export const clinicalRoutes: FastifyPluginAsyncZod<{
+  ctx: ServiceCtx;
+  clinicalAi: ClinicalAiRunner;
+  textAi: TextAiRunner;
+  examVision: ExamVisionRunner;
+  audioTranscription: AudioTranscriptionRunner;
+}> = async (app, { ctx, clinicalAi, textAi, examVision, audioTranscription }) => {
+  // Multipart uploads (exam documents/photos up to 10 MB, voice dictation up to 25 MB), encapsulated to this plugin.
+  await app.register(fastifyMultipart, { limits: { fileSize: 25 * 1024 * 1024, files: 1, fields: 4 } });
   const commercial = { preHandler: app.requireRole(...COMMERCIAL), schema: { security: bearer } };
   // Admin (master) has access to everything the doctor and the reception have.
   const doctorOnly = { preHandler: app.requireRole('doctor', 'admin'), schema: { security: bearer } };
@@ -840,6 +877,22 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
     async (req) => ({ items: await listExamAlerts(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId) }),
   );
 
+  app.post(
+    '/clinical/exams/:examId/ai-extract',
+    {
+      ...doctorOnly,
+      schema: {
+        ...doctorOnly.schema,
+        tags: ['clinical'],
+        description: 'Extrai analitos de exame anexado (PDF ou imagem) com IA de visão/OCR. apply=true insere os analitos (até 30) e marca o exame como revisado.',
+        params: z.object({ examId: z.uuid() }),
+        body: z.object({ attachmentId: z.uuid().optional(), apply: z.boolean().optional() }).nullish(),
+        response: { 200: examExtractionDto, ...authErrors },
+      },
+    },
+    async (req) => extractExamWithAi(ctx.db, examVision, req.user.tenantId, doctorOf(req), req.params.examId, req.body ?? {}),
+  );
+
   app.get(
     '/clinical/patients/:patientContactId/prescriptions',
     { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], params: contactIdParam, response: { 200: z.object({ items: z.array(prescriptionDto) }), ...authErrors } } },
@@ -1110,6 +1163,11 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
 
   // ------------------------------------------------------------------ patient portal
   app.get(
+    '/patient/documents',
+    { ...patientOnly, schema: { ...patientOnly.schema, tags: ['patient'], description: 'Documentos clínicos emitidos do próprio paciente (exclui cancelados).', response: { 200: z.object({ items: z.array(patientDocumentDto) }), ...authErrors } } },
+    async (req) => ({ items: await listPatientDocuments(ctx.db, patientOf(req)) }),
+  );
+  app.get(
     '/patient/reports',
     { ...patientOnly, schema: { ...patientOnly.schema, tags: ['patient'], description: 'Somente relatórios publicados pelo médico.', response: { 200: z.object({ items: z.array(z.object({ id: z.uuid(), title: z.string(), summary: z.string(), focus90Days: nullableText, metrics: z.record(z.string(), z.unknown()).nullable(), publishedAt: z.date().nullable() })) }), ...authErrors } } },
     async (req) => ({ items: await listPublishedReports(ctx.db, patientOf(req)) }),
@@ -1332,6 +1390,41 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
     '/clinical/patients/:patientContactId/timeline',
     { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], description: 'Trilha de evolução: todos os eventos do plano integrado (consultas, prontuários, medidas, exames, receitas, check-ins, relatórios e IA), mais recentes primeiro.', params: contactIdParam, response: { 200: z.object({ items: z.array(timelineEventDto) }), ...authErrors } } },
     async (req) => ({ items: await getPatientTimeline(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId) }),
+  );
+
+  // ------------------------------------------------------------------ voice dictation (scribe): transcription only, never saves a note
+  async function readAudioUpload(req: { isMultipart: () => boolean; file: () => Promise<{ filename: string; mimetype: string; toBuffer: () => Promise<Buffer> } | undefined> }): Promise<{ filename: string; mimetype: string; data: Buffer }> {
+    if (!req.isMultipart()) throw new AppError('BAD_REQUEST', 'Envie multipart/form-data com o campo file');
+    const part = await req.file();
+    if (!part) throw new AppError('BAD_REQUEST', 'Campo file ausente');
+    try {
+      return { filename: part.filename, mimetype: part.mimetype, data: await part.toBuffer() };
+    } catch {
+      throw new AppError('PAYLOAD_TOO_LARGE', 'Áudio maior que 25 MB');
+    }
+  }
+  app.post(
+    '/clinical/patients/:patientContactId/transcribe',
+    {
+      ...doctorOnly,
+      schema: {
+        ...doctorOnly.schema,
+        tags: ['clinical'],
+        description: 'Transcreve um ditado em áudio (WEBM, OGG, MP3, M4A ou WAV até 25 MB) usando o conector de transcrição do tenant. Não salva prontuário.',
+        params: contactIdParam,
+        response: { 200: z.object({ text: z.string() }), ...authErrors },
+      },
+    },
+    async (req) => {
+      await assertDoctorPatient(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId);
+      const file = await readAudioUpload(req as never);
+      return transcribeAudio(audioTranscription, {
+        tenantId: req.user.tenantId,
+        buffer: file.data,
+        mimetype: file.mimetype,
+        filename: file.filename,
+      });
+    },
   );
 
   // ------------------------------------------------------------------ exam documents/photos (private files)

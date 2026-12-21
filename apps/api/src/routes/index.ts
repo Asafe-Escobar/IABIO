@@ -24,6 +24,8 @@ import { webhookRoutes } from './webhooks.js';
 import { reportRoutes } from './reports.js';
 import { clinicalRoutes } from './clinical.js';
 import { makeDefaultClinicalAiRunner, makeDefaultTextAiRunner } from '../services/clinical-ai.js';
+import { makeDefaultExamVisionRunner } from '../services/exam-vision.js';
+import { makeDefaultAudioTranscriptionRunner } from '../services/audio-transcription.js';
 import { registrationRoutes } from './registrations.js';
 import { aiChatRoutes } from './ai-chat.js';
 
@@ -45,6 +47,8 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
   const playground = { connectors, embedderFor: app.embedderFor, runner: deps.sandboxRunner };
   const clinicalAi = deps.clinicalAi ?? makeDefaultClinicalAiRunner(ctx, connectors);
   const textAi = deps.textAi ?? makeDefaultTextAiRunner(ctx, connectors);
+  const examVision = deps.examVision ?? makeDefaultExamVisionRunner(ctx, connectors);
+  const audioTranscription = deps.audioTranscription ?? makeDefaultAudioTranscriptionRunner(ctx, connectors);
 
   await app.register(
     async (v1) => {
@@ -61,7 +65,7 @@ export const registerRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (app,
       await v1.register(instanceRoutes, { ctx });
       await v1.register(brainRoutes, { ctx, playground });
       await v1.register(reportRoutes, { ctx });
-      await v1.register(clinicalRoutes, { ctx, clinicalAi, textAi });
+      await v1.register(clinicalRoutes, { ctx, clinicalAi, textAi, examVision, audioTranscription });
       await v1.register(registrationRoutes, { ctx });
       await v1.register(aiChatRoutes, { ctx, textAi });
     },

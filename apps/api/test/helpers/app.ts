@@ -6,6 +6,8 @@ import type { UserRole } from '@crm/shared';
 import { FakeEmbedder } from '@crm/agent-core';
 import { buildApp, type App } from '../../src/app.js';
 import type { ClinicalAiRunner, ClinicalAiRunnerInput } from '../../src/services/clinical-ai.js';
+import type { ExamVisionInput, ExamVisionRunner } from '../../src/services/exam-vision.js';
+import type { AudioTranscriptionInput, AudioTranscriptionRunner } from '../../src/services/audio-transcription.js';
 import { createMemoryPublisher, type RecordedJob } from '../../src/lib/queue.js';
 import { REALTIME_PAYLOADS, type RealtimeEvent } from '../../src/plugins/realtime.js';
 import type { ServiceCtx } from '../../src/services/context.js';
@@ -33,6 +35,10 @@ export interface TestEnv {
   admin: TestUser;
   /** Every call made to the fake clinical AI runner (system/user/output/tenantId). */
   clinicalAiCalls: ClinicalAiRunnerInput[];
+  /** Every call made to the fake exam vision runner. */
+  examVisionCalls: ExamVisionInput[];
+  /** Every call made to the fake audio transcription runner. */
+  audioTranscriptionCalls: AudioTranscriptionInput[];
   /** Creates a user (and optionally a new tenant) and returns it with a token. */
   user(role: UserRole, opts?: { tenantId?: string }): Promise<TestUser>;
   newTenant(slug: string): Promise<string>;
@@ -42,7 +48,13 @@ export interface TestEnv {
 let seq = 0;
 process.env.STORAGE_DIR = process.env.STORAGE_DIR ?? path.join(os.tmpdir(), 'crm-api-test-storage');
 
-export async function createTestEnv(configOverrides: Record<string, string> = {}): Promise<TestEnv> {
+export interface TestEnvRunners {
+  clinicalAi?: ClinicalAiRunner;
+  examVision?: ExamVisionRunner;
+  audioTranscription?: AudioTranscriptionRunner;
+}
+
+export async function createTestEnv(configOverrides: Record<string, string> = {}, runnerOverrides: TestEnvRunners = {}): Promise<TestEnv> {
   // DATABASE_URL_TEST set: real Postgres via postgres-js (catches driver differences PGlite hides)
   const pgUrl = process.env.DATABASE_URL_TEST;
   const tdb = pgUrl
@@ -52,7 +64,7 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
   const gateway = createFakeGateway();
   const embedder = new FakeEmbedder();
   const clinicalAiCalls: ClinicalAiRunnerInput[] = [];
-  const clinicalAi: ClinicalAiRunner = async (input) => {
+  const defaultClinicalAi: ClinicalAiRunner = async (input) => {
     clinicalAiCalls.push(input);
     if (input.output === 'pre_consult_summary') {
       return {
@@ -83,6 +95,25 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
       latencyMs: 12,
     };
   };
+  const examVisionCalls: ExamVisionInput[] = [];
+  const defaultExamVision: ExamVisionRunner = async (input) => {
+    examVisionCalls.push(input);
+    return {
+      analytes: [
+        { name: 'ferritina', label: 'Ferritina', value: 45, unit: 'ng/mL', referenceMin: 15, referenceMax: 150, targetMin: 50, targetMax: 200, confidence: 0.92 },
+        { name: 'vitamina_d', label: 'Vitamina D', value: 35, unit: 'ng/mL', referenceMin: 30, referenceMax: 100, targetMin: 40, targetMax: 60, confidence: 0.88 },
+      ],
+      notes: 'Extração simulada de teste',
+    };
+  };
+  const audioTranscriptionCalls: AudioTranscriptionInput[] = [];
+  const defaultAudioTranscription: AudioTranscriptionRunner = async (input) => {
+    audioTranscriptionCalls.push(input);
+    return { text: 'Transcrição simulada do ditado clínico.', model: 'fake-transcription' };
+  };
+  const clinicalAi = runnerOverrides.clinicalAi ?? defaultClinicalAi;
+  const examVision = runnerOverrides.examVision ?? defaultExamVision;
+  const audioTranscription = runnerOverrides.audioTranscription ?? defaultAudioTranscription;
   const textAi = async () => ({
     answer: 'Resposta de teste com base nos dados: a clínica tem 3 profissionais clínicos ativos.',
     sources: ['equipe ativa'],
@@ -92,7 +123,7 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
     tokensOut: 30,
     latencyMs: 8,
   });
-  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, embedderFor: async () => embedder, clinicalAi, textAi, healthChecks: { db: async () => true } });
+  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, embedderFor: async () => embedder, clinicalAi, textAi, examVision, audioTranscription, healthChecks: { db: async () => true } });
   await app.ready();
 
   // record realtime emissions without needing a socket client
@@ -129,6 +160,8 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
     ctx: { db: tdb.db, publisher, outbox: app.outbox, realtime: app.realtime, piiHashPepper: testConfig(configOverrides).PII_HASH_PEPPER },
     tenantId: tdb.seed.tenantId,
     clinicalAiCalls,
+    examVisionCalls,
+    audioTranscriptionCalls,
     admin: mk(tdb.seed.adminUserId, tdb.seed.tenantId, 'admin'),
     async user(role, opts = {}) {
       const tenantId = opts.tenantId ?? tdb.seed.tenantId;

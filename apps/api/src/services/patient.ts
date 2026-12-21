@@ -3,8 +3,8 @@
  * login (`patientContactId`); published reports, signed prescriptions and the patient's own
  * data only. Drafts, private notes and other patients never leave the clinical sector.
  */
-import { and, asc, checkIns, consents, desc, eq, exams, patientReports, prescriptions, appointments, bodyMeasurements, sql, users, type DbOrTx } from '@crm/db';
-import { classifyAnalyte, classifyCheckIn, type CheckInScores, type ConsentKind } from '@crm/shared';
+import { and, asc, checkIns, clinicalDocuments, consents, desc, eq, exams, patientReports, prescriptions, appointments, bodyMeasurements, sql, users, type DbOrTx } from '@crm/db';
+import { classifyAnalyte, classifyCheckIn, clinicalSpecialtyOf, type CheckInScores, type ConsentKind } from '@crm/shared';
 import { AppError, forbidden, notFound } from '../errors.js';
 import { logAccess, type AccessClient } from './access-logs.js';
 import { listAttachmentsByExam } from './exam-files.js';
@@ -27,6 +27,35 @@ export async function listPublishedReports(db: DbOrTx, actor: PatientActor) {
     .where(and(eq(patientReports.tenantId, actor.tenantId), eq(patientReports.patientContactId, contactId), eq(patientReports.status, 'published')))
     .orderBy(desc(patientReports.publishedAt))
     .limit(100);
+}
+
+/** Issued clinical documents of the patient's own record (cancelled documents are excluded). */
+export async function listPatientDocuments(db: DbOrTx, actor: PatientActor) {
+  const contactId = requirePatientContact(actor);
+  const rows = await db
+    .select({
+      id: clinicalDocuments.id,
+      kind: clinicalDocuments.kind,
+      title: clinicalDocuments.title,
+      body: clinicalDocuments.body,
+      issuedAt: clinicalDocuments.issuedAt,
+      issuerName: users.name,
+      specialty: users.clinicalSpecialty,
+      verificationCode: clinicalDocuments.verificationCode,
+      status: clinicalDocuments.status,
+    })
+    .from(clinicalDocuments)
+    .leftJoin(users, and(eq(users.tenantId, clinicalDocuments.tenantId), eq(users.id, clinicalDocuments.doctorUserId)))
+    .where(
+      and(
+        eq(clinicalDocuments.tenantId, actor.tenantId),
+        eq(clinicalDocuments.patientContactId, contactId),
+        eq(clinicalDocuments.status, 'issued'),
+      ),
+    )
+    .orderBy(desc(clinicalDocuments.issuedAt))
+    .limit(100);
+  return rows.map((r) => ({ ...r, issuerName: r.issuerName ?? '', specialty: clinicalSpecialtyOf(r.specialty) }));
 }
 
 /** Signed prescriptions only, with the verification code of the signed document. */

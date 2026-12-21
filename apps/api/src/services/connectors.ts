@@ -111,6 +111,15 @@ async function integrationRow(db: DbOrTx, tenantId: string, provider: Integratio
   return row;
 }
 
+/** Transcription connector of the tenant: provider/language from config, apiKey from encrypted secrets (null = not configured). */
+export async function getTranscriptionConfig(ctx: ServiceCtx, deps: ConnectorDeps, tenantId: string) {
+  const row = await integrationRow(ctx.db, tenantId, 'transcription');
+  if (!row || !row.enabled) return { provider: 'deepgram' as const, language: 'pt-BR', apiKey: null };
+  const config = INTEGRATION_CONFIG_SCHEMAS.transcription.parse(row.config ?? {});
+  const secrets = readSecrets(row, deps.keys);
+  return { provider: config.provider, language: config.language, apiKey: secrets.apiKey ?? null };
+}
+
 /** OpenAI key for a tenant: its own (connector enabled, keySource own), else the platform's. */
 export async function openaiKeyFor(db: DbOrTx, keys: EncryptionKey[], tenantId: string, platformKey: string | undefined): Promise<string | undefined> {
   const row = await integrationRow(db, tenantId, 'openai');

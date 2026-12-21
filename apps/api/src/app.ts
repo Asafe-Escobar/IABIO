@@ -30,6 +30,8 @@ import type { ConnectionTester } from './lib/connection-tests.js';
 import type { McpClient } from './lib/mcp-client.js';
 import type { SandboxRunner } from './services/playground.js';
 import type { ClinicalAiRunner, TextAiRunner } from './services/clinical-ai.js';
+import type { ExamVisionRunner } from './services/exam-vision.js';
+import type { AudioTranscriptionRunner } from './services/audio-transcription.js';
 import { registerRoutes } from './routes/index.js';
 import { healthRoutes, type HealthCheck } from './routes/health.js';
 
@@ -54,6 +56,10 @@ export interface AppDeps {
   clinicalAi?: ClinicalAiRunner;
   /** Generic text AI runner (data chat, team chat suggestions); tests use a fake. */
   textAi?: TextAiRunner;
+  /** AI vision/OCR extraction of attached exams (tests: a deterministic fake). */
+  examVision?: ExamVisionRunner;
+  /** Clinical voice dictation transcription (tests: a deterministic fake). */
+  audioTranscription?: AudioTranscriptionRunner;
 }
 
 /** Current role of an active user of the token's tenant, or null. */
