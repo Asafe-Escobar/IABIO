@@ -1,0 +1,16 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy web:3000
+}
+
+{$API_DOMAIN} {
+	encode zstd gzip
+	# /internal is for the gateway and the worker only (inside the Docker network).
+	@internal path /internal/*
+	respond @internal 404
+	reverse_proxy api:3001
+}
