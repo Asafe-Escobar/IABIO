@@ -233,6 +233,25 @@ describe('clinical CRM + PEP: sector hierarchy', () => {
     expect(pat.json().role).toBe('patient');
   });
 
+  it('admin (master) has everything the doctor and the reception have; manager stays out of the clinical sector', async () => {
+    const contact = await mkContact('Paciente do Admin');
+    const admin = env.admin;
+    expect((await req('POST', '/v1/appointments', admin, { contactId: contact.id, type: 'first_visit', scheduledAt: new Date().toISOString() })).statusCode).toBe(201);
+    // admin reaches the clinical routes (director-level: any patient), writes, validates and signs
+    const note = await req('POST', `/v1/clinical/patients/${contact.id}/notes`, admin, { subjective: 'Admin no consultório', icdCodes: ['Z00'] });
+    expect(note.statusCode).toBe(201);
+    expect((await req('POST', `/v1/clinical/notes/${note.json().id}/validate`, admin)).json().status).toBe('validated');
+    const rx = await req('POST', `/v1/clinical/patients/${contact.id}/prescriptions`, admin, { kind: 'simple', items: [{ name: 'Vitamina C' }] });
+    expect((await req('POST', `/v1/clinical/prescriptions/${rx.json().id}/sign`, admin)).json().status).toBe('signed');
+    const patients = await req('GET', '/v1/clinical/patients', admin);
+    expect(patients.statusCode).toBe(200);
+    expect(patients.json().items.some((p: { id: string }) => p.id === contact.id)).toBe(true);
+    // manager (gestor) is not the master: still no clinical sector
+    const manager = await mkUser('manager');
+    expect((await req('GET', '/v1/clinical/patients', manager)).statusCode).toBe(403);
+    expect((await req('POST', `/v1/clinical/patients/${contact.id}/notes`, manager, {})).statusCode).toBe(403);
+  });
+
   it('commercial flows: waitlist, packages and payments keep working for reception', async () => {
     const reception = await mkUser('agent');
     const patient = await mkContact('Financeiro');

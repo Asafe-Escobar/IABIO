@@ -287,9 +287,10 @@ const checkInSchema = z.object({
   weekStart: isoDate.optional(),
 });
 
-function doctorOf(req: { user: { id: string; clinicalDirector?: boolean | undefined }; ip: string; headers: Record<string, string | string[] | undefined> }) {
+/** Admin (master) has full access to the clinical sector too, with director-level visibility. */
+function doctorOf(req: { user: { id: string; role: string; clinicalDirector?: boolean | undefined }; ip: string; headers: Record<string, string | string[] | undefined> }) {
   const ua = req.headers['user-agent'];
-  return { id: req.user.id, clinicalDirector: req.user.clinicalDirector === true, ip: req.ip, userAgent: typeof ua === 'string' ? ua : null };
+  return { id: req.user.id, clinicalDirector: req.user.role === 'admin' || req.user.clinicalDirector === true, ip: req.ip, userAgent: typeof ua === 'string' ? ua : null };
 }
 function commercialActor(req: { user: { id: string; role: ClinicalActor['role'] }; ip: string; headers: Record<string, string | string[] | undefined> }): ClinicalActor {
   const ua = req.headers['user-agent'];
@@ -302,7 +303,8 @@ function patientOf(req: { user: { id: string; tenantId: string; patientContactId
 
 export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app, { ctx }) => {
   const commercial = { preHandler: app.requireRole(...COMMERCIAL), schema: { security: bearer } };
-  const doctorOnly = { preHandler: app.requireRole('doctor'), schema: { security: bearer } };
+  // Admin (master) has access to everything the doctor and the reception have.
+  const doctorOnly = { preHandler: app.requireRole('doctor', 'admin'), schema: { security: bearer } };
   const patientOnly = { preHandler: app.requireRole('patient'), schema: { security: bearer } };
   const contactIdParam = z.object({ patientContactId: z.uuid() });
 
