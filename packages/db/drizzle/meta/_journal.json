@@ -141,6 +141,13 @@
       "when": 1797721448815,
       "tag": "0019_platform_admin_totp_step",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797823828545,
+      "tag": "0020_clinical_portals",
+      "breakpoints": true
     }
   ]
 }

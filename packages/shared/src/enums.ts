@@ -37,7 +37,7 @@ export const isTerminalStage = (stage: PipelineStage): boolean =>
 // ---------------------------------------------------------------------------
 // Users / tenants
 // ---------------------------------------------------------------------------
-export const USER_ROLES = ['admin', 'manager', 'agent'] as const;
+export const USER_ROLES = ['admin', 'manager', 'agent', 'doctor', 'patient'] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 export const isUserRole = (v: unknown): v is UserRole => includes(USER_ROLES, v);
 
@@ -190,7 +190,7 @@ export type ConsentSource = (typeof CONSENT_SOURCES)[number];
  * Suggested values for `access_logs` (LGPD access audit, section 11). Columns
  * are text so new actions/resources need no migration.
  */
-export const ACCESS_LOG_ACTIONS = ['view', 'list', 'export', 'takeover', 'send_message', 'update', 'delete'] as const;
+export const ACCESS_LOG_ACTIONS = ['view', 'list', 'export', 'takeover', 'send_message', 'update', 'delete', 'validate', 'sign', 'publish'] as const;
 export type AccessLogAction = (typeof ACCESS_LOG_ACTIONS)[number];
 
 export const ACCESS_LOG_RESOURCE_TYPES = [
@@ -203,6 +203,14 @@ export const ACCESS_LOG_RESOURCE_TYPES = [
   'integration',
   'mcp_server',
   'onboarding_submission',
+  'clinical_note',
+  'prescription',
+  'body_measurement',
+  'exam',
+  'check_in',
+  'patient_report',
+  'consent',
+  'appointment',
 ] as const;
 export type AccessLogResourceType = (typeof ACCESS_LOG_RESOURCE_TYPES)[number];
 

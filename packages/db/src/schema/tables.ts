@@ -43,6 +43,28 @@ import type {
 } from '@crm/shared';
 import { DEFAULT_HANDOFF_THRESHOLD, DEFAULT_TIMEZONE } from '@crm/shared';
 import { id, timestamps, tstz } from './columns.js';
+import type {
+  AllergySeverity,
+  AnamnesisStatus,
+  AppointmentStatus,
+  AppointmentType as ClinicalAppointmentType,
+  CdsAlert,
+  CheckInAlertLevel,
+  CheckInEscalationTarget,
+  ClinicalNoteStatus,
+  ConsentKind,
+  ExamSource,
+  ExamStatus,
+  MeasurementSource,
+  PackageStatus,
+  PaymentMethod,
+  PaymentStatus,
+  PrescriptionItem,
+  PrescriptionKind,
+  PrescriptionStatus,
+  ReportStatus,
+  WaitlistStatus,
+} from '@crm/shared';
 import {
   agentRunStatusEnum,
   businessSegmentEnum,
@@ -143,10 +165,15 @@ export const users = pgTable('users', {
    */
   platformAdminId: uuid('platform_admin_id').references((): AnyPgColumn => platformAdmins.id),
   lastLoginAt: tstz('last_login_at'),
+  /** Clinical director: a doctor who may read every doctor's records in the institution. */
+  clinicalDirector: boolean('clinical_director').notNull().default(false),
+  /** For role `patient`: the contact (the person) this portal login belongs to. */
+  patientContactId: uuid('patient_contact_id'),
   ...timestamps(),
 }, (t) => [
   unique('users_tenant_id_id_key').on(t.tenantId, t.id),
   unique('users_tenant_platform_admin_key').on(t.tenantId, t.platformAdminId),
+  index('users_tenant_patient_idx').on(t.tenantId, t.patientContactId),
   uniqueIndex('users_email_key').on(t.email),
   check('users_email_lowercase', sql`${t.email} = lower(${t.email})`),
   index('users_tenant_role_idx').on(t.tenantId, t.role, t.online),
@@ -1228,4 +1255,271 @@ export const auditLog = pgTable('audit_log', {
   check('audit_log_action_not_empty', sql`length(${t.action}) > 0`),
   index('audit_log_tenant_idx').on(t.tenantId, t.createdAt),
   index('audit_log_platform_admin_idx').on(t.platformAdminId, t.createdAt),
+]).enableRLS();
+
+// ---------------------------------------------------------------------------
+// Clinical CRM + PEP (3 portals: reception / management, clinical, patient)
+// ---------------------------------------------------------------------------
+export const appointments = pgTable('appointments', {
+  id: id(),
+  tenantId: tenantId(),
+  contactId: uuid('contact_id').notNull(),
+  doctorUserId: uuid('doctor_user_id'),
+  type: text('type').$type<ClinicalAppointmentType>().notNull(),
+  specialty: text('specialty'),
+  title: text('title'),
+  scheduledAt: tstz('scheduled_at').notNull(),
+  durationMinutes: integer('duration_minutes').notNull(),
+  status: text('status').$type<AppointmentStatus>().notNull().default('scheduled'),
+  notes: text('notes'),
+  createdBy: uuid('created_by'),
+  ...timestamps(),
+}, (t) => [
+  unique('appointments_tenant_id_id_key').on(t.tenantId, t.id),
+  index('appointments_tenant_scheduled_idx').on(t.tenantId, t.scheduledAt),
+  index('appointments_tenant_contact_idx').on(t.tenantId, t.contactId),
+  index('appointments_tenant_doctor_idx').on(t.tenantId, t.doctorUserId),
+  check('appointments_duration_positive', sql`${t.durationMinutes} > 0`),
+]).enableRLS();
+
+export const waitlistEntries = pgTable('waitlist_entries', {
+  id: id(),
+  tenantId: tenantId(),
+  contactId: uuid('contact_id').notNull(),
+  specialty: text('specialty'),
+  priority: integer('priority').notNull().default(0),
+  notes: text('notes'),
+  status: text('status').$type<WaitlistStatus>().notNull().default('waiting'),
+  createdBy: uuid('created_by'),
+  ...timestamps(),
+}, (t) => [
+  unique('waitlist_entries_tenant_id_id_key').on(t.tenantId, t.id),
+  index('waitlist_entries_tenant_status_idx').on(t.tenantId, t.status, t.priority),
+]).enableRLS();
+
+export const anamnesisForms = pgTable('anamnesis_forms', {
+  id: id(),
+  tenantId: tenantId(),
+  contactId: uuid('contact_id').notNull(),
+  appointmentId: uuid('appointment_id'),
+  token: uuid('token').notNull().defaultRandom(),
+  status: text('status').$type<AnamnesisStatus>().notNull().default('pending'),
+  /** Filled answers: clinical content, never returned to the reception sector. */
+  answers: jsonb('answers').$type<Record<string, unknown>>(),
+  sentAt: tstz('sent_at').notNull().defaultNow(),
+  filledAt: tstz('filled_at'),
+  ...timestamps(),
+}, (t) => [
+  unique('anamnesis_forms_tenant_id_id_key').on(t.tenantId, t.id),
+  uniqueIndex('anamnesis_forms_token_key').on(t.token),
+  index('anamnesis_forms_tenant_contact_idx').on(t.tenantId, t.contactId),
+]).enableRLS();
+
+export const carePackages = pgTable('care_packages', {
+  id: id(),
+  tenantId: tenantId(),
+  contactId: uuid('contact_id').notNull(),
+  name: text('name').notNull(),
+  totalSessions: integer('total_sessions').notNull(),
+  usedSessions: integer('used_sessions').notNull().default(0),
+  priceCents: integer('price_cents').notNull(),
+  status: text('status').$type<PackageStatus>().notNull().default('active'),
+  validUntil: tstz('valid_until'),
+  ...timestamps(),
+}, (t) => [
+  unique('care_packages_tenant_id_id_key').on(t.tenantId, t.id),
+  index('care_packages_tenant_contact_idx').on(t.tenantId, t.contactId),
+  check('care_packages_sessions', sql`${t.totalSessions} > 0 and ${t.usedSessions} >= 0 and ${t.usedSessions} <= ${t.totalSessions}`),
+  check('care_packages_price', sql`${t.priceCents} >= 0`),
+]).enableRLS();
+
+export const payments = pgTable('payments', {
+  id: id(),
+  tenantId: tenantId(),
+  contactId: uuid('contact_id').notNull(),
+  appointmentId: uuid('appointment_id'),
+  packageId: uuid('package_id'),
+  amountCents: integer('amount_cents').notNull(),
+  method: text('method').$type<PaymentMethod>().notNull(),
+  status: text('status').$type<PaymentStatus>().notNull().default('pending'),
+  description: text('description'),
+  receiptNumber: text('receipt_number'),
+  paidAt: tstz('paid_at'),
+  createdBy: uuid('created_by'),
+  ...timestamps(),
+}, (t) => [
+  unique('payments_tenant_id_id_key').on(t.tenantId, t.id),
+  index('payments_tenant_contact_idx').on(t.tenantId, t.contactId),
+  check('payments_amount', sql`${t.amountCents} >= 0`),
+]).enableRLS();
+
+export const clinicalNotes = pgTable('clinical_notes', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  doctorUserId: uuid('doctor_user_id').notNull(),
+  appointmentId: uuid('appointment_id'),
+  subjective: text('subjective').notNull().default(''),
+  objective: text('objective').notNull().default(''),
+  assessment: text('assessment').notNull().default(''),
+  plan: text('plan').notNull().default(''),
+  icdCodes: text('icd_codes').array().notNull().default(sql`'{}'::text[]`),
+  /** Doctor's private notes: never released to the patient portal. */
+  privateNotes: text('private_notes'),
+  status: text('status').$type<ClinicalNoteStatus>().notNull().default('draft'),
+  validatedAt: tstz('validated_at'),
+  validatedBy: uuid('validated_by'),
+  ...timestamps(),
+}, (t) => [
+  unique('clinical_notes_tenant_id_id_key').on(t.tenantId, t.id),
+  index('clinical_notes_tenant_patient_idx').on(t.tenantId, t.patientContactId),
+  index('clinical_notes_tenant_doctor_idx').on(t.tenantId, t.doctorUserId),
+]).enableRLS();
+
+export const bodyMeasurements = pgTable('body_measurements', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  doctorUserId: uuid('doctor_user_id'),
+  measuredAt: tstz('measured_at').notNull(),
+  weightKg: numeric('weight_kg', { precision: 8, scale: 2, mode: 'number' }),
+  bodyFatPct: numeric('body_fat_pct', { precision: 6, scale: 2, mode: 'number' }),
+  leanMassKg: numeric('lean_mass_kg', { precision: 8, scale: 2, mode: 'number' }),
+  skeletalMuscleKg: numeric('skeletal_muscle_kg', { precision: 8, scale: 2, mode: 'number' }),
+  visceralFat: numeric('visceral_fat', { precision: 6, scale: 2, mode: 'number' }),
+  bmrKcal: integer('bmr_kcal'),
+  circumferences: jsonb('circumferences').$type<Record<string, number>>(),
+  skinfolds: jsonb('skinfolds').$type<Record<string, number>>(),
+  source: text('source').$type<MeasurementSource>().notNull().default('manual'),
+  notes: text('notes'),
+  ...timestamps(),
+}, (t) => [
+  unique('body_measurements_tenant_id_id_key').on(t.tenantId, t.id),
+  index('body_measurements_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.measuredAt),
+]).enableRLS();
+
+export const exams = pgTable('exams', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  collectedAt: tstz('collected_at').notNull(),
+  labName: text('lab_name'),
+  source: text('source').$type<ExamSource>().notNull().default('manual'),
+  status: text('status').$type<ExamStatus>().notNull().default('reviewed'),
+  notes: text('notes'),
+  recordedBy: uuid('recorded_by'),
+  ...timestamps(),
+}, (t) => [
+  unique('exams_tenant_id_id_key').on(t.tenantId, t.id),
+  index('exams_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.collectedAt),
+]).enableRLS();
+
+export const examAnalytes = pgTable('exam_analytes', {
+  id: id(),
+  tenantId: tenantId(),
+  examId: uuid('exam_id').notNull(),
+  name: text('name').notNull(),
+  label: text('label'),
+  value: numeric('value', { precision: 14, scale: 4, mode: 'number' }).notNull(),
+  unit: text('unit'),
+  referenceMin: numeric('reference_min', { precision: 14, scale: 4, mode: 'number' }),
+  referenceMax: numeric('reference_max', { precision: 14, scale: 4, mode: 'number' }),
+  targetMin: numeric('target_min', { precision: 14, scale: 4, mode: 'number' }),
+  targetMax: numeric('target_max', { precision: 14, scale: 4, mode: 'number' }),
+  ...timestamps(),
+}, (t) => [
+  unique('exam_analytes_tenant_id_id_key').on(t.tenantId, t.id),
+  index('exam_analytes_tenant_exam_idx').on(t.tenantId, t.examId),
+]).enableRLS();
+
+export const allergies = pgTable('allergies', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  substance: text('substance').notNull(),
+  severity: text('severity').$type<AllergySeverity>().notNull().default('moderate'),
+  notes: text('notes'),
+  recordedBy: uuid('recorded_by'),
+  ...timestamps(),
+}, (t) => [
+  unique('allergies_tenant_id_id_key').on(t.tenantId, t.id),
+  index('allergies_tenant_patient_idx').on(t.tenantId, t.patientContactId),
+]).enableRLS();
+
+export const prescriptions = pgTable('prescriptions', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  doctorUserId: uuid('doctor_user_id').notNull(),
+  appointmentId: uuid('appointment_id'),
+  kind: text('kind').$type<PrescriptionKind>().notNull(),
+  items: jsonb('items').$type<PrescriptionItem[]>().notNull().default(sql`'[]'::jsonb`),
+  notes: text('notes'),
+  status: text('status').$type<PrescriptionStatus>().notNull().default('draft'),
+  safetyAlerts: jsonb('safety_alerts').$type<CdsAlert[]>().notNull().default(sql`'[]'::jsonb`),
+  overrideReason: text('override_reason'),
+  signedAt: tstz('signed_at'),
+  /** Verification code printed as QR in the signed PDF (the ICP-Brasil signature is external). */
+  verificationCode: text('verification_code'),
+  ...timestamps(),
+}, (t) => [
+  unique('prescriptions_tenant_id_id_key').on(t.tenantId, t.id),
+  uniqueIndex('prescriptions_verification_code_key').on(t.verificationCode),
+  index('prescriptions_tenant_patient_idx').on(t.tenantId, t.patientContactId),
+]).enableRLS();
+
+export const checkIns = pgTable('check_ins', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  weekStart: tstz('week_start').notNull(),
+  energy: integer('energy').notNull(),
+  sleep: integer('sleep').notNull(),
+  stress: integer('stress').notNull(),
+  recovery: integer('recovery').notNull(),
+  adherence: integer('adherence').notNull(),
+  notes: text('notes'),
+  alertLevel: text('alert_level').$type<CheckInAlertLevel>().notNull().default('none'),
+  escalatedTo: text('escalated_to').$type<CheckInEscalationTarget>().notNull().default('none'),
+  handledAt: tstz('handled_at'),
+  handledBy: uuid('handled_by'),
+  ...timestamps(),
+}, (t) => [
+  unique('check_ins_tenant_id_id_key').on(t.tenantId, t.id),
+  index('check_ins_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.weekStart),
+  index('check_ins_tenant_alert_idx').on(t.tenantId, t.escalatedTo, t.handledAt),
+  check('check_ins_scores_range', sql`${t.energy} between 1 and 5 and ${t.sleep} between 1 and 5 and ${t.stress} between 1 and 5 and ${t.recovery} between 1 and 5 and ${t.adherence} between 1 and 5`),
+]).enableRLS();
+
+export const patientReports = pgTable('patient_reports', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  doctorUserId: uuid('doctor_user_id').notNull(),
+  title: text('title').notNull(),
+  /** Plain-language summary shown to the patient once published. */
+  summary: text('summary').notNull(),
+  focus90Days: text('focus_90_days'),
+  metrics: jsonb('metrics').$type<Record<string, unknown>>(),
+  status: text('status').$type<ReportStatus>().notNull().default('draft'),
+  publishedAt: tstz('published_at'),
+  ...timestamps(),
+}, (t) => [
+  unique('patient_reports_tenant_id_id_key').on(t.tenantId, t.id),
+  index('patient_reports_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.status),
+]).enableRLS();
+
+export const consents = pgTable('consents', {
+  id: id(),
+  tenantId: tenantId(),
+  contactId: uuid('contact_id').notNull(),
+  kind: text('kind').$type<ConsentKind>().notNull(),
+  granted: boolean('granted').notNull(),
+  grantedAt: tstz('granted_at'),
+  revokedAt: tstz('revoked_at'),
+  source: text('source').notNull().default('portal'),
+  ...timestamps(),
+}, (t) => [
+  unique('consents_tenant_id_id_key').on(t.tenantId, t.id),
+  uniqueIndex('consents_tenant_contact_kind_key').on(t.tenantId, t.contactId, t.kind),
 ]).enableRLS();

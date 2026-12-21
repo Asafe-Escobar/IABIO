@@ -27,6 +27,24 @@ export interface AuthUser {
   /** Set when the super admin acts inside this tenant (id = its proxy user). */
   platformAdminId?: string | undefined;
   mustChangePassword?: boolean | undefined;
+  /** Doctor role: may read every doctor's records in the institution. */
+  clinicalDirector?: boolean | undefined;
+  /** Patient role: the contact this portal login belongs to. */
+  patientContactId?: string | null | undefined;
+}
+
+/** Routes every authenticated role may call (own session only). */
+const SELF_SERVICE_PATHS = new Set(['/v1/auth/me', '/v1/auth/password', '/v1/auth/me/presence']);
+
+/**
+ * Sector isolation: clinical and patient roles only reach their own portal prefix; management
+ * and reception (admin/manager/agent) keep the commercial CRM and never reach clinical routes
+ * (those require the doctor role). Enforced on every request, not only hidden in the UI.
+ */
+export function portalAllows(role: UserRole, routeUrl: string): boolean {
+  if (role === 'doctor') return routeUrl.startsWith('/v1/clinical') || SELF_SERVICE_PATHS.has(routeUrl);
+  if (role === 'patient') return routeUrl.startsWith('/v1/patient') || SELF_SERVICE_PATHS.has(routeUrl);
+  return true;
 }
 
 /** Super admin session (platform routes), from a `typ: 'platform'` token. */
@@ -174,6 +192,7 @@ export const authPlugin = fp<AuthPluginOptions>(
       const current = await resolveUser(request.user);
       if (current === 'suspended') throw new AppError('TENANT_SUSPENDED', 'Instituição suspensa');
       if (!current) throw unauthorized('Usuário inativo ou removido');
+      if (!portalAllows(current.role, request.routeOptions.url ?? '')) throw forbidden('Perfil sem acesso a esta área do sistema');
       request.user = current;
       mustChangeGuard(request, current.mustChangePassword);
     };

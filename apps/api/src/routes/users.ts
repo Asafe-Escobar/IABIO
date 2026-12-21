@@ -29,7 +29,14 @@ export const userRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx }> = async (app
         security: bearer,
         description:
           'Convida um usuário (master: papéis manager/agent). Sem password, gera uma senha temporária devolvida uma única vez em temporaryPassword; o usuário troca no primeiro acesso.',
-        body: z.object({ name: z.string().trim().min(1).max(120), email: z.email().max(254), password: password.optional(), role: z.enum(USER_ROLES) }),
+        body: z.object({
+          name: z.string().trim().min(1).max(120),
+          email: z.email().max(254),
+          password: password.optional(),
+          role: z.enum(USER_ROLES),
+          clinicalDirector: z.boolean().optional(),
+          patientContactId: z.uuid().optional(),
+        }),
         response: { 201: userDto.extend({ temporaryPassword: z.string().optional() }), ...authErrors },
       },
     },

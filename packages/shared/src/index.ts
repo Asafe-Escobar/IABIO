@@ -13,3 +13,4 @@ export * from './connectors.js';
 export * from './onboarding.js';
 export * from './platform.js';
 export * from './resilience.js';
+export * from './clinical.js';

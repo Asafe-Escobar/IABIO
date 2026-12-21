@@ -1,0 +1,256 @@
+/**
+ * Clinical CRM + PEP rules (relatório técnico, 3 portais): portal/sector mapping and the pure
+ * rules shared by API, worker and panel — appointment durations, exam classification, the
+ * prescription safety engine (CDS) and check-in escalation.
+ */
+import type { UserRole } from './enums.js';
+
+// ---------------------------------------------------------------------------
+// Portals (sectors). Each role sees only its own sector; the API enforces it.
+// ---------------------------------------------------------------------------
+export const PORTALS = ['reception', 'management', 'clinical', 'patient'] as const;
+export type Portal = (typeof PORTALS)[number];
+
+export function portalOf(role: UserRole): Portal {
+  if (role === 'doctor') return 'clinical';
+  if (role === 'patient') return 'patient';
+  if (role === 'agent') return 'reception';
+  return 'management';
+}
+
+// ---------------------------------------------------------------------------
+// Appointments & waitlist
+// ---------------------------------------------------------------------------
+export const APPOINTMENT_TYPES = ['first_visit', 'return', 'bioimpedance', 'other'] as const;
+export type AppointmentType = (typeof APPOINTMENT_TYPES)[number];
+/** Default durations from the report: 1st visit 1h30, return 40 min, bioimpedance 20 min. */
+export const APPOINTMENT_DEFAULT_MINUTES: Record<AppointmentType, number> = {
+  first_visit: 90,
+  return: 40,
+  bioimpedance: 20,
+  other: 30,
+};
+export const APPOINTMENT_STATUSES = ['scheduled', 'confirmed', 'attended', 'cancelled', 'no_show'] as const;
+export type AppointmentStatus = (typeof APPOINTMENT_STATUSES)[number];
+export const WAITLIST_STATUSES = ['waiting', 'scheduled', 'cancelled'] as const;
+export type WaitlistStatus = (typeof WAITLIST_STATUSES)[number];
+export const ANAMNESIS_STATUSES = ['pending', 'filled'] as const;
+export type AnamnesisStatus = (typeof ANAMNESIS_STATUSES)[number];
+
+// ---------------------------------------------------------------------------
+// Payments & packages
+// ---------------------------------------------------------------------------
+export const PAYMENT_METHODS = ['pix', 'card'] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+export const PAYMENT_STATUSES = ['pending', 'paid', 'refunded', 'cancelled'] as const;
+export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
+export const PACKAGE_STATUSES = ['active', 'finished', 'cancelled'] as const;
+export type PackageStatus = (typeof PACKAGE_STATUSES)[number];
+
+// ---------------------------------------------------------------------------
+// Clinical record (PEP)
+// ---------------------------------------------------------------------------
+export const CLINICAL_NOTE_STATUSES = ['draft', 'validated'] as const;
+export type ClinicalNoteStatus = (typeof CLINICAL_NOTE_STATUSES)[number];
+export const MEASUREMENT_SOURCES = ['manual', 'bioimpedance_ocr', 'dexa_ocr', 'wearable'] as const;
+export type MeasurementSource = (typeof MEASUREMENT_SOURCES)[number];
+export const EXAM_SOURCES = ['manual', 'ocr_pdf', 'hl7_fhir', 'dicom', 'patient_upload'] as const;
+export type ExamSource = (typeof EXAM_SOURCES)[number];
+export const EXAM_STATUSES = ['pending_review', 'reviewed'] as const;
+export type ExamStatus = (typeof EXAM_STATUSES)[number];
+export const ALLERGY_SEVERITIES = ['mild', 'moderate', 'severe'] as const;
+export type AllergySeverity = (typeof ALLERGY_SEVERITIES)[number];
+
+/** CID-10 code (e.g. `E66.9`, `I10`, `F32`). CID-11/CIAP-2 can be stored as free text with a prefix. */
+export function isValidIcd10(code: string): boolean {
+  return /^[A-Z][0-9]{2}(\.[0-9A-Z]{1,4})?$/.test(code.trim().toUpperCase());
+}
+
+// ---------------------------------------------------------------------------
+// Exam analysis: lab reference range vs. personal performance target + critical alerts
+// ---------------------------------------------------------------------------
+export const ANALYTE_STATUSES = [
+  'in_target',
+  'in_reference',
+  'below_target',
+  'above_target',
+  'below_reference',
+  'above_reference',
+] as const;
+export type AnalyteStatus = (typeof ANALYTE_STATUSES)[number];
+
+export interface AnalyteRanges {
+  value: number;
+  referenceMin?: number | null | undefined;
+  referenceMax?: number | null | undefined;
+  targetMin?: number | null | undefined;
+  targetMax?: number | null | undefined;
+}
+
+export interface AnalyteClassification {
+  status: AnalyteStatus;
+  /** Critical value: far outside the lab reference range (below 50% of the minimum or above 150% of the maximum). */
+  critical: boolean;
+}
+
+/**
+ * Classifies a lab value against both ranges: leaving the lab reference range wins over the
+ * personal target; inside the reference range, the target decides `in_target` or below/above target.
+ */
+export function classifyAnalyte(a: AnalyteRanges): AnalyteClassification {
+  const { value } = a;
+  const refMin = a.referenceMin ?? null;
+  const refMax = a.referenceMax ?? null;
+  if (refMin !== null && value < refMin) return { status: 'below_reference', critical: value < refMin * 0.5 };
+  if (refMax !== null && value > refMax) return { status: 'above_reference', critical: value > refMax * 1.5 };
+  const tMin = a.targetMin ?? null;
+  const tMax = a.targetMax ?? null;
+  if (tMin !== null && value < tMin) return { status: 'below_target', critical: false };
+  if (tMax !== null && value > tMax) return { status: 'above_target', critical: false };
+  if (refMin !== null || refMax !== null) return { status: 'in_target', critical: false };
+  return { status: 'in_target', critical: false };
+}
+
+// ---------------------------------------------------------------------------
+// Prescription safety engine (CDS)
+// ---------------------------------------------------------------------------
+export const PRESCRIPTION_KINDS = ['simple', 'controlled', 'compounded', 'supplement'] as const;
+export type PrescriptionKind = (typeof PRESCRIPTION_KINDS)[number];
+export const PRESCRIPTION_STATUSES = ['draft', 'signed', 'cancelled'] as const;
+export type PrescriptionStatus = (typeof PRESCRIPTION_STATUSES)[number];
+
+export interface PrescriptionItem {
+  name: string;
+  dose?: string | null | undefined;
+  frequency?: string | null | undefined;
+  route?: string | null | undefined;
+  quantity?: string | null | undefined;
+  instructions?: string | null | undefined;
+  /** Dose depends on weight: warn when the weight was not informed. */
+  weightBased?: boolean | undefined;
+}
+
+export interface CdsAlert {
+  code: 'allergy' | 'interaction' | 'renal_adjustment' | 'hepatic_adjustment' | 'weight_missing';
+  severity: 'severe' | 'moderate';
+  message: string;
+  items: string[];
+}
+
+export interface CdsInput {
+  items: readonly Pick<PrescriptionItem, 'name' | 'weightBased'>[];
+  allergies?: readonly { substance: string; severity: AllergySeverity }[];
+  renalImpairment?: boolean | undefined;
+  hepaticImpairment?: boolean | undefined;
+  weightKg?: number | null | undefined;
+}
+
+const norm = (s: string) =>
+  s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+/** Known clinically relevant pairs (normalized stems). Not a full pharmacological database. */
+export const DRUG_INTERACTIONS: readonly { a: string; b: string; severity: 'severe' | 'moderate'; note: string }[] = [
+  { a: 'warfarina', b: 'aas', severity: 'severe', note: 'Risco de sangramento' },
+  { a: 'warfarina', b: 'ibuprofeno', severity: 'severe', note: 'Risco de sangramento' },
+  { a: 'varfarina', b: 'acido acetilsalicilico', severity: 'severe', note: 'Risco de sangramento' },
+  { a: 'sertralina', b: 'tramadol', severity: 'severe', note: 'Risco de síndrome serotoninérgica' },
+  { a: 'fluoxetina', b: 'tramadol', severity: 'severe', note: 'Risco de síndrome serotoninérgica' },
+  { a: 'sinvastatina', b: 'cetoconazol', severity: 'severe', note: 'Risco de miopatia' },
+  { a: 'clopidogrel', b: 'omeprazol', severity: 'moderate', note: 'Pode reduzir a ação antiplaquetária' },
+  { a: 'levotiroxina', b: 'carbonato de calcio', severity: 'moderate', note: 'Reduz a absorção da levotiroxina' },
+];
+
+const RENAL_ADJUST = ['metformina', 'gentamicina', 'ibuprofeno', 'enalapril', 'litio', 'gabapentina'];
+const HEPATIC_ADJUST = ['paracetamol', 'dipirona', 'sinvastatina', 'metotrexato'];
+
+const mentions = (itemName: string, term: string) => {
+  const n = norm(itemName);
+  const t = norm(term);
+  return t.length >= 3 && (` ${n} `.includes(` ${t} `) || n.includes(t));
+};
+
+/**
+ * Checks a prescription against the patient's allergies, known drug interactions and organ
+ * function. Severe alerts block signing until the doctor explicitly overrides with a reason.
+ */
+export function checkPrescriptionSafety(input: CdsInput): { ok: boolean; alerts: CdsAlert[] } {
+  const alerts: CdsAlert[] = [];
+  const names = input.items.map((i) => i.name);
+  for (const allergy of input.allergies ?? []) {
+    for (const item of names) {
+      if (mentions(item, allergy.substance) || mentions(allergy.substance, item)) {
+        alerts.push({
+          code: 'allergy',
+          severity: allergy.severity === 'severe' ? 'severe' : 'moderate',
+          message: `Alergia registrada a ${allergy.substance}: ${item}`,
+          items: [item],
+        });
+      }
+    }
+  }
+  for (const ix of DRUG_INTERACTIONS) {
+    const hitA = names.filter((n) => mentions(n, ix.a));
+    const hitB = names.filter((n) => mentions(n, ix.b));
+    if (hitA.length && hitB.length) {
+      alerts.push({ code: 'interaction', severity: ix.severity, message: `${hitA[0]} + ${hitB[0]}: ${ix.note}`, items: [...hitA, ...hitB] });
+    }
+  }
+  if (input.renalImpairment) {
+    const hits = names.filter((n) => RENAL_ADJUST.some((d) => mentions(n, d)));
+    if (hits.length) alerts.push({ code: 'renal_adjustment', severity: 'moderate', message: `Ajustar dose por função renal: ${hits.join(', ')}`, items: hits });
+  }
+  if (input.hepaticImpairment) {
+    const hits = names.filter((n) => HEPATIC_ADJUST.some((d) => mentions(n, d)));
+    if (hits.length) alerts.push({ code: 'hepatic_adjustment', severity: 'moderate', message: `Cautela por função hepática: ${hits.join(', ')}`, items: hits });
+  }
+  if (input.weightKg == null) {
+    const hits = input.items.filter((i) => i.weightBased).map((i) => i.name);
+    if (hits.length) alerts.push({ code: 'weight_missing', severity: 'moderate', message: `Dose por peso sem peso informado: ${hits.join(', ')}`, items: hits });
+  }
+  return { ok: alerts.every((a) => a.severity !== 'severe'), alerts };
+}
+
+// ---------------------------------------------------------------------------
+// Weekly check-in escalation
+// ---------------------------------------------------------------------------
+export const CHECK_IN_ALERT_LEVELS = ['none', 'administrative', 'clinical'] as const;
+export type CheckInAlertLevel = (typeof CHECK_IN_ALERT_LEVELS)[number];
+export const CHECK_IN_ESCALATION_TARGETS = ['none', 'reception', 'doctor'] as const;
+export type CheckInEscalationTarget = (typeof CHECK_IN_ESCALATION_TARGETS)[number];
+
+export interface CheckInScores {
+  energy: number;
+  sleep: number;
+  stress: number;
+  recovery: number;
+  adherence: number;
+  notes?: string | null | undefined;
+}
+
+const ADMIN_KEYWORDS = ['agendar', 'remarcar', 'reagendar', 'horario', 'consulta', 'atestado', 'recibo', 'pagamento', 'pix', 'nota fiscal', 'duvida'];
+
+/**
+ * Scores are 1..5 (5 = best, except stress where 5 = worst). Any red flag (very low energy,
+ * recovery or adherence; maximum stress) is a clinical alert for the doctor. Otherwise a note
+ * asking for scheduling/payment help is routed to the reception; the rest needs no action.
+ */
+export function classifyCheckIn(scores: CheckInScores): { alertLevel: CheckInAlertLevel; escalatedTo: CheckInEscalationTarget } {
+  const clinical = scores.energy <= 2 || scores.recovery <= 2 || scores.adherence <= 2 || scores.stress >= 5;
+  if (clinical) return { alertLevel: 'clinical', escalatedTo: 'doctor' };
+  const text = norm(scores.notes ?? '');
+  if (text && ADMIN_KEYWORDS.some((k) => text.includes(k))) return { alertLevel: 'administrative', escalatedTo: 'reception' };
+  return { alertLevel: 'none', escalatedTo: 'none' };
+}
+
+// ---------------------------------------------------------------------------
+// Patient portal
+// ---------------------------------------------------------------------------
+export const REPORT_STATUSES = ['draft', 'published'] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+export const CONSENT_KINDS = ['voice_ai', 'sensitive_data', 'wearables', 'data_processing'] as const;
+export type ConsentKind = (typeof CONSENT_KINDS)[number];

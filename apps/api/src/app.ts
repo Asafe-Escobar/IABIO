@@ -62,6 +62,8 @@ export function createDbUserLookup(db: Db): UserLookup {
         active: users.active,
         mustChangePassword: users.mustChangePassword,
         platformAdminId: users.platformAdminId,
+        clinicalDirector: users.clinicalDirector,
+        patientContactId: users.patientContactId,
         tenantStatus: tenants.status,
       })
       .from(users)
@@ -72,11 +74,20 @@ export function createDbUserLookup(db: Db): UserLookup {
       // Super admin inside a tenant: its proxy user, while the admin is active (suspended tenants too).
       if (row.platformAdminId !== u.platformAdminId) return null;
       const admin = await createDbPlatformAdminLookup(db)(u.platformAdminId);
-      return admin ? { id: row.id, tenantId: row.tenantId, role: 'admin', platformAdminId: u.platformAdminId, mustChangePassword: admin.mustChangePassword } : null;
+      return admin
+        ? { id: row.id, tenantId: row.tenantId, role: 'admin', platformAdminId: u.platformAdminId, mustChangePassword: admin.mustChangePassword, clinicalDirector: false, patientContactId: null }
+        : null;
     }
     if (row.platformAdminId) return null; // proxy users never log in by themselves
     if (row.tenantStatus === 'suspended') return 'suspended';
-    return { id: row.id, tenantId: row.tenantId, role: row.role, mustChangePassword: row.mustChangePassword };
+    return {
+      id: row.id,
+      tenantId: row.tenantId,
+      role: row.role,
+      mustChangePassword: row.mustChangePassword,
+      clinicalDirector: row.clinicalDirector,
+      patientContactId: row.patientContactId,
+    };
   };
 }
 

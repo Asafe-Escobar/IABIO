@@ -54,7 +54,7 @@ describe('pipeline stages', () => {
 
 describe('spec enums', () => {
   it('users.role', () => {
-    expect(USER_ROLES).toEqual(['admin', 'manager', 'agent']);
+    expect(USER_ROLES).toEqual(['admin', 'manager', 'agent', 'doctor', 'patient']);
     expect(isUserRole('admin')).toBe(true);
     expect(isUserRole('root')).toBe(false);
   });
