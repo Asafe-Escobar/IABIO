@@ -72,6 +72,20 @@ export const agentSettingsSchema = z.object({
     })
     .partial()
     .nullish(),
+  /** Scheduling by the AI; null = the AI does not schedule. Google needs the tenant's OAuth connection. */
+  calendar: z
+    .object({
+      provider: z.enum(['google', 'internal']).default('internal'),
+      durationMinutes: z.number().int().min(10).max(480).default(30),
+      minNoticeMinutes: z.number().int().min(0).max(10_080).default(120),
+      horizonDays: z.number().int().min(1).max(60).default(14),
+      appointmentType: z.string().default('first_visit'),
+    })
+    .nullish(),
+  /** Appointment reminders 24h and 2h before, with attendance confirmation. */
+  reminders: z.object({ enabled: z.boolean().default(true) }).nullish(),
+  /** Follow-ups of a stalled lead or an abandoned scheduling (max 2 in 72h, 08-20h). */
+  followups: z.object({ enabled: z.boolean().default(true) }).nullish(),
 });
 export type AgentSettings = z.infer<typeof agentSettingsSchema>;
 
