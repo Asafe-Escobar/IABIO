@@ -3,6 +3,7 @@
  * columns (e.g. users.password_hash) are stripped by the serializer and never leak.
  */
 import { CLINICAL_SPECIALTIES,
+  CONTACT_SEXES,
   ATTRIBUTION_SOURCES,
   CONSENT_SOURCES,
   CONVERSATION_STATUSES,
@@ -61,6 +62,18 @@ export const managedUserDto = userDto
   .extend({ clinicalSpecialty: z.enum(CLINICAL_SPECIALTIES).nullable(), patientContactId: z.uuid().nullable() })
   .meta({ id: 'ManagedUser' });
 
+const contactAddressDto = z
+  .object({
+    cep: z.string().nullable().optional(),
+    street: z.string().nullable().optional(),
+    number: z.string().nullable().optional(),
+    complement: z.string().nullable().optional(),
+    district: z.string().nullable().optional(),
+    city: z.string().nullable().optional(),
+    state: z.string().nullable().optional(),
+  })
+  .nullable();
+
 export const contactDto = z
   .object({
     id: z.uuid(),
@@ -74,6 +87,16 @@ export const contactDto = z
     legalBasis: z.string().nullable(),
     optedOut: z.boolean(),
     optedOutAt: z.date().nullable(),
+    cpf: z.string().nullable(),
+    birthDate: z.string().nullable(),
+    sex: z.enum(CONTACT_SEXES).nullable(),
+    address: contactAddressDto,
+    guardianName: z.string().nullable(),
+    guardianPhone: z.string().nullable(),
+    emergencyContactName: z.string().nullable(),
+    emergencyContactPhone: z.string().nullable(),
+    insuranceName: z.string().nullable(),
+    insuranceNumber: z.string().nullable(),
     createdAt: z.date(),
     updatedAt: z.date(),
   })
