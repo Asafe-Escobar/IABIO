@@ -22,7 +22,7 @@ export function portalOf(role: UserRole): Portal {
 // ---------------------------------------------------------------------------
 // Clinical team: the patient goes through every professional; the record is shared.
 // ---------------------------------------------------------------------------
-export const CLINICAL_SPECIALTIES = ['physician', 'nutritionist', 'nurse'] as const;
+export const CLINICAL_SPECIALTIES = ['physician', 'nutritionist', 'nurse', 'physiotherapist'] as const;
 export type ClinicalSpecialty = (typeof CLINICAL_SPECIALTIES)[number];
 export const DEFAULT_CLINICAL_SPECIALTY: ClinicalSpecialty = 'physician';
 export const clinicalSpecialtyOf = (v: string | null | undefined): ClinicalSpecialty =>
@@ -280,3 +280,24 @@ export const REPORT_STATUSES = ['draft', 'published'] as const;
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
 export const CONSENT_KINDS = ['voice_ai', 'sensitive_data', 'wearables', 'data_processing'] as const;
 export type ConsentKind = (typeof CONSENT_KINDS)[number];
+
+// ---------------------------------------------------------------------------
+// Professional registration (each clinic registers its professionals; the manager releases)
+// ---------------------------------------------------------------------------
+export const PROFESSIONAL_REGISTRATION_STATUSES = ['pending', 'approved', 'rejected'] as const;
+export type ProfessionalRegistrationStatus = (typeof PROFESSIONAL_REGISTRATION_STATUSES)[number];
+
+// ---------------------------------------------------------------------------
+// Care chat (patient <-> team) routing heuristic. Clinical terms always win.
+// ---------------------------------------------------------------------------
+export const CARE_ROUTINGS = ['reception', 'clinical'] as const;
+export type CareRouting = (typeof CARE_ROUTINGS)[number];
+const CARE_CLINICAL_TERMS = ['sintoma', 'dor', 'febre', 'remedio', 'medicacao', 'efeito', 'tontura', 'pressao', 'alergia', 'exame', 'resultado', 'receita', 'dose', 'enjoo', 'falta de ar', 'inchaço', 'inchaco', 'sangramento', 'desmaio', 'vomito', 'ansiedade'];
+const CARE_ADMIN_TERMS = ['agendar', 'remarcar', 'reagendar', 'horario', 'consulta', 'atestado', 'recibo', 'pagamento', 'pix', 'nota fiscal', 'convenio', 'plano de saude', 'endereco'];
+/** Routes a patient chat message to the clinical team (symptoms, meds, results) or the reception. */
+export function triageCareMessage(body: string): CareRouting {
+  const text = norm(body);
+  if (CARE_CLINICAL_TERMS.some((t) => text.includes(t))) return 'clinical';
+  void CARE_ADMIN_TERMS;
+  return 'reception';
+}

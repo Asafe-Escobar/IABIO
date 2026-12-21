@@ -50,8 +50,10 @@ import type {
   AppointmentType as ClinicalAppointmentType,
   CdsAlert,
   CheckInAlertLevel,
+  CareRouting,
   CheckInEscalationTarget,
   ClinicalAiAnalysis,
+  ProfessionalRegistrationStatus,
   ClinicalNoteStatus,
   ClinicalSpecialty,
   ConsentKind,
@@ -1546,4 +1548,77 @@ export const clinicalAiAnalyses = pgTable('clinical_ai_analyses', {
 }, (t) => [
   unique('clinical_ai_analyses_tenant_id_id_key').on(t.tenantId, t.id),
   index('clinical_ai_analyses_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.createdAt),
+]).enableRLS();
+
+/** Professionals registered by each clinic; the manager (admin/manager) releases them into users. */
+export const professionalRegistrations = pgTable('professional_registrations', {
+  id: id(),
+  tenantId: tenantId(),
+  name: text('name').notNull(),
+  email: text('email').notNull(),
+  passwordHash: text('password_hash').notNull(),
+  specialty: text('specialty').$type<ClinicalSpecialty>().notNull(),
+  /** Council registration (CRM, CRN, COREN, CREFITO...). */
+  registry: text('registry').notNull(),
+  phone: text('phone'),
+  status: text('status').$type<ProfessionalRegistrationStatus>().notNull().default('pending'),
+  rejectionReason: text('rejection_reason'),
+  reviewedBy: uuid('reviewed_by'),
+  reviewedAt: tstz('reviewed_at'),
+  createdUserId: uuid('created_user_id'),
+  ...timestamps(),
+}, (t) => [
+  unique('professional_registrations_tenant_id_id_key').on(t.tenantId, t.id),
+  uniqueIndex('professional_registrations_email_key').on(t.email),
+  index('professional_registrations_tenant_status_idx').on(t.tenantId, t.status),
+]).enableRLS();
+
+/** Staff chat with the clinic database ("treinado com o banco"): message history per user. */
+export const aiChatMessages = pgTable('ai_chat_messages', {
+  id: id(),
+  tenantId: tenantId(),
+  userId: uuid('user_id').notNull(),
+  role: text('role').$type<'user' | 'assistant'>().notNull(),
+  content: text('content').notNull(),
+  model: text('model'),
+  tokensIn: integer('tokens_in').notNull().default(0),
+  tokensOut: integer('tokens_out').notNull().default(0),
+  ...timestamps(),
+}, (t) => [
+  unique('ai_chat_messages_tenant_id_id_key').on(t.tenantId, t.id),
+  index('ai_chat_messages_tenant_user_idx').on(t.tenantId, t.userId, t.createdAt),
+]).enableRLS();
+
+/** Patient <-> team chat (one thread per patient contact). */
+export const careMessages = pgTable('care_messages', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  sender: text('sender').$type<'patient' | 'team'>().notNull(),
+  senderUserId: uuid('sender_user_id'),
+  body: text('body').notNull(),
+  /** Triage of patient messages: clinical team or reception. */
+  routedTo: text('routed_to').$type<CareRouting>(),
+  ...timestamps(),
+}, (t) => [
+  unique('care_messages_tenant_id_id_key').on(t.tenantId, t.id),
+  index('care_messages_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.createdAt),
+]).enableRLS();
+
+/** AI readings of the patient's evolution trail (auto after check-ins/exams, or on demand). */
+export const evolutionReadings = pgTable('evolution_readings', {
+  id: id(),
+  tenantId: tenantId(),
+  patientContactId: uuid('patient_contact_id').notNull(),
+  source: text('source').$type<'check_in' | 'exam' | 'measurement' | 'manual'>().notNull(),
+  triggeredBy: uuid('triggered_by'),
+  promptVersion: text('prompt_version').notNull(),
+  model: text('model').notNull(),
+  analysis: jsonb('analysis').$type<ClinicalAiAnalysis>().notNull(),
+  tokensIn: integer('tokens_in').notNull().default(0),
+  tokensOut: integer('tokens_out').notNull().default(0),
+  ...timestamps(),
+}, (t) => [
+  unique('evolution_readings_tenant_id_id_key').on(t.tenantId, t.id),
+  index('evolution_readings_tenant_patient_idx').on(t.tenantId, t.patientContactId, t.createdAt),
 ]).enableRLS();

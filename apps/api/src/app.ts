@@ -29,7 +29,7 @@ import { swaggerPlugin } from './plugins/swagger.js';
 import type { ConnectionTester } from './lib/connection-tests.js';
 import type { McpClient } from './lib/mcp-client.js';
 import type { SandboxRunner } from './services/playground.js';
-import type { ClinicalAiRunner } from './services/clinical-ai.js';
+import type { ClinicalAiRunner, TextAiRunner } from './services/clinical-ai.js';
 import { registerRoutes } from './routes/index.js';
 import { healthRoutes, type HealthCheck } from './routes/health.js';
 
@@ -52,6 +52,8 @@ export interface AppDeps {
   embedderFor?: EmbedderFor;
   /** AI clinical analysis runner (tests: a deterministic fake); default uses the tenant's provider. */
   clinicalAi?: ClinicalAiRunner;
+  /** Generic text AI runner (data chat, team chat suggestions); tests use a fake. */
+  textAi?: TextAiRunner;
 }
 
 /** Current role of an active user of the token's tenant, or null. */

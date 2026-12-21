@@ -25,7 +25,7 @@ describe('public OpenAPI document (apps/api/openapi.json)', async () => {
         if (path.startsWith('/v1/') && Number(code) >= 400) expect(JSON.stringify(schema)).toContain('#/components/schemas/ErrorResponse');
       }
       // login/totp and the patient anamnesis capability link are intentionally public.
-      if (path.startsWith('/v1/') && !['/v1/auth/login', '/v1/auth/totp', '/v1/public/anamnesis/{token}'].includes(path)) expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: [] }]);
+      if (path.startsWith('/v1/') && !['/v1/auth/login', '/v1/auth/totp', '/v1/public/anamnesis/{token}', '/v1/public/institutions', '/v1/public/professional-registration'].includes(path)) expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: [] }]);
     }
   });
 

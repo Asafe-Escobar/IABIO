@@ -1,5 +1,5 @@
 import { verify } from 'argon2';
-import { and, asc, contacts, eq, hashPassword, isNull, sql, tenants, users, type User } from '@crm/db';
+import { and, asc, contacts, eq, hashPassword, isNull, professionalRegistrations, sql, tenants, users, type User } from '@crm/db';
 import type { ClinicalSpecialty, UserRole } from '@crm/shared';
 import { AppError, conflict, notFound, unauthorized } from '../errors.js';
 import { assertStrongPassword, temporaryPassword } from './passwords.js';
@@ -14,6 +14,16 @@ const getDummyHash = () => (dummyHash ??= hashPassword('dummy-password-for-timin
 export async function authenticateUser(ctx: Pick<ServiceCtx, 'db'>, email: string, password: string): Promise<User> {
   const normalized = email.trim().toLowerCase();
   const [user] = await ctx.db.select().from(users).where(eq(users.email, normalized));
+  if (!user) {
+    // Professional self-registration waiting for the manager: tell them why login fails.
+    const [pending] = await ctx.db
+      .select({ passwordHash: professionalRegistrations.passwordHash })
+      .from(professionalRegistrations)
+      .where(and(eq(professionalRegistrations.email, normalized), eq(professionalRegistrations.status, 'pending')));
+    if (pending && (await verify(pending.passwordHash, password).catch(() => false))) {
+      throw new AppError('FORBIDDEN', 'Cadastro aguardando liberação do gestor da clínica');
+    }
+  }
   const hash = user?.passwordHash ?? (await getDummyHash());
   let ok = false;
   try {

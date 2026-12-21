@@ -4,8 +4,10 @@ import {
   checkPrescriptionSafety,
   classifyAnalyte,
   classifyCheckIn,
+  CLINICAL_SPECIALTIES,
   isValidIcd10,
   portalOf,
+  triageCareMessage,
 } from '../src/clinical.js';
 
 describe('portals (sector hierarchy)', () => {
@@ -15,6 +17,18 @@ describe('portals (sector hierarchy)', () => {
     expect(portalOf('manager')).toBe('management');
     expect(portalOf('doctor')).toBe('clinical');
     expect(portalOf('patient')).toBe('patient');
+  });
+});
+
+describe('clinical team & care chat', () => {
+  it('supports physician, nutritionist, nurse and physiotherapist', () => {
+    expect(CLINICAL_SPECIALTIES).toEqual(['physician', 'nutritionist', 'nurse', 'physiotherapist']);
+  });
+  it('routes patient chat messages to clinical on clinical terms and to reception otherwise', () => {
+    expect(triageCareMessage('Estou com dor no peito e falta de ar')).toBe('clinical');
+    expect(triageCareMessage('O remédio novo me deu enjoo')).toBe('clinical');
+    expect(triageCareMessage('Quero remarcar minha consulta de sexta')).toBe('reception');
+    expect(triageCareMessage('Bom dia, tudo bem?')).toBe('reception');
   });
 });
 

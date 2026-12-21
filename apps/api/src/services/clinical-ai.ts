@@ -23,6 +23,7 @@ import {
   contacts,
   desc,
   eq,
+  evolutionReadings,
   exams,
   examAnalytes,
   inArray,
@@ -259,5 +260,103 @@ export async function listClinicalAiAnalyses(db: DbOrTx, tenantId: string, docto
     .from(clinicalAiAnalyses)
     .where(and(eq(clinicalAiAnalyses.tenantId, tenantId), eq(clinicalAiAnalyses.patientContactId, patientContactId)))
     .orderBy(desc(clinicalAiAnalyses.createdAt))
+    .limit(20);
+}
+
+// ---------------------------------------------------------------------------
+// Generic text AI runner (data chat, team chat suggestions, evolution readings)
+// ---------------------------------------------------------------------------
+export const textAiAnswerSchema = z.object({
+  answer: z.string(),
+  sources: z.array(z.string()),
+  followUps: z.array(z.string()),
+});
+export type TextAiAnswer = z.infer<typeof textAiAnswerSchema>;
+
+export interface TextAiRunnerResult extends TextAiAnswer {
+  model: string;
+  tokensIn: number;
+  tokensOut: number;
+  latencyMs: number;
+}
+
+export type TextAiRunner = (input: { tenantId: string; system: string; user: string }) => Promise<TextAiRunnerResult>;
+
+/** Production text runner: the tenant's own AI configuration, strict JSON answer schema. */
+export function makeDefaultTextAiRunner(ctx: ServiceCtx, connectors: ConnectorDeps): TextAiRunner {
+  return async ({ tenantId, system, user }) => {
+    const settings = agentSettingsSchema.parse(await getAgentSettings(ctx, connectors, tenantId));
+    const ai = resolveAi(settings, { defaultProvider: connectors.defaultAiProvider ?? 'openai', platformOpenAIKey: connectors.platform.openaiApiKey });
+    const client = createAiProvider(ai.provider, ai.apiKey, ai.baseUrl);
+    const started = Date.now();
+    const res = await client.structured({
+      model: ai.modelSettings.turnModel ?? (ai.provider === 'openai' ? 'gpt-5.4-mini' : 'claude-haiku-5-5'),
+      system,
+      user,
+      schema: z.toJSONSchema(textAiAnswerSchema) as Record<string, unknown>,
+      name: 'text_answer',
+      effort: 'low',
+      maxTokens: 1200,
+    });
+    if (res.stop !== 'ok' || !res.text) throw new Error(`text ai incomplete (${res.stop})`);
+    const parsed = textAiAnswerSchema.safeParse(JSON.parse(res.text));
+    if (!parsed.success) throw new Error('text ai: response does not match the schema');
+    return { ...parsed.data, model: res.model, tokensIn: res.usage.inputTokens, tokensOut: res.usage.outputTokens, latencyMs: Date.now() - started };
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Patient evolution readings (AI reads the evolution trail: check-ins, measures, exams, notes)
+// ---------------------------------------------------------------------------
+export const EVOLUTION_PROMPT_VERSION = 'evolution-reading-v1';
+export const EVOLUTION_SYSTEM_PROMPT = [
+  'Você acompanha a trilha de evolução de um paciente de uma clínica multiprofissional (médico, nutricionista, enfermeiro, fisioterapeuta).',
+  'Leia o mapa integrado (consultas, prontuários de toda a equipe, composição corporal, exames, alergias, receitas, check-ins semanais e relatórios) e escreva a leitura de evolução mais recente.',
+  'Responda em português do Brasil, apenas o JSON pedido. Regras:',
+  '- summary: leitura objetiva da evolução desde o início do acompanhamento (o que melhorou, o que piorou, o que está estável), com os números que sustentam.',
+  '- trends: lista curta das tendências (ex.: peso, gordura corporal, ferritina, sono, adesão).',
+  '- alerts: o que exige atenção agora (nível info, warning ou critical).',
+  '- suggestedQuestions: perguntas para a equipe fazer na próxima consulta.',
+  '- nextSteps: próximos passos seguros e mensuráveis. NUNCA diagnostique nem prescreva; não invente dados ausentes.',
+  `Versão do prompt: ${EVOLUTION_PROMPT_VERSION}.`,
+].join('\n');
+
+export async function generateEvolutionReading(
+  db: DbOrTx,
+  runner: ClinicalAiRunner,
+  tenantId: string,
+  patientContactId: string,
+  source: 'check_in' | 'exam' | 'measurement' | 'manual',
+  triggeredBy?: string | null,
+) {
+  const context = await buildClinicalContext(db, tenantId, patientContactId);
+  const result = await runner({
+    tenantId,
+    system: EVOLUTION_SYSTEM_PROMPT,
+    user: `MAPA INTEGRADO DO PACIENTE (trilha de evolução):\n${context}\n\nGere a leitura de evolução (origem do gatilho: ${source}).`,
+  });
+  const [row] = await db
+    .insert(evolutionReadings)
+    .values({ tenantId, patientContactId, source, triggeredBy: triggeredBy ?? null, promptVersion: EVOLUTION_PROMPT_VERSION, model: result.model, analysis: result.analysis, tokensIn: result.tokensIn, tokensOut: result.tokensOut })
+    .returning();
+  return row!;
+}
+
+/** Best-effort hook for write paths (e.g. after a check-in): AI/provider failure never breaks the patient action. */
+export async function tryGenerateEvolutionReading(db: DbOrTx, runner: ClinicalAiRunner, tenantId: string, patientContactId: string, source: 'check_in' | 'exam' | 'measurement' | 'manual', triggeredBy?: string | null) {
+  try {
+    return await generateEvolutionReading(db, runner, tenantId, patientContactId, source, triggeredBy);
+  } catch {
+    return null;
+  }
+}
+
+export async function listEvolutionReadings(db: DbOrTx, tenantId: string, doctor: { id: string; clinicalDirector?: boolean | undefined }, patientContactId: string) {
+  await assertDoctorPatient(db, tenantId, doctor, patientContactId);
+  return db
+    .select()
+    .from(evolutionReadings)
+    .where(and(eq(evolutionReadings.tenantId, tenantId), eq(evolutionReadings.patientContactId, patientContactId)))
+    .orderBy(desc(evolutionReadings.createdAt))
     .limit(20);
 }

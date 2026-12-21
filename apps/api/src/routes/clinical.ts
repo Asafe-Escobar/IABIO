@@ -8,6 +8,7 @@
  */
 import {
   APPOINTMENT_STATUSES,
+  CARE_ROUTINGS,
   CLINICAL_AI_ALERT_LEVELS,
   CLINICAL_SPECIALTIES,
   APPOINTMENT_TYPES,
@@ -26,11 +27,14 @@ import {
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { idParam } from '../schemas.js';
+import { AppError } from '../errors.js';
 import type { ServiceCtx } from '../services/context.js';
-import { listClinicalAiAnalyses, runClinicalAiAnalysis, type ClinicalAiRunner } from '../services/clinical-ai.js';
+import { generateEvolutionReading, listClinicalAiAnalyses, listEvolutionReadings, runClinicalAiAnalysis, tryGenerateEvolutionReading, type ClinicalAiRunner, type TextAiRunner } from '../services/clinical-ai.js';
+import { buildCareSuggestionInput, listCareThreadMessages, listCareThreads, listPatientCareMessages, sendPatientCareMessage, sendTeamCareMessage } from '../services/care-chat.js';
 import {
   addAllergy,
   addMeasurement,
+  assertDoctorPatient,
   cancelPrescription,
   confirmPayment,
   createAnamnesisForm,
@@ -336,7 +340,7 @@ function patientOf(req: { user: { id: string; tenantId: string; patientContactId
   return { id: req.user.id, tenantId: req.user.tenantId, patientContactId: req.user.patientContactId, ip: req.ip, userAgent: typeof ua === 'string' ? ua : null };
 }
 
-export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi: ClinicalAiRunner }> = async (app, { ctx, clinicalAi }) => {
+export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi: ClinicalAiRunner; textAi: TextAiRunner }> = async (app, { ctx, clinicalAi, textAi }) => {
   const commercial = { preHandler: app.requireRole(...COMMERCIAL), schema: { security: bearer } };
   // Admin (master) has access to everything the doctor and the reception have.
   const doctorOnly = { preHandler: app.requireRole('doctor', 'admin'), schema: { security: bearer } };
@@ -870,7 +874,13 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
         response: { 201: z.object({ id: z.uuid(), weekStart: z.date(), alertLevel: z.enum(CHECK_IN_ALERT_LEVELS), escalatedTo: z.enum(['none', 'reception', 'doctor']) }), ...authErrors },
       },
     },
-    async (req, reply) => reply.status(201).send(await submitCheckIn(ctx.db, patientOf(req), req.body)),
+    async (req, reply) => {
+      const actor = patientOf(req);
+      const row = await submitCheckIn(ctx.db, actor, req.body);
+      // Evolution trail: every weekly check-in is read by AI (best effort, never blocks the check-in).
+      if (actor.patientContactId) await tryGenerateEvolutionReading(ctx.db, clinicalAi, req.user.tenantId, actor.patientContactId, 'check_in');
+      return reply.status(201).send(row);
+    },
   );
   app.get(
     '/patient/consents',
@@ -892,5 +902,129 @@ export const clinicalRoutes: FastifyPluginAsyncZod<{ ctx: ServiceCtx; clinicalAi
     },
     async (req) => setPatientConsent(ctx.db, patientOf(req), req.params.kind, req.body.granted),
   );
+  // ------------------------------------------------------------------ patient <-> team chat + evolution readings
+  const teamChat = { preHandler: app.requireRole('doctor', 'admin', 'manager', 'agent'), schema: { security: bearer } };
+  const careMsgDto = z.object({ id: z.uuid(), sender: z.enum(['patient', 'team']), body: z.string(), routedTo: z.enum(CARE_ROUTINGS).nullable(), createdAt: z.date() });
+  app.get(
+    '/patient/care-messages',
+    { ...patientOnly, schema: { ...patientOnly.schema, tags: ['patient'], description: 'Chat do paciente com a equipe da clínica (histórico da própria conversa).', response: { 200: z.object({ items: z.array(careMsgDto) }), ...authErrors } } },
+    async (req) => ({ items: await listPatientCareMessages(ctx.db, patientOf(req)) }),
+  );
+  app.post(
+    '/patient/care-messages',
+    { ...patientOnly, schema: { ...patientOnly.schema, tags: ['patient'], description: 'Envia mensagem à equipe; sinais clínicos são encaminhados ao time clínico e pedidos administrativos à recepção.', body: z.object({ body: z.string().trim().min(1).max(4000) }), response: { 201: careMsgDto, ...authErrors } } },
+    async (req, reply) => reply.status(201).send(await sendPatientCareMessage(ctx.db, patientOf(req), req.body.body)),
+  );
+
+  const teamMsgDto = careMsgDto.extend({ senderUserId: z.uuid().nullable() });
+  app.get(
+    '/clinical/team-chat/threads',
+    {
+      ...teamChat,
+      schema: {
+        ...teamChat.schema,
+        tags: ['clinical'],
+        description: 'Conversas dos pacientes com a equipe (mais recentes primeiro), com o encaminhamento da última mensagem.',
+        response: {
+          200: z.object({
+            items: z.array(
+              z.object({
+                patientContactId: z.uuid(),
+                patientName: nullableText,
+                lastAt: z.string(),
+                lastBody: z.string(),
+                lastRoutedTo: z.enum(CARE_ROUTINGS).nullable(),
+                clinicalCount: z.number().int(),
+                total: z.number().int(),
+              }),
+            ),
+          }),
+          ...authErrors,
+        },
+      },
+    },
+    async (req) => ({
+      items: (await listCareThreads(ctx.db, req.user.tenantId)).map((t) => ({
+        patientContactId: t.patientContactId,
+        patientName: t.patientName,
+        lastAt: new Date(t.lastAt).toISOString(),
+        lastBody: t.lastBody,
+        lastRoutedTo: t.lastRoutedTo === 'clinical' ? ('clinical' as const) : t.lastRoutedTo === 'reception' ? ('reception' as const) : null,
+        clinicalCount: t.clinicalCount,
+        total: t.total,
+      })),
+    }),
+  );
+  app.get(
+    '/clinical/team-chat/threads/:patientContactId/messages',
+    { ...teamChat, schema: { ...teamChat.schema, tags: ['clinical'], params: contactIdParam, response: { 200: z.object({ items: z.array(teamMsgDto) }), ...authErrors } } },
+    async (req) => ({ items: await listCareThreadMessages(ctx.db, req.user.tenantId, req.params.patientContactId) }),
+  );
+  app.post(
+    '/clinical/team-chat/threads/:patientContactId/messages',
+    { ...teamChat, schema: { ...teamChat.schema, tags: ['clinical'], params: contactIdParam, body: z.object({ body: z.string().trim().min(1).max(4000) }), response: { 201: teamMsgDto, ...authErrors } } },
+    async (req, reply) => reply.status(201).send(await sendTeamCareMessage(ctx.db, req.user.tenantId, req.params.patientContactId, req.user.id, req.body.body)),
+  );
+  app.post(
+    '/clinical/team-chat/threads/:patientContactId/ai-suggest',
+    {
+      ...teamChat,
+      schema: {
+        ...teamChat.schema,
+        tags: ['clinical'],
+        description: 'Sugestão de resposta redigida pela IA com base na conversa e no mapa integrado do paciente (não é enviada).',
+        params: contactIdParam,
+        response: { 200: z.object({ suggestion: z.string(), followUps: z.array(z.string()), sources: z.array(z.string()), model: z.string() }), ...authErrors },
+      },
+    },
+    async (req) => {
+      const input = await buildCareSuggestionInput(ctx.db, req.user.tenantId, req.params.patientContactId);
+      try {
+        const r = await textAi({ tenantId: req.user.tenantId, system: input.system, user: input.user });
+        return { suggestion: r.answer, followUps: r.followUps, sources: r.sources, model: r.model };
+      } catch {
+        throw new AppError('SERVICE_UNAVAILABLE', 'Não foi possível gerar a sugestão com IA agora. Verifique o provedor de IA em Configuração > Conectores.');
+      }
+    },
+  );
+
+  const evolutionDto = z.object({
+    id: z.uuid(),
+    tenantId: z.uuid(),
+    patientContactId: z.uuid(),
+    source: z.enum(['check_in', 'exam', 'measurement', 'manual']),
+    promptVersion: z.string(),
+    model: z.string(),
+    analysis: z.object({
+      summary: z.string(),
+      trends: z.array(z.string()),
+      alerts: z.array(z.object({ level: z.enum(CLINICAL_AI_ALERT_LEVELS), text: z.string() })),
+      suggestedQuestions: z.array(z.string()),
+      nextSteps: z.array(z.string()),
+    }),
+    tokensIn: z.number().int(),
+    tokensOut: z.number().int(),
+    createdAt: z.date(),
+    updatedAt: z.date(),
+  });
+  app.get(
+    '/clinical/patients/:patientContactId/evolution',
+    { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], description: 'Leituras de evolução do paciente geradas por IA (automáticas após check-ins ou sob demanda).', params: contactIdParam, response: { 200: z.object({ items: z.array(evolutionDto) }), ...authErrors } } },
+    async (req) => ({ items: await listEvolutionReadings(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId) }),
+  );
+  app.post(
+    '/clinical/patients/:patientContactId/evolution',
+    { ...doctorOnly, schema: { ...doctorOnly.schema, tags: ['clinical'], description: 'Gera agora uma nova leitura da trilha de evolução do paciente com IA.', params: contactIdParam, response: { 201: evolutionDto, ...authErrors } } },
+    async (req, reply) => {
+      await assertDoctorPatient(ctx.db, req.user.tenantId, doctorOf(req), req.params.patientContactId);
+      try {
+        return reply.status(201).send(await generateEvolutionReading(ctx.db, clinicalAi, req.user.tenantId, req.params.patientContactId, 'manual', req.user.id));
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        throw new AppError('SERVICE_UNAVAILABLE', 'Não foi possível gerar a leitura de evolução com IA agora. Verifique o provedor de IA em Configuração > Conectores.');
+      }
+    },
+  );
+
 };
 

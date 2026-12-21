@@ -58,7 +58,16 @@ export async function createTestEnv(configOverrides: Record<string, string> = {}
     tokensOut: 60,
     latencyMs: 12,
   });
-  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, embedderFor: async () => embedder, clinicalAi, healthChecks: { db: async () => true } });
+  const textAi = async () => ({
+    answer: 'Resposta de teste com base nos dados: a clínica tem 3 profissionais clínicos ativos.',
+    sources: ['equipe ativa'],
+    followUps: ['Quantas consultas esta semana?'],
+    model: 'fake-text-ai',
+    tokensIn: 80,
+    tokensOut: 30,
+    latencyMs: 8,
+  });
+  const app = await buildApp({ config: testConfig(configOverrides), db: tdb.db, publisher, gateway, embedderFor: async () => embedder, clinicalAi, textAi, healthChecks: { db: async () => true } });
   await app.ready();
 
   // record realtime emissions without needing a socket client
